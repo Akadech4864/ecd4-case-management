@@ -1,0 +1,1156 @@
+<script>
+  /* ================= สถานที่ + บุคคลของคดี (SRS เฟส 4) =================
+     หน้าเดียวกันสองมุม: "สถานที่" (จุดกดเงิน จุดเปลี่ยนสภาพเงิน ที่พักแอดมิน ฯลฯ) และ "บุคคล" (ผู้ต้องหาตามหมายจับ เจ้าของบัญชี ผู้กดเงิน ฯลฯ)
+     - รายการที่ระบบเสนอจากข้อมูลคดี (Statement / ปลายทางเงิน / เจ้าของบัญชี) ติ๊กแล้วเพิ่มได้ทันที
+     - ผังเชื่อมโยง บุคคล ↔ บัญชี ↔ สถานที่ (ชี้กล่อง = เห็นเส้นที่เกี่ยวข้องและรายละเอียดที่แถบขวา / คลิก = เปิดรายละเอียด)
+     - หน้ารายละเอียดรายสถานที่/รายบุคคล (กรอกในกล่องกลาง) + สั่งการฝ่ายสืบสวนลงพื้นที่ (งานไปรอในหน้าขั้นตอน) */
+  const Field = { caseId: '', data: null, loading: false, pick: new Set(), editing: null, kind: '' };
+  const PLACE_ICON = {
+    'จุดกดเงิน ATM/ADM': 'fa-money-bill-wave', 'สาขาธนาคาร / ถอนเงินสด': 'fa-building-columns', 'จุดเปลี่ยนสภาพเงิน (คริปโต/ทอง/ร้านค้า)': 'fa-coins',
+    'พิกัดการทำธุรกรรม (Lat/Long)': 'fa-location-crosshairs', 'จากการ Phishing / IP': 'fa-crosshairs',
+    'ที่พัก / ที่อยู่ผู้ต้องหา': 'fa-house-user', 'ที่ทำการ / บริษัท': 'fa-building', 'สถานที่อื่น': 'fa-location-dot'
+  };
+  const PERSON_ICON = {
+    'เจ้าของบัญชี': 'fa-user', 'เจ้าของบัญชีม้า': 'fa-user-ninja', 'ผู้กดเงิน': 'fa-user-clock', 'ผู้รับผลประโยชน์': 'fa-user-tie',
+    'แอดมิน / ผู้ดูแลเว็บ': 'fa-user-gear', 'กรรมการบริษัท': 'fa-user-tie', 'อื่นๆ': 'fa-user'
+  };
+  // สีสถานะ: หมายจับ (บุคคล) / การลงพื้นที่ (สถานที่)
+  const WARRANT_TONE = { 'ยังไม่ขอหมายจับ': 'todo', 'เสนอขอหมายจับแล้ว': 'active', 'มีหมายจับแล้ว': 'over', 'จับกุมแล้ว': 'done' };
+  const PLACE_TONE = { 'ยังไม่ตรวจ': 'todo', 'สั่งการลงพื้นที่แล้ว': 'active', 'ตรวจสอบแล้ว': 'done' };
+
+  async function loadFieldPane(kind, force) {
+    const host = document.getElementById(kind === 'person' ? 'personsPane' : 'placesPane');
+    if (!Cases.detail.canSeeBait) {
+      host.replaceChildren(el('div', 'empty-state', 'ข้อมูลสถานที่/บุคคลเห็นได้เฉพาะ Admin และทีมของคดีนี้'));
+      return;
+    }
+    const caseId = Cases.detail.caseData.caseId;
+    if (!force && Field.data && Field.caseId === caseId) return renderFieldPane(kind);
+    if (Field.loading) return;
+    Field.loading = true;
+    if (!Field.data || Field.caseId !== caseId) host.replaceChildren(el('div', 'empty-state', 'กำลังโหลดข้อมูล...'));
+    try {
+      const res = await callApi('apiGetPlacesPeople', caseId);
+      if (!res || !res.success) return host.replaceChildren(el('div', 'empty-state', res ? res.message : 'โหลดไม่สำเร็จ'));
+      if (Cases.detail.caseData.caseId !== caseId) return;
+      Object.assign(Field, { caseId, data: res });
+      Field.pick.clear();
+      renderFieldPane(kind);
+    } catch (error) {
+      host.replaceChildren(el('div', 'empty-state', error && error.message ? error.message : String(error)));
+    } finally {
+      Field.loading = false;
+    }
+  }
+
+  // โหลดข้อมูลบุคคล/สถานที่ไว้ใช้จากหน้าอื่น (ทะเบียนบัญชี / กล่องด่าน) โดยไม่ต้องเปิดหน้าสถานที่
+  async function ensureFieldData() {
+    const caseId = Cases.detail.caseData.caseId;
+    if (Field.data && Field.caseId === caseId) return Field.data;
+    const res = await callApi('apiGetPlacesPeople', caseId);
+    if (!res || !res.success) throw new Error(res ? res.message : 'โหลดข้อมูลบุคคล/สถานที่ไม่สำเร็จ');
+    Object.assign(Field, { caseId, data: res });
+    return res;
+  }
+
+  async function reloadField(kind) {
+    await loadFieldPane(kind, true);
+    loadCaseDetail();
+  }
+
+  function renderFieldPane(kind) {
+    const isPerson = kind === 'person';
+    const host = document.getElementById(isPerson ? 'personsPane' : 'placesPane');
+    const d = Field.data;
+    const list = isPerson ? d.persons : d.places;
+    const parts = [];
+
+    const head = el('div', 'page-head');
+    const icon = el('span', 'page-icon ' + (isPerson ? 'is-violet' : 'is-green'));
+    icon.append(el('i', 'fas ' + (isPerson ? 'fa-user-group' : 'fa-map-location-dot')));
+    const title = el('div', 'me-auto');
+    title.append(el('h1', 'page-title', isPerson ? 'บุคคล / นิติบุคคลของคดี' : 'สถานที่ของคดี'),
+      el('div', 'page-sub', isPerson
+        ? list.length + ' คน · ผู้ต้องหาตามหมายจับ เจ้าของบัญชี ผู้กดเงิน ผู้รับผลประโยชน์ — ใช้วางแผนขอหมาย/จับกุม'
+        : list.length + ' แห่ง · จุดกดเงิน จุดเปลี่ยนสภาพเงิน ที่พักผู้ต้องหา ที่ทำการ — ใช้วางแผนลงพื้นที่/ขอหมายค้น'));
+    head.append(icon, title, actionButton('btn-accent fw-bold btn-lg-pill', 'fa-plus', isPerson ? 'เพิ่มบุคคล' : 'เพิ่มสถานที่', () => openFieldForm(kind, null)));
+    parts.push(head);
+
+    // ผังกล่องแบบเดียวกับผังภาพรวม (คอลัมน์ละหมวด/บทบาท) · บุคคลมีผังเชื่อมโยงต่อด้านล่าง
+    parts.push(isPerson ? personBoxMap(d) : placeBoxMap(d));
+    // รายการที่ระบบเสนอจากข้อมูลคดี (ใต้ผัง ให้เห็นผังก่อน)
+    const sug = isPerson ? d.suggestions.persons : d.suggestions.places;
+    if (sug.length) parts.push(renderFieldSuggestions(kind, sug));
+    FieldMapView.rerender = null;
+    if (isPerson) {
+      const mapCard = el('section', 'sheet mb-3');
+      const mh = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+      mh.append(el('h2', 'sheet-title me-auto', ''), el('span', 'small text-secondary', 'แถวละ 1 บุคคล · ชี้บัญชี/สถานที่ = เห็นทุกคนที่ใช้ร่วม · คลิก = เปิดรายละเอียด'));
+      mh.firstChild.append(el('i', 'fas fa-diagram-project me-2 text-accent'), document.createTextNode('ผังเชื่อมโยง บุคคล ↔ บัญชี ↔ สถานที่'));
+      mapCard.append(mh, renderFieldMap(kind));
+      parts.push(mapCard);
+    }
+
+    // ตาราง
+    const tableCard = el('details', 'sheet sheet-table fd-table-box');
+    tableCard.open = !!(Shell.openFieldTable && Shell.openFieldTable[kind]);
+    tableCard.addEventListener('toggle', () => { Shell.openFieldTable = Shell.openFieldTable || {}; Shell.openFieldTable[kind] = tableCard.open; });
+    const tsum = el('summary', 'sheet-title');
+    tsum.append(el('i', 'fas fa-table-list me-2 text-accent'), document.createTextNode((isPerson ? 'ตารางรายชื่อบุคคล' : 'ตารางรายการสถานที่') + ' (' + list.length + ') — กดเพื่อเปิด'));
+    tableCard.append(tsum);
+    const tableHost = el('div', 'mt-2');
+    tableCard.append(tableHost);
+    parts.push(tableCard);
+    host.replaceChildren(...parts);
+
+    renderFieldTable(kind, tableHost);
+  }
+
+  // ตารางรายชื่อบุคคล / รายการสถานที่ (หน้าเดิม + ด่านบุคคล/สถานที่)
+  function renderFieldTable(kind, tableHost) {
+    const isPerson = kind === 'person';
+    const d = Field.data;
+    const personById = {};
+    d.persons.forEach(p => { personById[p.personId] = p; });
+    const accById = {};
+    d.accounts.forEach(a => { accById[a.accountId] = a; });
+    const tasksOf = id => (Cases.detail.tasks || []).filter(t => (t.playbookCode || '').indexOf('FLD:' + id + ':') === 0);
+    const tone = (t, label) => { const s = el('span', 'mf-tag fd-tag qs-' + t, label); return s; };
+    if (!Shell.tables[kind]) Shell.tables[kind] = { sort: 'name', dir: 1, filters: {}, q: '' };
+    if (isPerson) {
+      dataTable(tableHost, {
+        state: Shell.tables[kind], rows: d.persons, empty: 'ยังไม่มีบุคคล — กด "เพิ่มบุคคล" หรือเพิ่มจากรายการที่ระบบเสนอ',
+        columns: [
+          { key: 'name', label: 'ชื่อ-นามสกุล', wrap: true, get: p => p.fullName, render: p => { const x = el('div'); x.append(el('div', 'fw-bold', p.fullName)); if (p.idCard) x.append(el('div', 'small text-secondary font-monospace', formatIdCardText(p.idCard))); return x; } },
+          { key: 'role', label: 'บทบาท', filter: true, get: p => p.role || '-' },
+          { key: 'warrant', label: 'หมายจับ', filter: true, get: p => p.warrantStatus, render: p => tone(WARRANT_TONE[p.warrantStatus] || 'todo', p.warrantStatus) },
+          { key: 'acc', label: 'บัญชี', get: p => p.accountIds.length, text: p => p.accountIds.map(id => (accById[id] || {}).label).filter(Boolean).join(', ') || '-' },
+          { key: 'places', label: 'สถานที่', get: p => d.places.filter(pl => pl.personIds.includes(p.personId)).length, text: p => d.places.filter(pl => pl.personIds.includes(p.personId)).map(pl => pl.name).join(', ') || '-' },
+          { key: 'task', label: 'ลงพื้นที่', get: p => tasksOf(p.personId).length, text: p => { const t = tasksOf(p.personId); return t.length ? t.filter(x => x.status !== 'เสร็จสิ้น').length + ' ค้าง / ' + t.length : '-'; } }
+        ],
+        onRow: p => openFieldForm('person', p)
+      });
+    } else {
+      dataTable(tableHost, {
+        state: Shell.tables[kind], rows: d.places, empty: 'ยังไม่มีสถานที่ — กด "เพิ่มสถานที่" หรือเพิ่มจากรายการที่ระบบเสนอ',
+        columns: [
+          { key: 'name', label: 'สถานที่', wrap: true, get: p => p.name, render: p => { const x = el('div'); x.append(el('div', 'fw-bold', p.name)); if (p.address) x.append(el('div', 'small text-secondary', p.address)); return x; } },
+          { key: 'type', label: 'ประเภท', filter: true, get: p => p.type },
+          { key: 'status', label: 'สถานะ', filter: true, get: p => p.status, render: p => tone(PLACE_TONE[p.status] || 'todo', p.status) },
+          { key: 'persons', label: 'บุคคล', get: p => p.personIds.length, text: p => p.personIds.map(id => (personById[id] || {}).fullName).filter(Boolean).join(', ') || '-' },
+          { key: 'acc', label: 'บัญชี', get: p => p.accountIds.length, text: p => p.accountIds.map(id => (accById[id] || {}).label).filter(Boolean).join(', ') || '-' },
+          { key: 'task', label: 'ลงพื้นที่', get: p => tasksOf(p.placeId).length, text: p => { const t = tasksOf(p.placeId); return t.length ? t.filter(x => x.status !== 'เสร็จสิ้น').length + ' ค้าง / ' + t.length : '-'; } }
+        ],
+        onRow: p => openFieldForm('place', p)
+      });
+    }
+  }
+
+  function renderFieldSuggestions(kind, sug) {
+    const isPerson = kind === 'person';
+    const box = el('section', 'sheet fd-sug mb-3');
+    const head = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+    const t = el('div', 'me-auto');
+    t.append(el('div', 'fw-bold', ''), el('div', 'small text-secondary', isPerson ? 'จากเจ้าของบัญชีบุคคลธรรมดาในผังเส้นเงินที่ยังไม่อยู่ในรายชื่อ' : 'จากจุดถอนเงินสดใน Statement และปลายทางเงินที่บันทึกไว้'));
+    t.firstChild.append(el('i', 'fas fa-wand-magic-sparkles me-2 text-accent'), document.createTextNode('ระบบพบ' + (isPerson ? 'บุคคล' : 'สถานที่') + 'จากข้อมูลคดี ' + sug.length + ' รายการ'));
+    head.append(t);
+    const addBtn = actionButton('btn-sm btn-accent fw-bold', 'fa-plus', 'เพิ่มที่เลือก', () => addFieldSuggestions(kind));
+    const allBtn = actionButton('btn-sm btn-outline-light', 'fa-check-double', 'เลือกทั้งหมด', () => { sug.forEach(s => Field.pick.add(kind + '|' + s.key)); renderFieldPane(kind); });
+    head.append(allBtn, addBtn);
+    box.append(head);
+    const listEl = el('div', 'fd-sug-list');
+    sug.slice(0, 30).forEach(s => {
+      const lab = el('label', 'fd-sug-item');
+      const cb = Object.assign(el('input', 'form-check-input'), { type: 'checkbox', checked: Field.pick.has(kind + '|' + s.key) });
+      cb.addEventListener('change', () => { if (cb.checked) Field.pick.add(kind + '|' + s.key); else Field.pick.delete(kind + '|' + s.key); });
+      const txt = el('div', 'min-w-0');
+      const ic = el('i', 'fas ' + (isPerson ? (PERSON_ICON[s.role] || 'fa-user') : (PLACE_ICON[s.type] || 'fa-location-dot')) + ' me-2 text-accent');
+      const name = el('div', 'fw-semibold');
+      name.append(ic, document.createTextNode(isPerson ? s.fullName : s.name));
+      txt.append(name, el('div', 'small text-secondary text-pre', (isPerson ? s.role + ' · ' : s.type + (s.address ? ' · ' + s.address : '') + '\n') + s.detail));
+      lab.append(cb, txt);
+      listEl.append(lab);
+    });
+    if (sug.length > 30) listEl.append(el('div', 'small text-secondary', 'แสดง 30 รายการแรก (เรียงตามยอดเงิน)'));
+    box.append(listEl);
+    return box;
+  }
+
+  async function addFieldSuggestions(kind) {
+    const keys = [...Field.pick].filter(k => k.indexOf(kind + '|') === 0).map(k => k.slice(kind.length + 1));
+    if (!keys.length) return Swal.fire({ toast: true, position: 'top', icon: 'info', timer: 2200, showConfirmButton: false, title: 'ติ๊กรายการที่จะเพิ่มก่อน' });
+    showLoader(true);
+    try {
+      const res = await callApi('apiAddFieldSuggestions', Field.caseId, kind, keys);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'เพิ่มไม่สำเร็จ');
+      Field.pick.clear();
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2200, showConfirmButton: false, title: res.message });
+      reloadField(kind);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ---------- ผังเชื่อมโยง บุคคล → บัญชี → สถานที่ (แถวละ 1 บุคคล อ่านซ้าย→ขวา ไม่มีเส้นไขว้) ---------- */
+  // แถว = บุคคล 1 คน: [บุคคล] → [บัญชีที่ใช้] → [สถานที่ที่เกี่ยวข้อง (อยู่อาศัย/พบตัว หรือกดเงิน/ใช้จ่ายด้วยบัญชีของคนนั้น)]
+  // บัญชี/สถานที่ที่ใช้ร่วมหลายคน มีป้าย "ร่วม n คน" ชี้แล้วไฮไลต์ทุกแถวที่มีรายการเดียวกัน · กรองตามบทบาท/ค้นหาได้
+  const FieldMapView = { role: '', q: '' };
+
+  function renderFieldMap() {
+    const d = Field.data;
+    const wrap = el('div', 'lm-wrap');
+    if (!d.persons.length && !d.places.length) {
+      const empty = el('div', 'empty-state py-4');
+      empty.append(el('i', 'fas fa-diagram-project fa-2x d-block mb-2'), document.createTextNode('ยังไม่มีข้อมูล — เพิ่มบุคคล/สถานที่ แล้วเลือกความเชื่อมโยงในหน้ารายละเอียด ผังจะวาดให้เอง'));
+      return empty;
+    }
+    const accById = {};
+    d.accounts.forEach(a => { accById[a.accountId] = a; });
+    const rowsOf = p => {
+      const accs = p.accountIds.map(id => accById[id]).filter(Boolean);
+      const direct = d.places.filter(pl => pl.personIds.includes(p.personId));
+      const viaAcc = d.places.filter(pl => !direct.includes(pl) && pl.accountIds.some(id => p.accountIds.includes(id)));
+      return { person: p, accs, places: direct.map(pl => ({ pl, how: 'อยู่อาศัย / พบตัว' })).concat(viaAcc.map(pl => ({ pl, how: 'ใช้บัญชีของคนนี้' }))) };
+    };
+    // ใช้ร่วมกี่คน (บัญชี / สถานที่)
+    const shareAcc = {}, sharePl = {};
+    const rows = d.persons.map(rowsOf);
+    rows.forEach(r => {
+      r.accs.forEach(a => { shareAcc[a.accountId] = (shareAcc[a.accountId] || 0) + 1; });
+      r.places.forEach(x => { sharePl[x.pl.placeId] = (sharePl[x.pl.placeId] || 0) + 1; });
+    });
+    const linkedPl = new Set(rows.flatMap(r => r.places.map(x => x.pl.placeId)));
+    const loosePlaces = d.places.filter(pl => !linkedPl.has(pl.placeId));
+
+    // แถบกรอง: บทบาท + ค้นหา
+    const bar = el('div', 'lm-bar');
+    const roles = [...new Set(d.persons.map(p => p.role))];
+    const chip = (label, value) => {
+      const b = el('button', 'filter-chip' + (FieldMapView.role === value ? '' : ' is-off'), label);
+      b.type = 'button';
+      b.addEventListener('click', () => { FieldMapView.role = value; (FieldMapView.rerender || (() => renderFieldPane('person')))(); });
+      return b;
+    };
+    bar.append(chip('ทุกบทบาท (' + d.persons.length + ')', ''), ...roles.map(r => chip(r + ' (' + d.persons.filter(p => p.role === r).length + ')', r)));
+    const q = Object.assign(el('input', 'form-control form-control-sm lm-search'), { type: 'search', placeholder: 'ค้นหา ชื่อ / เลขบัญชี / สถานที่', value: FieldMapView.q });
+    q.setAttribute('aria-label', 'ค้นหาในผังเชื่อมโยง');
+    bar.append(q);
+    wrap.append(bar);
+
+    const head = el('div', 'lm-row lm-head');
+    [['fa-user', 'บุคคล'], ['fa-building-columns', 'บัญชีที่ใช้'], ['fa-location-dot', 'สถานที่ที่เกี่ยวข้อง']].forEach(([ic, t]) => { const c = el('div', 'lm-col-head'); c.append(el('i', 'fas ' + ic + ' me-1'), document.createTextNode(t)); head.append(c); });
+    wrap.append(head);
+
+    const body = el('div', 'lm-body');
+    const accChip = a => {
+      const c = el('div', 'lm-chip lm-acc');
+      c.dataset.key = 'A:' + a.accountId;
+      c.append(el('i', 'fas fa-building-columns me-1'));
+      const t = el('span', 'min-w-0');
+      t.append(el('span', 'd-block fw-bold font-monospace text-break', a.label), el('span', 'd-block small text-secondary text-break', a.name || ''));
+      c.append(t);
+      if (shareAcc[a.accountId] > 1) c.append(el('span', 'lm-share', 'ร่วม ' + shareAcc[a.accountId] + ' คน'));
+      return c;
+    };
+    const placeChip = (pl, how) => {
+      const c = el('button', 'lm-chip lm-place qs-' + (PLACE_TONE[pl.status] || 'todo'));
+      c.type = 'button';
+      c.dataset.key = 'P:' + pl.placeId;
+      c.append(el('i', 'fas ' + (PLACE_ICON[pl.type] || 'fa-location-dot') + ' me-1'));
+      const t = el('span', 'min-w-0 text-start');
+      t.append(el('span', 'd-block fw-bold text-break', pl.name), el('span', 'd-block small text-secondary text-break', [how, pl.status].filter(Boolean).join(' · ')));
+      c.append(t);
+      if (sharePl[pl.placeId] > 1) c.append(el('span', 'lm-share', 'ร่วม ' + sharePl[pl.placeId] + ' คน'));
+      c.addEventListener('click', () => openFieldForm('place', pl));
+      return c;
+    };
+    const match = (r, text) => !text || [r.person.fullName, r.person.idCard, ...r.accs.map(a => a.label + ' ' + (a.name || '')), ...r.places.map(x => x.pl.name + ' ' + (x.pl.address || ''))]
+      .join(' ').toLowerCase().indexOf(text) !== -1;
+    const drawRows = () => {
+      const text = FieldMapView.q.trim().toLowerCase();
+      const shown = rows.filter(r => (!FieldMapView.role || r.person.role === FieldMapView.role) && match(r, text));
+      const out = shown.map(r => {
+        const row = el('div', 'lm-row');
+        const p = r.person;
+        const pc = el('button', 'lm-chip lm-person qs-' + (WARRANT_TONE[p.warrantStatus] || 'todo'));
+        pc.type = 'button';
+        pc.append(el('i', 'fas ' + (PERSON_ICON[p.role] || 'fa-user') + ' me-1'));
+        const t = el('span', 'min-w-0 text-start');
+        t.append(el('span', 'd-block fw-bold text-break', p.fullName), el('span', 'd-block small text-secondary', p.role + ' · ' + p.warrantStatus));
+        pc.append(t);
+        pc.addEventListener('click', () => openFieldForm('person', p));
+        pc.addEventListener('mouseenter', () => guideHover(fieldGuide('person', p)));
+        pc.addEventListener('mouseleave', guideLeave);
+        const c1 = el('div', 'lm-cell');
+        c1.append(pc);
+        const c2 = el('div', 'lm-cell lm-list' + (r.accs.length ? '' : ' is-empty'));
+        if (r.accs.length) r.accs.forEach(a => c2.append(accChip(a))); else c2.append(el('span', 'small text-secondary', 'ยังไม่ผูกบัญชี'));
+        const c3 = el('div', 'lm-cell lm-list' + (r.places.length ? '' : ' is-empty'));
+        if (r.places.length) r.places.forEach(x => c3.append(placeChip(x.pl, x.how))); else c3.append(el('span', 'small text-secondary', 'ยังไม่ผูกสถานที่'));
+        row.append(c1, c2, c3);
+        return row;
+      });
+      if (!FieldMapView.role && !text && loosePlaces.length) {
+        const row = el('div', 'lm-row lm-loose');
+        const c1 = el('div', 'lm-cell');
+        c1.append(el('div', 'small fw-bold text-secondary', 'ยังไม่ผูกกับบุคคล'));
+        const accs = [...new Set(loosePlaces.flatMap(pl => pl.accountIds))].map(id => accById[id]).filter(Boolean);
+        const c2 = el('div', 'lm-cell lm-list');
+        if (accs.length) accs.forEach(a => c2.append(accChip(a))); else c2.append(el('span', 'small text-secondary', '-'));
+        const c3 = el('div', 'lm-cell lm-list');
+        loosePlaces.forEach(pl => c3.append(placeChip(pl, '')));
+        row.append(c1, c2, c3);
+        out.push(row);
+      }
+      body.replaceChildren(...(out.length ? out : [el('div', 'small text-secondary p-2', 'ไม่พบรายการที่ตรงกับตัวกรอง')]));
+    };
+    q.addEventListener('input', () => { FieldMapView.q = q.value; drawRows(); });
+    // ชี้บัญชี/สถานที่ = ไฮไลต์รายการเดียวกันในทุกแถว
+    body.addEventListener('mouseover', ev => {
+      const c = ev.target.closest('.lm-chip[data-key]');
+      body.querySelectorAll('.lm-chip.is-hot').forEach(x => x.classList.remove('is-hot'));
+      if (c) body.querySelectorAll('.lm-chip[data-key="' + c.dataset.key + '"]').forEach(x => x.classList.add('is-hot'));
+    });
+    body.addEventListener('mouseleave', () => body.querySelectorAll('.lm-chip.is-hot').forEach(x => x.classList.remove('is-hot')));
+    drawRows();
+    wrap.append(body);
+    const legend = el('div', 'fd-legend');
+    legend.append(el('span', 'small text-secondary', 'อ่านแถวละคน: บุคคล → บัญชีที่ใช้ → สถานที่ (อยู่อาศัย/พบตัว หรือกดเงิน/ใช้จ่ายด้วยบัญชีของคนนั้น) · "ร่วม n คน" = ใช้ร่วมหลายคน ชี้เพื่อดูว่าเชื่อมกับใคร · สีกรอบ = สถานะหมายจับ / การตรวจสถานที่'));
+    wrap.append(legend);
+    return wrap;
+  }
+
+  /* ================= ด่านบุคคล/สถานที่: ตารางข้อมูลที่กรอกแล้ว / ที่ต้องกรอกต่อ + ทำรายงานต่อ =================
+     (ผังสถานะบัญชี + เครือข่ายอยู่หน้าผังเส้นเงินแล้ว — หน้านี้ไม่ทำผังซ้ำ)
+     แผนที่ → ตารางบุคคล (ติ๊กเลือก · ข้อมูลที่กรอก · หมายจับ · ลงพื้นที่ · รายงานถัดไป) → ตารางสถานที่ (ติ๊กเลือก · ความพร้อม · ลงพื้นที่ · รายงานถัดไป)
+     → แถบล่าง: ส่งออก "รายงานสรุปสถานที่และบุคคลเป้าหมาย" (Word) ของที่เลือก — ผูกบุคคล + บัญชี + หลักฐาน เข้ากับสถานที่ (backend/targets.js) */
+  // mode: 'persons' = ตารางบุคคล · 'places' = ตารางสถานที่ (หัวข้อของด่าน 5) · ไม่ระบุ = ทั้งสองตาราง
+  function renderPeoplePlacesHub(task, mode) {
+    Field.hubTask = task || null;
+    Field.hubMode = mode || '';
+    const sec = el('section', 'pp-hub mt-4');
+    sec.id = 'peoplePlacesHub';
+    sec.append(el('div', 'small text-secondary', 'กำลังโหลดข้อมูลบุคคล / สถานที่...'));
+    const loads = [ensureFieldData(), typeof loadNetwork === 'function' ? loadNetwork().catch(() => null) : null, typeof ensureReportData === 'function' ? ensureReportData().catch(() => null) : null];
+    Promise.all(loads).then(() => {
+      drawPeoplePlacesHub(sec);
+      if (Field.hubFocus) {
+        const focus = Field.hubFocus;
+        Field.hubFocus = '';
+        setTimeout(() => { const t = sec.querySelector(focus === 'places' ? '#ppPlaces' : '#ppPersons') || sec; if (typeof scrollCenterTo === 'function') scrollCenterTo(t); }, 50);
+      }
+    }).catch(e => sec.replaceChildren(el('div', 'small text-danger', e && e.message ? e.message : String(e))));
+    return sec;
+  }
+
+  const HubSel = { caseId: '', persons: new Set(), places: new Set(), role: '', ptype: '' };
+  const RT = { SUMMARY: 'สรุปรายงานการสืบสวน', ARREST_PETITION: 'คำร้องขอหมายจับ', ARREST_RECORD: 'บันทึกการจับกุม', LOCATION: 'รายงานพิสูจน์สถานที่', SEARCH: 'รายงานสืบสวนเพื่อขอหมายค้น' };
+
+  function hubReportsOf(type) {
+    const slot = Report.data && Report.data.slots ? Report.data.slots.find(s => s.type === type) : null;
+    return slot ? slot.reports : [];
+  }
+
+  // รายงานถัดไปของบุคคล ตามสถานะหมายจับ
+  function personNextReport(p) {
+    if (p.warrantStatus === 'มีหมายจับแล้ว' || p.warrantStatus === 'จับกุมแล้ว') return { type: RT.ARREST_RECORD, label: 'บันทึกการจับกุม', icon: 'fa-handcuffs' };
+    if (p.warrantStatus === 'เสนอขอหมายจับแล้ว' || hubReportsOf(RT.SUMMARY).length) return { type: RT.ARREST_PETITION, label: 'คำร้องขอหมายจับ', icon: 'fa-gavel' };
+    return { type: RT.SUMMARY, label: 'สรุปรายงาน (ขอหมายจับ)', icon: 'fa-book' };
+  }
+
+  // รายงานถัดไปของสถานที่: ยังไม่มี/ยังไม่เสร็จรายงานพิสูจน์สถานที่ -> ทำก่อน · เสร็จแล้ว -> รายงานเพื่อขอหมายค้น
+  // ตู้ ATM / สาขาธนาคาร ไม่ต้องขอหมายค้น (หมายค้นมาจากสถานที่ Phishing IP / e-banking เป็นหลัก) — ทำต่อ = ดูกล้อง/ลงพื้นที่
+  const SEARCH_EXEMPT = ['จุดกดเงิน ATM/ADM', 'สาขาธนาคาร / ถอนเงินสด'];
+  const courtOf = x => (x.court || x.courtGuess || '');
+
+  function placeNextReport(p) {
+    if (SEARCH_EXEMPT.includes(p.type)) return { type: '', label: 'ดูกล้อง / ลงพื้นที่', icon: 'fa-video', exempt: true };
+    const m = module5Of(p.placeId);
+    const lr = m && m.status && m.status.locationReport;
+    if (!lr || !lr.done) return { type: RT.LOCATION, label: lr ? 'รายงานพิสูจน์สถานที่ (ทำต่อ)' : 'รายงานพิสูจน์สถานที่', icon: 'fa-map-location-dot' };
+    return { type: RT.SEARCH, label: 'รายงานเพื่อขอหมายค้น', icon: 'fa-house-circle-check' };
+  }
+
+  // ข้อความประเด็นให้ AI: บุคคล + บัญชี + สถานที่ที่เลือก ผูกกันเป็นเรื่องเดียว
+  function hubBriefPoints(persons, places) {
+    const d = Field.data;
+    const acc = id => d.accounts.find(a => a.accountId === id);
+    const lines = [];
+    persons.forEach(p => {
+      const accs = p.accountIds.map(acc).filter(Boolean).map(a => a.label + (a.name ? ' ' + a.name : ''));
+      const pls = d.places.filter(pl => pl.personIds.includes(p.personId) || pl.accountIds.some(id => p.accountIds.includes(id))).map(pl => pl.name);
+      lines.push('- ' + p.fullName + ' (' + p.role + ')' + (accs.length ? ' ใช้บัญชี ' + accs.join(', ') : '') + (pls.length ? ' เกี่ยวข้องกับสถานที่ ' + pls.join(', ') : ''));
+    });
+    places.forEach(pl => {
+      const ps = d.persons.filter(p => pl.personIds.includes(p.personId)).map(p => p.fullName);
+      const accs = pl.accountIds.map(acc).filter(Boolean).map(a => a.label);
+      lines.push('- สถานที่ ' + pl.name + (pl.address ? ' (' + pl.address + ')' : '') + (ps.length ? ' บุคคล ' + ps.join(', ') : '') + (accs.length ? ' บัญชีที่ใช้ ' + accs.join(', ') : ''));
+    });
+    return lines.length ? 'เน้นบุคคล/สถานที่ที่เลือกและความเชื่อมโยงกับบัญชี:\n' + lines.join('\n') : '';
+  }
+
+  function hubGoReport(type, points, placeId) {
+    Report.prefill = { type, points: points || '', placeId: placeId || '' };
+    const ret = { stage: 'ST05', taskId: Cases.stageTask, name: 'บุคคล / สถานที่' };
+    goCase('report');
+    Report.returnTo = ret;
+    Object.assign(Report, { slotType: type, selectedId: '', view: 'start', scope: 'main' });
+    if (Report.data) renderReportPane();
+  }
+
+  // ศาล: ที่กรอก (ตัวเข้ม) / ที่ระบบเดาจากที่อยู่ (จาง + "เดา")
+  function courtCell(x) {
+    if (x.court) return el('span', 'small text-nowrap', x.court);
+    if (x.courtGuess) { const s = el('span', 'small text-secondary text-nowrap', x.courtGuess + ' (เดา)'); s.title = 'ระบบเดาจากที่อยู่ — แก้ได้ในฟอร์ม'; return s; }
+    return el('span', 'small text-secondary', '-');
+  }
+
+  // เอกสารที่มีบุคคล/สถานที่นี้เป็นเป้าหมาย (เอกสารรวม + รายงานรายสถานที่เดิม)
+  function docsWithTarget(kind, id) {
+    if (!Report.data || !Report.data.slots) return [];
+    return [].concat(...Report.data.slots.map(s => s.reports)).filter(r => (r.targets && (r.targets[kind] || []).includes(id)) || (kind === 'places' && r.placeId === id));
+  }
+
+  function hubAccChips(accountIds) {
+    const d = Field.data;
+    const w = el('div', 'd-flex flex-wrap gap-1');
+    const accs = accountIds.map(id => d.accounts.find(a => a.accountId === id)).filter(Boolean);
+    if (!accs.length) { w.append(el('span', 'small text-secondary', '-')); return w; }
+    accs.slice(0, 4).forEach(a => {
+      const c = el('span', 'pp-acc');
+      c.append(bankLogo(String(a.label).split(' ')[0], 16), el('span', 'font-monospace', String(a.label).split(' ').slice(1).join(' ')));
+      c.title = a.label + (a.name ? ' · ' + a.name : '');
+      w.append(c);
+    });
+    if (accs.length > 4) w.append(el('span', 'small text-secondary', '+' + (accs.length - 4)));
+    return w;
+  }
+
+  function fieldTasksTone(id) {
+    const tasks = ((Cases.detail && Cases.detail.tasks) || []).filter(t => (t.playbookCode || '').indexOf('FLD:' + id + ':') === 0 && t.status !== 'ยกเลิก');
+    return { tasks, tone: !tasks.length ? 'todo' : tasks.every(t => t.status === 'เสร็จสิ้น') ? 'ok' : 'wait' };
+  }
+
+  function drawPeoplePlacesHub(sec) {
+    const d = Field.data;
+    const canEdit = Cases.detail.caseData.isMember;
+    if (HubSel.caseId !== Field.caseId) Object.assign(HubSel, { caseId: Field.caseId, persons: new Set(), places: new Set() });
+    [...HubSel.persons].forEach(id => { if (!d.persons.some(p => p.personId === id)) HubSel.persons.delete(id); });
+    [...HubSel.places].forEach(id => { if (!d.places.some(p => p.placeId === id)) HubSel.places.delete(id); });
+    const parts = [];
+    const head = el('div', 'page-head mb-2');
+    const icon = el('span', 'page-icon is-violet');
+    const title = el('div', 'me-auto');
+    const warrants = d.persons.filter(p => p.warrantStatus === 'มีหมายจับแล้ว').length;
+    const unchecked = d.places.filter(p => p.status === 'ยังไม่ตรวจ').length;
+    const mode = Field.hubMode;
+    title.append(el('div', 'page-sub', mode === 'places' ? 'สถานที่ ' + d.places.length + ' แห่ง · ยังไม่ตรวจ ' + unchecked + ' · ติ๊กเลือกแล้วส่งออกรายงานเป้าหมาย / ทำรายงานต่อ'
+      : mode === 'persons' ? 'บุคคล ' + d.persons.length + ' ราย · มีหมายจับ ' + warrants + ' · ติ๊กเลือกแล้วทำรายงานต่อ / ส่งออกรายงานเป้าหมาย'
+      : 'บุคคล ' + d.persons.length + ' (มีหมายจับ ' + warrants + ') · สถานที่ ' + d.places.length + ' (ยังไม่ตรวจ ' + unchecked + ')'));
+    head.classList.add('pp-head');
+    head.append(title, actionButton('btn-sm btn-link link-accent', 'fa-diagram-project', 'ผังเครือข่าย + แผนที่', () => goNetwork()));
+    parts.push(head);
+
+
+    const selBar = el('div', 'pp-selbar');
+    const updateSel = () => drawSelBar(selBar, sec);
+    const task = Field.hubTask;
+    const scope = (task && typeof FIELD_STEP_SCOPE !== 'undefined' && FIELD_STEP_SCOPE[task.playbookCode]) || {};
+    const focus = task && task.action === 'places' ? 'place' : task && task.action === 'persons' ? 'person' : '';
+    // กรองตามประเภทสถานที่ / บทบาทบุคคล (ชิป) แทนการแยกหัวข้อย่อย
+    const personRows = HubSel.role ? d.persons.filter(p => p.role === HubSel.role) : d.persons;
+    const placeRows = HubSel.ptype ? d.places.filter(p => p.type === HubSel.ptype) : d.places;
+    const scopeChips = kind => {
+      const list = kind === 'person' ? d.persons : d.places;
+      const keyOf = x => (kind === 'person' ? x.role : x.type) || 'อื่นๆ';
+      const cur = kind === 'person' ? HubSel.role : HubSel.ptype;
+      const kinds = [...new Set(list.map(keyOf))];
+      if (kinds.length < 2) return null;
+      const w = el('div', 'd-flex flex-wrap gap-1 w-100');
+      [['', 'ทั้งหมด (' + list.length + ')']].concat(kinds.map(k => [k, k + ' (' + list.filter(x => keyOf(x) === k).length + ')'])).forEach(([k, label]) => {
+        const b = el('button', 'filter-chip' + ((cur || '') === k ? '' : ' is-off'), label);
+        b.type = 'button';
+        b.addEventListener('click', () => { if (kind === 'person') HubSel.role = k; else HubSel.ptype = k; drawPeoplePlacesHub(sec); });
+        w.append(b);
+      });
+      return w;
+    };
+
+    // ---------- ตารางบุคคล ----------
+    const pBox = el('section', 'sheet sheet-table mb-3');
+    pBox.id = 'ppPersons';
+    const ph = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+    const pt = el('h3', 'sheet-title me-auto mb-0', '');
+    pt.append(el('i', 'fas fa-user-group me-2 text-accent'), document.createTextNode('บุคคล / นิติบุคคล (' + personRows.length + ')'));
+    ph.append(pt);
+    if (scopeChips('person')) ph.append(scopeChips('person'));
+    if (canEdit) ph.append(actionButton('btn-sm btn-accent fw-bold', 'fa-user-plus', 'เพิ่มบุคคล', () => openFieldForm('person', null, '', scope.roles && scope.preset ? { role: scope.preset, accountIds: [] } : null)));
+    const pHost = el('div');
+    pBox.append(ph, pHost);
+    parts.push(pBox);
+    const placeById = {};
+    d.places.forEach(p => { placeById[p.placeId] = p; });
+    const filled = (on, icon, label) => statusIcon(icon, on ? 'ok' : 'off', label + (on ? ' — กรอกแล้ว' : ' — ยังไม่กรอก'));
+    const checkCol = (set, idOf) => ({ key: 'sel', label: '', noSort: true, render: x => {
+      const cb = Object.assign(el('input', 'form-check-input'), { type: 'checkbox', checked: set.has(idOf(x)) });
+      cb.setAttribute('aria-label', 'เลือก');
+      cb.addEventListener('click', ev => ev.stopPropagation());
+      cb.addEventListener('change', () => { if (cb.checked) set.add(idOf(x)); else set.delete(idOf(x)); updateSel(); });
+      return cb;
+    } });
+    if (!Shell.tables['hub:p'] || Shell.tables['hub:p'].caseId !== AppNav.caseId) Shell.tables['hub:p'] = { caseId: AppNav.caseId, sort: 'name', dir: 1, filters: {}, q: '' };
+    dataTable(pHost, {
+      state: Shell.tables['hub:p'], rows: personRows, empty: 'ยังไม่มีบุคคล — กด "เพิ่มบุคคล" หรือเลือกจากรายการที่ระบบเสนอด้านล่าง',
+      columns: [
+        checkCol(HubSel.persons, p => p.personId),
+        { key: 'name', label: 'บุคคล', wrap: true, get: p => p.fullName, render: p => { const w = el('div', 'd-flex gap-2 align-items-start'); w.append(el('i', 'fas ' + (PERSON_ICON[p.role] || 'fa-user') + ' text-accent mt-1')); const t = el('div', 'min-w-0'); t.append(el('div', 'fw-bold text-break', p.fullName), el('div', 'small text-secondary', p.role || '-')); w.append(t); return w; } },
+        { key: 'acc', label: 'บัญชี', get: p => p.accountIds.length, render: p => hubAccChips(p.accountIds) },
+        { key: 'pl', label: 'สถานที่', wrap: true, get: p => d.places.filter(pl => pl.personIds.includes(p.personId)).length, text: p => d.places.filter(pl => pl.personIds.includes(p.personId)).map(pl => pl.name).join(', ') || '-' },
+        { key: 'fill', label: 'ข้อมูลที่กรอก', filter: true, get: p => ([p.idCard, p.address, p.phone, p.detail].filter(Boolean).length === 4 ? 'ครบ' : 'ยังขาด'),
+          render: p => { const w = el('span', 'st-row'); w.append(filled(!!p.idCard, 'fa-id-card', 'เลขประจำตัวประชาชน'), filled(!!p.address, 'fa-house', 'ที่อยู่'), filled(!!p.phone, 'fa-phone', 'เบอร์โทร'), filled(!!p.detail, 'fa-file-pen', 'บทบาท/พฤติการณ์'), filled(p.accountIds.length > 0, 'fa-building-columns', 'บัญชีที่เกี่ยวข้อง')); return w; } },
+        { key: 'warrant', label: 'หมายจับ', filter: true, get: p => p.warrantStatus,
+          render: p => statusIcon('fa-gavel', p.warrantStatus === 'จับกุมแล้ว' ? 'ok' : p.warrantStatus === 'มีหมายจับแล้ว' ? 'late' : p.warrantStatus === 'เสนอขอหมายจับแล้ว' ? 'wait' : 'todo', p.warrantStatus + (p.warrantNo ? ' ' + p.warrantNo : ''), p.warrantStatus === 'ยังไม่ขอหมายจับ' ? 'ยังไม่ขอ' : p.warrantStatus.replace('แล้ว', '')) },
+        { key: 'field', label: 'ลงพื้นที่', filter: true, get: p => ({ todo: 'ยังไม่สั่ง', wait: 'รอผล', ok: 'ตรวจแล้ว' })[fieldTasksTone(p.personId).tone],
+          render: p => { const f = fieldTasksTone(p.personId); return statusIcon('fa-person-walking-arrow-right', f.tone, f.tasks.length ? 'สั่งลงพื้นที่ ' + f.tasks.length + ' งาน' : 'ยังไม่สั่งลงพื้นที่', f.tasks.length || ''); } },
+        { key: 'court', label: 'ศาล', filter: true, get: p => courtOf(p) || 'ยังไม่ระบุ', render: p => courtCell(p) },
+        { key: 'next', label: 'ทำต่อ', noSort: true, render: p => {
+          const n = personNextReport(p);
+          const w = el('div', 'd-flex flex-column gap-1 align-items-start');
+          w.append(actionButton('btn-sm btn-outline-primary text-nowrap', n.icon, n.label, ev => { ev.stopPropagation(); hubGoReport(n.type, hubBriefPoints([p], [])); }));
+          const inDocs = docsWithTarget('persons', p.personId);
+          if (inDocs.length) w.append(recChip('fa-file-lines', 'อยู่ใน ' + inDocs.length + ' ฉบับ', inDocs.map(r => r.title).join('\n'), 'ok'));
+          return w;
+        } }
+      ],
+      onRow: p => openFieldForm('person', p)
+    });
+
+    // ---------- ตารางสถานที่ ----------
+    const lBox = el('section', 'sheet sheet-table mb-3');
+    lBox.id = 'ppPlaces';
+    const lh = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+    const lt = el('h3', 'sheet-title me-auto mb-0', '');
+    lt.append(el('i', 'fas fa-map-location-dot me-2 text-accent'), document.createTextNode('สถานที่ (' + placeRows.length + ')'));
+    lh.append(lt);
+    if (scopeChips('place')) lh.append(scopeChips('place'));
+    if (canEdit) lh.append(actionButton('btn-sm btn-accent fw-bold', 'fa-location-dot', 'เพิ่มสถานที่', () => openFieldForm('place', null, scope.types && scope.preset ? scope.preset : '')));
+    const lHost = el('div');
+    lBox.append(lh, lHost);
+    parts.push(lBox);
+    if (!Shell.tables['hub:l'] || Shell.tables['hub:l'].caseId !== AppNav.caseId) Shell.tables['hub:l'] = { caseId: AppNav.caseId, sort: 'name', dir: 1, filters: {}, q: '' };
+    dataTable(lHost, {
+      state: Shell.tables['hub:l'], rows: placeRows, empty: 'ยังไม่มีสถานที่ — กด "เพิ่มสถานที่" หรือเลือกจากรายการที่ระบบเสนอด้านล่าง',
+      columns: [
+        checkCol(HubSel.places, p => p.placeId),
+        { key: 'name', label: 'สถานที่', wrap: true, get: p => p.name, render: p => { const w = el('div', 'd-flex gap-2 align-items-start'); w.append(el('i', 'fas ' + (PLACE_ICON[p.type] || 'fa-location-dot') + ' text-accent mt-1')); const t = el('div', 'min-w-0'); t.append(el('div', 'fw-bold text-break', p.name), el('div', 'small text-secondary text-break', [p.type, p.address].filter(Boolean).join(' · '))); w.append(t); return w; } },
+        { key: 'ps', label: 'บุคคล', wrap: true, get: p => p.personIds.length, text: p => p.personIds.map(id => (d.persons.find(x => x.personId === id) || {}).fullName).filter(Boolean).join(', ') || '-' },
+        { key: 'acc', label: 'บัญชี', get: p => p.accountIds.length, render: p => hubAccChips(p.accountIds) },
+        { key: 'ready', label: 'ความพร้อม', filter: true, get: p => { const n = placeNextReport(p); return n.type === RT.SEARCH ? 'พร้อมขอหมายค้น' : 'ต้องพิสูจน์สถานที่'; },
+          render: p => {
+            const m = module5Of(p.placeId) || { status: {} };
+            const st = m.status || {};
+            const lr = st.locationReport;
+            const w = el('span', 'st-row');
+            w.append(statusIcon('fa-location-crosshairs', Number(p.lat) && Number(p.lng) ? 'ok' : 'off', Number(p.lat) && Number(p.lng) ? 'มีพิกัด' : 'ยังไม่มีพิกัด'),
+              statusIcon('fa-binoculars', st.locationReady ? 'ok' : 'off', st.locationReady ? 'ข้อมูลพิสูจน์สถานที่ครบอย่างน้อย 1 กลุ่ม' : 'ยังไม่มีข้อมูลพิสูจน์สถานที่ (Casing / รถ / ผู้เช่า / ผู้พักอาศัย)'),
+              statusIcon('fa-camera', st.photoCount ? 'ok' : 'off', 'ภาพสถานที่ ' + (st.photoCount || 0) + ' ไฟล์', st.photoCount || ''),
+              statusIcon('fa-map', st.mapCount ? 'ok' : 'off', 'แผนที่สังเขป ' + (st.mapCount || 0) + ' ไฟล์', st.mapCount || ''),
+              statusIcon('fa-file-lines', lr ? (lr.done ? 'ok' : 'wait') : 'todo', lr ? 'รายงานพิสูจน์สถานที่: ' + (lr.done ? 'เสร็จแล้ว' : 'กำลังทำ') : 'ยังไม่มีรายงานพิสูจน์สถานที่'));
+            return w;
+          } },
+        { key: 'field', label: 'ลงพื้นที่', filter: true, get: p => p.status, render: p => placeFieldIcon(p) },
+        { key: 'court', label: 'ศาล', filter: true, get: p => (SEARCH_EXEMPT.includes(p.type) ? 'ไม่ต้องขอหมายค้น' : courtOf(p) || 'ยังไม่ระบุ'),
+          render: p => SEARCH_EXEMPT.includes(p.type) ? el('span', 'small text-secondary', 'ไม่ต้องขอหมายค้น') : courtCell(p) },
+        { key: 'next', label: 'ทำต่อ', noSort: true, render: p => {
+          const n = placeNextReport(p);
+          const w = el('div', 'd-flex flex-column gap-1 align-items-start');
+          w.append(actionButton('btn-sm btn-outline-primary text-nowrap', n.icon, n.label, ev => { ev.stopPropagation(); if (n.exempt) openFieldForm('place', p); else hubGoReport(n.type, hubBriefPoints([], [p]), p.placeId); }));
+          const inDocs = docsWithTarget('places', p.placeId);
+          if (inDocs.length) w.append(recChip('fa-file-lines', 'อยู่ใน ' + inDocs.length + ' ฉบับ', inDocs.map(r => r.title).join('\n'), 'ok'));
+          return w;
+        } }
+      ],
+      onRow: p => openFieldForm('place', p)
+    });
+
+    // รายการที่ระบบเสนอ (หุบ)
+    const sgP = mode !== 'places' ? d.suggestions.persons : [], sgL = mode !== 'persons' ? d.suggestions.places : [];
+    if (canEdit && (sgP.length || sgL.length)) {
+      const sg = el('details', 'sheet mb-3');
+      const ss = el('summary', 'sheet-title');
+      ss.append(el('i', 'fas fa-wand-magic-sparkles me-2 text-accent'), document.createTextNode('ระบบพบจากข้อมูลคดี ' + (sgP.length ? 'บุคคล ' + sgP.length + ' ' : '') + (sgL.length ? 'สถานที่ ' + sgL.length : '') + ' — กดเพื่อเลือกเพิ่ม'));
+      sg.append(ss);
+      if (sgP.length) sg.append(renderFieldSuggestions('person', sgP));
+      if (sgL.length) sg.append(renderFieldSuggestions('place', sgL));
+      parts.push(sg);
+    }
+    if (focus === 'place') { const i = parts.indexOf(pBox), j = parts.indexOf(lBox); if (i >= 0 && j > i) { parts[i] = lBox; parts[j] = pBox; } }
+    if (mode === 'places') parts.splice(parts.indexOf(pBox), 1);
+    if (mode === 'persons') parts.splice(parts.indexOf(lBox), 1);
+    parts.push(selBar);
+    sec.replaceChildren(...parts);
+    updateSel();
+  }
+
+  // แถบล่าง (ติดขอบล่าง): ที่เลือก + ทำรายงาน + ส่งออกรายงานเป้าหมาย
+  function drawSelBar(bar, sec) {
+    const d = Field.data;
+    const persons = d.persons.filter(p => HubSel.persons.has(p.personId));
+    const places = d.places.filter(p => HubSel.places.has(p.placeId));
+    const canEdit = Cases.detail.caseData.isMember;
+    const info = el('div', 'me-auto small');
+    info.append(el('i', 'fas fa-square-check me-1 text-accent'), document.createTextNode('เลือก บุคคล ' + persons.length + ' · สถานที่ ' + places.length));
+    const parts = [info];
+    const exp = actionButton('btn-sm btn-accent fw-bold', 'fa-file-word', 'ส่งออกรายงานเป้าหมาย (Word)', () => exportTargetBrief(persons, places));
+    exp.disabled = !persons.length && !places.length;
+    exp.title = 'รวมสถานที่ที่เลือก + บุคคล + บัญชี + หลักฐาน เป็นรายงานสรุป เรียงลำดับเพื่อพิจารณาเข้าตรวจค้น';
+    parts.push(exp);
+    if (canEdit) {
+      const mk = actionButton('btn-sm btn-outline-primary fw-bold', 'fa-layer-group', 'สร้างเอกสารรวม (คำร้อง / สรุปรายงาน)', () => openBundleWizard(persons, places));
+      mk.disabled = !persons.length && !places.length;
+      mk.title = 'คำร้องขอหมายจับ/หมายค้นรวมหลายราย จัดกลุ่มตามศาลให้อัตโนมัติ';
+      parts.push(mk);
+    }
+    if (persons.length || places.length) parts.push(actionButton('btn-sm btn-link text-secondary', 'fa-xmark', 'ล้าง', () => { HubSel.persons.clear(); HubSel.places.clear(); drawPeoplePlacesHub(sec); }));
+    bar.replaceChildren(...parts);
+    bar.classList.toggle('is-active', !!(persons.length || places.length));
+  }
+
+  /* ================= เอกสารรวม: เลือกชนิด → จัดกลุ่มตามศาล → สร้างด้วย AI (ฉบับละศาล หรือรวมฉบับเดียว) ================= */
+  const BUNDLE_KINDS = [
+    { key: 'arrest', type: 'คำร้องขอหมายจับ', icon: 'fa-gavel', label: 'คำร้องขอหมายจับ', sub: 'รวมหลายคน', persons: true, places: false },
+    { key: 'search', type: 'คำร้องขอหมายค้น', icon: 'fa-house-circle-check', label: 'คำร้องขอหมายค้น', sub: 'รวมหลายสถานที่', persons: false, places: true },
+    { key: 'sumP', type: 'สรุปรายงานการสืบสวน', icon: 'fa-book', label: 'สรุปรายงาน (บุคคล)', sub: 'ก่อนขอหมายจับ', persons: true, places: false },
+    { key: 'sumL', type: 'รายงานสืบสวนเพื่อขอหมายค้น', icon: 'fa-map-location-dot', label: 'รายงานเพื่อขอหมายค้น', sub: 'สถานที่รวม', persons: false, places: true },
+    { key: 'both', type: 'สรุปรายงานการสืบสวน', icon: 'fa-diagram-project', label: 'สรุปรวม บุคคล + สถานที่', sub: 'ทั้งสองอย่างในฉบับเดียว', persons: true, places: true }
+  ];
+
+  // ความพร้อมรายคน/รายแห่ง ตามชนิดเอกสาร (ตรวจซ้ำที่ server ตอนสร้าง)
+  function bundleReady(kind, kindOf, x) {
+    if (kindOf === 'person') {
+      if (kind.key === 'arrest' && !(x.idCard || x.address)) return 'ยังไม่มีเลขบัตร/ที่อยู่';
+      return '';
+    }
+    if (kind.key === 'search' || kind.key === 'sumL') {
+      if (SEARCH_EXEMPT.includes(x.type)) return 'ตู้/สาขา ไม่ต้องขอหมายค้น';
+      const st = (module5Of(x.placeId) || {}).status || {};
+      if (!st.warrantReady) return (st.warrantMissing || ['ยังไม่พร้อม']).join(' · ');
+    }
+    return '';
+  }
+
+  function openBundleWizard(persons, places) {
+    const st = { kind: persons.length && places.length ? 'both' : persons.length ? 'arrest' : 'search', mode: 'split', off: new Set(), courts: {} };
+    const root = el('div', 'bw text-start');
+    const draw = () => {
+      const kind = BUNDLE_KINDS.find(k => k.key === st.kind);
+      const types = el('div', 'bw-types');
+      BUNDLE_KINDS.forEach(k => {
+        const usable = (k.persons && persons.length) || (k.places && places.length);
+        const b = el('button', 'bw-type' + (k.key === st.kind ? ' is-on' : ''));
+        b.type = 'button';
+        b.disabled = !usable;
+        b.append(el('i', 'fas ' + k.icon), el('span', 'fw-bold', k.label), el('span', 'small text-secondary', k.sub));
+        b.addEventListener('click', () => { st.kind = k.key; draw(); });
+        types.append(b);
+      });
+      const items = [].concat(kind.persons ? persons.map(p => ({ kindOf: 'person', id: p.personId, name: p.fullName, court: courtOf(p), why: bundleReady(kind, 'person', p) })) : [],
+        kind.places ? places.map(p => ({ kindOf: 'place', id: p.placeId, name: p.name, court: courtOf(p), why: bundleReady(kind, 'place', p) })) : []);
+      const courtKey = it => it.court || 'ยังไม่ระบุศาล';
+      const groupNames = st.mode === 'one' ? ['รวมฉบับเดียว'] : [...new Set(items.map(courtKey))];
+      const groups = el('div', 'bw-groups');
+      const plan = [];
+      groupNames.forEach(g => {
+        const list = st.mode === 'one' ? items : items.filter(it => courtKey(it) === g);
+        const box = el('div', 'bw-court');
+        const head = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-1');
+        const defaultCourt = st.mode === 'one' ? [...new Set(items.map(it => it.court).filter(Boolean))].join(' / ') : (g === 'ยังไม่ระบุศาล' ? '' : g);
+        const courtInput = Object.assign(el('input', 'form-control form-control-sm bw-court-input'), { value: st.courts[g] !== undefined ? st.courts[g] : defaultCourt, placeholder: 'ระบุศาลที่ยื่น' });
+        courtInput.setAttribute('list', 'bwCourtList');
+        courtInput.addEventListener('input', () => { st.courts[g] = courtInput.value; });
+        const ready = list.filter(it => !it.why && !st.off.has(it.kindOf + it.id));
+        head.append(el('i', 'fas fa-building-columns text-accent'), courtInput, recChip('fa-circle-check', 'ใส่ฉบับนี้ ' + ready.length + '/' + list.length, 'รายการที่พร้อมและติ๊กไว้', ready.length === list.length ? 'ok' : ready.length ? 'part' : 'warn'));
+        box.append(head);
+        list.forEach(it => {
+          const row = el('label', 'bw-row' + (it.why ? ' is-blocked' : ''));
+          const cb = Object.assign(el('input', 'form-check-input'), { type: 'checkbox', checked: !it.why && !st.off.has(it.kindOf + it.id), disabled: !!it.why });
+          cb.addEventListener('change', () => { if (cb.checked) st.off.delete(it.kindOf + it.id); else st.off.add(it.kindOf + it.id); draw(); });
+          row.append(cb, el('i', 'fas ' + (it.kindOf === 'person' ? 'fa-user' : 'fa-location-dot') + ' text-secondary'), el('span', 'me-auto', it.name),
+            it.why ? recChip('fa-circle-exclamation', it.why, it.why, 'warn') : recChip('fa-check', 'พร้อม', 'พร้อม', 'ok'));
+          box.append(row);
+        });
+        groups.append(box);
+        if (ready.length) plan.push({ key: g, input: courtInput, personIds: ready.filter(it => it.kindOf === 'person').map(it => it.id), placeIds: ready.filter(it => it.kindOf === 'place').map(it => it.id) });
+      });
+      const dl = el('datalist');
+      dl.id = 'bwCourtList';
+      ['ศาลอาญา', 'ศาลอาญากรุงเทพใต้', 'ศาลอาญาธนบุรี', 'ศาลอาญามีนบุรี', 'ศาลอาญาตลิ่งชัน'].concat(items.map(it => it.court).filter(Boolean)).filter((x, i, a) => a.indexOf(x) === i).forEach(x => dl.append(new Option(x, x)));
+      const mode = el('div', 'd-flex flex-wrap align-items-center gap-3 mt-2');
+      [['split', 'ฉบับละศาล (แนะนำ)'], ['one', 'รวมเป็นฉบับเดียว']].forEach(([m, label]) => {
+        const l = el('label', 'small d-inline-flex align-items-center gap-1');
+        const r = Object.assign(el('input', 'form-check-input mt-0'), { type: 'radio', name: 'bwMode', checked: st.mode === m });
+        r.addEventListener('change', () => { st.mode = m; draw(); });
+        l.append(r, document.createTextNode(label));
+        mode.append(l);
+      });
+      const gen = actionButton('btn-accent fw-bold ms-auto', 'fa-wand-magic-sparkles', 'สร้างด้วย AI ' + plan.length + ' ฉบับ', () => runBundle(kind, plan, persons, places));
+      gen.disabled = !plan.length;
+      mode.append(gen);
+      root.replaceChildren(el('div', 'small text-secondary mb-1', '1 · เลือกชนิดเอกสาร'), types,
+        el('div', 'small text-secondary mt-3 mb-1', '2 · จัดกลุ่มตามศาลให้แล้ว (แก้ชื่อศาลได้ · รายการที่ยังไม่พร้อมจะไม่ใส่)'), groups, dl, mode);
+    };
+    draw();
+    Swal.fire({ title: 'สร้างเอกสารรวม', html: root, width: 760, showConfirmButton: false, showCloseButton: true, customClass: { htmlContainer: 'text-start' } });
+  }
+
+  async function runBundle(kind, plan, persons, places) {
+    Swal.close();
+    const created = [], failed = [];
+    for (let i = 0; i < plan.length; i++) {
+      const g = plan[i];
+      const ps = persons.filter(p => g.personIds.includes(p.personId)), pls = places.filter(p => g.placeIds.includes(p.placeId));
+      Swal.fire({ toast: true, position: 'top', icon: 'info', showConfirmButton: false, timer: 120000, title: 'AI กำลังร่าง ' + kind.label + ' ' + (i + 1) + '/' + plan.length + (g.input.value ? ' · ' + g.input.value : '') });
+      try {
+        const res = await callApi('apiGenerateReport', Cases.detail.caseData.caseId, kind.type, { targets: { personIds: g.personIds, placeIds: g.placeIds }, court: g.input.value.trim(), points: hubBriefPoints(ps, pls) });
+        if (res && res.success) created.push(res.reportId); else failed.push((g.input.value || g.key) + ': ' + (res ? res.message : 'ไม่สำเร็จ'));
+      } catch (e) {
+        failed.push((g.input.value || g.key) + ': ' + (e && e.message ? e.message : e));
+      }
+    }
+    Swal.close();
+    if (failed.length) await Swal.fire({ icon: created.length ? 'warning' : 'error', title: 'สร้างแล้ว ' + created.length + ' ฉบับ · ไม่สำเร็จ ' + failed.length, text: failed.join('\n') });
+    if (!created.length) return;
+    // เปิดฉบับแรกที่หน้าออกรายงาน (มีปุ่มกลับมาด่านนี้)
+    Report.data = null;
+    Report.returnTo = { stage: 'ST05', taskId: Cases.stageTask, name: 'บุคคล / สถานที่' };
+    Object.assign(Report, { slotType: kind.type, selectedId: created[0], view: 'report', scope: 'main' });
+    goCase('report');
+    Report.returnTo = { stage: 'ST05', taskId: Cases.stageTask, name: 'บุคคล / สถานที่' };
+    if (!failed.length) Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2600, showConfirmButton: false, title: 'สร้าง ' + kind.label + ' ' + created.length + ' ฉบับแล้ว — ตรวจทานก่อนส่งออก' });
+  }
+
+  // หลักฐานการใช้งานของสถานที่ (จากผังเครือข่าย: บัญชีที่พบร่วมกันในบริเวณเดียวกับสถานที่)
+  function hubPlaceEvidence(places) {
+    const out = {};
+    if (typeof Net === 'undefined' || !Net.data) return out;
+    const r = netCompute();
+    places.forEach(pl => {
+      const la = Number(pl.lat), lo = Number(pl.lng);
+      const lines = [];
+      r.places.forEach(p => {
+        const near = p.fieldPlaceId === pl.placeId || (la && lo && p.lat !== null && netHaversine(la, lo, p.lat, p.lng) <= Math.max(Net.radius, 0.3));
+        if (!near) return;
+        const names = [...p.accs].map(k => { const x = r.reg.acc.get(k); return (x.label || x.no) + (x.name ? ' ' + x.name : ''); });
+        const ps = r.pairs.filter(q => p.accs.has(q.a) && p.accs.has(q.b));
+        const best = ps.reduce((b, q) => (!b || NET_VERDICT[q.v].rank > NET_VERDICT[b.v].rank ? q : b), null);
+        lines.push('บัญชี ' + names.join(' + ') + ' ทำธุรกรรมบริเวณนี้ร่วมกัน ' + p.days.size + ' วัน (' + p.links + ' คู่รายการ ใกล้สุด ' + p.nearM + ' ม.)' + (best ? ' — ' + NET_VERDICT[best.v].label : ''));
+      });
+      if (lines.length) out[pl.placeId] = lines.slice(0, 20);
+    });
+    return out;
+  }
+
+  async function exportTargetBrief(persons, places) {
+    if (!persons.length && !places.length) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiExportTargetBrief', Cases.detail.caseData.caseId, places.map(p => p.placeId), persons.map(p => p.personId), hubPlaceEvidence(places));
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'ส่งออกไม่สำเร็จ');
+      downloadBase64(res.base64, res.mimeType, res.fileName);
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2600, showConfirmButton: false,
+        title: 'ส่งออกแล้ว: สถานที่ ' + res.places + ' · บุคคล ' + res.persons + (res.saved ? ' (เก็บสำเนาในเอกสารคดีแล้ว)' : '') });
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // แผนที่ Leaflet: สถานที่ของคดี (สีตามการลงพื้นที่) + บริเวณที่บัญชีพบร่วมกัน + เส้นเชื่อมสถานที่ที่ใช้บัญชี/บุคคลร่วมกัน
+  function renderPeopleMap(host) {
+    if (!host.isConnected) return;
+    if (typeof L === 'undefined') { host.replaceChildren(el('div', 'small text-secondary p-3', 'โหลดแผนที่ไม่สำเร็จ (ตรวจการเชื่อมต่ออินเทอร์เน็ต)')); return; }
+    if (host._map) { host._map.remove(); host._map = null; }
+    const map = L.map(host, { scrollWheelZoom: false });
+    host._map = map;
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(map);
+    const d = Field.data;
+    const pts = [];
+    const color = { todo: '#E24B4A', wait: '#EF9F27', ok: '#1D9E75' };
+    const popup = (title, lines, btnLabel, onClick) => {
+      const box = el('div', 'pp-pop');
+      box.append(el('div', 'fw-bold', title));
+      lines.filter(Boolean).forEach(t => box.append(el('div', 'small', t)));
+      if (btnLabel) { const b = el('button', 'btn btn-sm btn-primary mt-1', btnLabel); b.type = 'button'; b.addEventListener('click', onClick); box.append(b); }
+      return box;
+    };
+    const placed = [];
+    d.places.forEach(p => {
+      const la = Number(p.lat), lo = Number(p.lng);
+      if (!la || !lo) return;
+      const tone = typeof placeFieldTone === 'function' ? placeFieldTone(p) : 'todo';
+      const accs = p.accountIds.map(id => (d.accounts.find(a => a.accountId === id) || {}).label).filter(Boolean);
+      const persons = p.personIds.map(id => (d.persons.find(x => x.personId === id) || {}).fullName).filter(Boolean);
+      L.circleMarker([la, lo], { radius: 9, color: '#ffffff', weight: 2, fillColor: color[tone], fillOpacity: 0.95 })
+        .bindPopup(popup(p.name, [p.type + ' · ' + p.status, p.address, accs.length ? 'บัญชี: ' + accs.join(', ') : '', persons.length ? 'บุคคล: ' + persons.join(', ') : ''], 'เปิด / สั่งการลงพื้นที่', () => openFieldForm('place', p)))
+        .bindTooltip(p.name).addTo(map);
+      pts.push([la, lo]);
+      placed.push({ p, la, lo });
+    });
+    // เส้นเชื่อม: สถานที่ที่ผูกบัญชีหรือบุคคลเดียวกัน
+    for (let i = 0; i < placed.length; i++) for (let j = i + 1; j < placed.length; j++) {
+      const a = placed[i].p, b = placed[j].p;
+      if (a.accountIds.some(x => b.accountIds.includes(x)) || a.personIds.some(x => b.personIds.includes(x))) {
+        L.polyline([[placed[i].la, placed[i].lo], [placed[j].la, placed[j].lo]], { color: '#7F77DD', weight: 2, dashArray: '6 5', opacity: 0.8 }).addTo(map);
+      }
+    }
+    // บริเวณที่บัญชีพบร่วมกัน (จากรายการพิกัดของ Statement) ที่ยังไม่เป็นสถานที่ของคดี
+    if (typeof Net !== 'undefined' && Net.data) {
+      const r = netCompute();
+      [...r.places.values()].filter(p => p.lat !== null && !p.fieldPlaceId).slice(0, 60).forEach(p => {
+        const names = [...p.accs].map(k => netAccName(r.reg.acc.get(k))).slice(0, 6);
+        L.circleMarker([p.lat, p.lng], { radius: 8, color: '#7F77DD', weight: 2, dashArray: '3 3', fillColor: '#7F77DD', fillOpacity: 0.25 })
+          .bindPopup(popup('บริเวณที่พบร่วมกัน ' + p.accs.size + ' บัญชี', [p.days.size + ' วัน · ใกล้สุด ' + p.nearM + ' ม.', names.join(' + ')], Cases.detail.caseData.isMember ? 'สร้างเป็นสถานที่ของคดี' : '', () => netCreatePlace(p, [...p.accs])))
+          .addTo(map);
+        pts.push([p.lat, p.lng]);
+      });
+    }
+    if (pts.length) map.fitBounds(pts, { padding: [30, 30], maxZoom: 15 });
+    else map.setView([13.7563, 100.5018], 6);
+    setTimeout(() => map.invalidateSize(), 50);
+  }
+
+  function fieldGuide(kind, item) {
+    const d = Field.data;
+    if (kind === 'person') {
+      const places = d.places.filter(pl => pl.personIds.includes(item.personId)).map(pl => pl.name);
+      return { kind: 'บุคคล', icon: PERSON_ICON[item.role] || 'fa-user', title: item.fullName, intro: item.role + ' · ' + item.warrantStatus + (item.warrantNo ? ' (' + item.warrantNo + ')' : ''),
+        sections: [{ title: 'ข้อมูล', items: [item.idCard ? 'เลขประจำตัว ' + formatIdCardText(item.idCard) : 'ยังไม่มีเลขประจำตัวประชาชน', item.address ? 'ที่อยู่ ' + item.address : 'ยังไม่มีที่อยู่', item.phone ? 'โทร ' + item.phone : ''].filter(Boolean) },
+          item.detail ? { title: 'บทบาทในคดี', text: item.detail } : null,
+          { title: 'สถานที่ที่เกี่ยวข้อง', items: places.length ? places : ['ยังไม่เชื่อมกับสถานที่'] }].filter(Boolean) };
+    }
+    const persons = d.persons.filter(p => item.personIds.includes(p.personId)).map(p => p.fullName + ' (' + p.role + ')');
+    return { kind: 'สถานที่', icon: PLACE_ICON[item.type] || 'fa-location-dot', title: item.name, intro: item.type + ' · ' + item.status,
+      sections: [{ title: 'ที่อยู่', text: item.address || 'ยังไม่มีที่อยู่' + (item.lat && item.lng ? '' : '') + (item.lat && item.lng ? '\nพิกัด ' + item.lat + ', ' + item.lng : '') },
+        item.detail ? { title: 'รายละเอียด', text: item.detail } : null,
+        { title: 'บุคคลที่เกี่ยวข้อง', items: persons.length ? persons : ['ยังไม่เชื่อมกับบุคคล'] }].filter(Boolean) };
+  }
+
+  function formatIdCardText(id) {
+    const d = String(id || '');
+    return d.length === 13 ? d.slice(0, 1) + '-' + d.slice(1, 5) + '-' + d.slice(5, 10) + '-' + d.slice(10, 12) + '-' + d.slice(12) : d;
+  }
+
+  /* ---------- ผังกล่อง: สถานที่แยกหมวด / บุคคลแยกบทบาท ---------- */
+  // คลิกหัวคอลัมน์ = กรองตารางด้านล่างตามหมวดนั้น
+  function filterFieldTable(kind, key, value) {
+    if (!Shell.tables[kind]) Shell.tables[kind] = { sort: 'name', dir: 1, filters: {}, q: '' };
+    Shell.tables[kind].filters = {};
+    Shell.tables[kind].filters[key] = value;
+    Shell.openFieldTable = Shell.openFieldTable || {};
+    Shell.openFieldTable[kind] = true;
+    renderFieldPane(kind);
+    const host = document.getElementById(kind === 'person' ? 'personsPane' : 'placesPane');
+    const table = host && host.querySelector('.sheet-table');
+    if (table) scrollCenterTo(table);
+  }
+
+  function placeBoxMap(d) {
+    const types = d.lookups.placeTypes || Object.keys(PLACE_ICON);
+    const byType = {};
+    d.places.forEach(p => { (byType[p.type] = byType[p.type] || []).push(p); });
+    const target = ['ที่พัก / ที่อยู่ผู้ต้องหา', 'ที่ทำการ / บริษัท'];
+    const checkedAll = d.places.filter(p => p.status === 'ตรวจสอบแล้ว').length;
+    const cfg = {
+      id: 'places', rerender: () => renderFieldPane('place'),
+      start: { icon: 'fa-map-location-dot', title: 'สถานที่ของคดี', sub: 'ตรวจแล้ว ' + checkedAll + '/' + d.places.length },
+      columns: types.filter(t => (byType[t] || []).length || t !== 'สถานที่อื่น').map((type, i) => {
+        const list = byType[type] || [];
+        const done = list.filter(p => p.status === 'ตรวจสอบแล้ว').length;
+        const isTarget = target.includes(type);
+        const notReady = isTarget ? list.filter(p => { const m = module5Of(p.placeId); return m && !m.status.warrantReady; }).length : 0;
+        return {
+          key: type, lvl: 'หมวด ' + (i + 1), icon: PLACE_ICON[type] || 'fa-location-dot', title: type, done, total: list.length, unit: 'ตรวจแล้ว',
+          state: boxMapState(done, list.length, list.some(p => p.status !== 'ยังไม่ตรวจ')), over: notReady ? 'ยังขอหมายค้นไม่ได้ ' + notReady : '',
+          onClick: list.length ? () => filterFieldTable('place', 'type', type) : null,
+          items: list.map(p => {
+            const m = isTarget ? module5Of(p.placeId) : null;
+            const sub = [p.address ? truncate(p.address, 34) : 'ยังไม่มีที่อยู่', p.status];
+            if (m) sub.push(m.status.warrantReady ? 'พร้อมขอหมายค้น' : 'ขาด: ' + m.status.warrantMissing.map(x => x.replace(/ อย่างน้อย 1 ไฟล์|ของสถานที่นี้|\(.*\)/g, '').trim()).join(' / '));
+            return { state: m && !m.status.warrantReady && p.status === 'ตรวจสอบแล้ว' ? 'missing' : (PLACE_TONE[p.status] || 'todo'), icon: PLACE_ICON[p.type] || 'fa-location-dot',
+              name: p.name, sub: sub.join(' · '), onClick: () => openFieldForm('place', p), guide: () => fieldGuide('place', p) };
+          }),
+          add: Cases.detail.caseData.isMember ? { label: 'เพิ่มในหมวดนี้', onClick: () => openFieldForm('place', null, type) } : null
+        };
+      })
+    };
+    return boxMapSection('ผังสถานที่ (แยกหมวด)', 'fa-sitemap', 'คอลัมน์ = หมวดสถานที่ (ตรวจแล้ว/ทั้งหมด) · กล่องย่อย = สถานที่ (ที่พัก/ที่ทำการ บอกว่าพร้อมขอหมายค้นหรือยังขาดอะไร) · คลิกหัวคอลัมน์ = กรองตาราง', cfg);
+  }
+
+  function personBoxMap(d) {
+    const roles = d.lookups.personRoles || Object.keys(PERSON_ICON);
+    const byRole = {};
+    d.persons.forEach(p => { (byRole[p.role] = byRole[p.role] || []).push(p); });
+    const warranted = p => p.warrantStatus === 'มีหมายจับแล้ว' || p.warrantStatus === 'จับกุมแล้ว';
+    const cfg = {
+      id: 'persons', rerender: () => renderFieldPane('person'),
+      start: { icon: 'fa-user-group', title: 'บุคคล / นิติบุคคล', sub: 'มีหมายจับ/จับกุม ' + d.persons.filter(warranted).length + '/' + d.persons.length },
+      columns: roles.filter(r => (byRole[r] || []).length || r !== 'อื่นๆ').map((role, i) => {
+        const list = byRole[role] || [];
+        const done = list.filter(warranted).length;
+        const lack = list.filter(p => !p.idCard || !p.address).length;
+        return {
+          key: role, lvl: 'บทบาท ' + (i + 1), icon: PERSON_ICON[role] || 'fa-user', title: role, done, total: list.length, unit: 'มีหมายจับ/จับกุม',
+          state: boxMapState(done, list.length, list.some(p => p.warrantStatus !== 'ยังไม่ขอหมายจับ')), over: lack ? 'ข้อมูลไม่ครบ ' + lack : '',
+          onClick: list.length ? () => filterFieldTable('person', 'role', role) : null,
+          items: list.map(p => {
+            const miss = [!p.idCard ? 'เลขบัตร' : '', !p.address ? 'ที่อยู่' : ''].filter(Boolean);
+            const tone = WARRANT_TONE[p.warrantStatus] || 'todo';
+            return { state: miss.length && tone === 'todo' ? 'missing' : tone === 'over' ? 'active' : tone, over: tone === 'over', icon: PERSON_ICON[p.role] || 'fa-user',
+              name: p.fullName, sub: p.warrantStatus + (miss.length ? ' · ขาด: ' + miss.join(' / ') : '') + (p.accountIds.length ? ' · ' + p.accountIds.length + ' บัญชี' : ''),
+              onClick: () => openFieldForm('person', p), guide: () => fieldGuide('person', p) };
+          }),
+          add: Cases.detail.caseData.isMember ? { label: 'เพิ่ม' + (role === 'อื่นๆ' ? 'บุคคล' : role), onClick: () => openFieldForm('person', null, '', { role, accountIds: [] }) } : null
+        };
+      })
+    };
+    return boxMapSection('ผังบุคคล / นิติบุคคล (แยกบทบาท)', 'fa-sitemap', 'คอลัมน์ = บทบาทในคดี (มีหมายจับหรือจับกุมแล้ว/ทั้งหมด) · กล่องย่อย = บุคคล (ขาด = ยังไม่มีเลขบัตร/ที่อยู่ที่ใช้ขอหมาย) · คลิกหัวคอลัมน์ = กรองตาราง', cfg);
+  }
+
+  /* ---------- หน้ารายละเอียด (กรอกในกล่องกลาง) ---------- */
+  // prefill: ค่าเริ่มต้นของรายการใหม่ (เช่น จากทะเบียนบัญชี: ชื่อเจ้าของบัญชี + บัญชีที่เกี่ยวข้อง)
+  // host = ฝังฟอร์มในแถบของหน้าหัวข้อย่อย (ไม่เปิดหน้าต่าง) · ไม่มี host = หน้าต่างเดิม
+  function openFieldForm(kind, item, presetType, prefill, host) {
+    if (!host && Field.inline && Field.inline.isConnected) closeInlineField();
+    Field.inline = host || null;
+    const isPerson = kind === 'person';
+    const d = Field.data;
+    Field.kind = kind;
+    Field.editing = item || null;
+    Field.presetType = presetType || '';
+    const isNew = !item;
+    const v = item || prefill || {};
+    if (!host) document.getElementById('fieldModalTitle').textContent = isNew ? (isPerson ? 'เพิ่มบุคคล' : 'เพิ่มสถานที่') : (isPerson ? 'บุคคล: ' : 'สถานที่: ') + (isPerson ? v.fullName : v.name);
+    const body = document.getElementById('fieldModalBody');
+    const parts = [];
+    const field = (label, input, col) => {
+      const c = el('div', col || 'col-12');
+      const l = el('label', 'form-label', label);
+      l.htmlFor = input.id;
+      c.append(l, input);
+      return c;
+    };
+    const input = (id, value, attrs) => Object.assign(el('input', 'form-control'), Object.assign({ id, value: value || '', type: 'text' }, attrs || {}));
+    const area = (id, value, rows) => Object.assign(el('textarea', 'form-control'), { id, value: value || '', rows: rows || 3 });
+    const select = (id, values, cur) => { const s = el('select', 'form-select'); s.id = id; values.forEach(x => { const o = new Option(x, x); o.selected = x === cur; s.append(o); }); return s; };
+    const checks = (id, items, selected) => {
+      const box = el('div', 'team-picker');
+      box.id = id;
+      if (!items.length) box.append(el('div', 'small text-secondary', 'ยังไม่มีรายการให้เลือก'));
+      items.forEach(([val, label]) => {
+        const lab = el('label', 'team-option');
+        const cb = Object.assign(el('input', 'form-check-input me-2'), { type: 'checkbox', value: val, checked: (selected || []).includes(val) });
+        lab.append(cb, document.createTextNode(label));
+        box.append(lab);
+      });
+      return box;
+    };
+    const sec = (title, cls) => { const h = el('div', 'fd-sec ' + (cls || ''), title); return h; };
+    // ศาลที่มีเขตอำนาจ: ว่าง = ใช้ศาลที่ระบบเดาจากที่อยู่ (แสดงเป็นตัวอย่างในช่อง) · เลือกจากรายการหรือพิมพ์เองได้
+    const courtField = () => {
+      const c = el('div', 'col-12 col-lg-6');
+      const inp = input('fdCourt', v.court, { maxLength: 120, placeholder: v.courtGuess ? v.courtGuess + ' (ระบบเดาจากที่อยู่)' : 'เช่น ศาลจังหวัดชลบุรี / ศาลอาญา' });
+      inp.setAttribute('list', 'fdCourtList');
+      const dl = el('datalist');
+      dl.id = 'fdCourtList';
+      [v.courtGuess, 'ศาลอาญา', 'ศาลอาญากรุงเทพใต้', 'ศาลอาญาธนบุรี', 'ศาลอาญามีนบุรี', 'ศาลอาญาตลิ่งชัน', 'ศาลจังหวัดพัทยา'].filter(Boolean)
+        .filter((x, i, a) => a.indexOf(x) === i).forEach(x => dl.append(new Option(x, x)));
+      const l = el('label', 'form-label', 'ศาลที่มีเขตอำนาจ (ใช้จัดกลุ่มเอกสารรวม)');
+      l.htmlFor = 'fdCourt';
+      c.append(l, inp, dl);
+      return c;
+    };
+    const row = el('div', 'row g-3');
+    if (isPerson) {
+      row.append(sec('ข้อมูลบุคคล', 'is-violet'),
+        field('ชื่อ-นามสกุล *', input('fdName', v.fullName, { maxLength: 200, placeholder: 'เช่น นายสมชาย ตัวอย่าง' }), 'col-12 col-lg-7'),
+        field('เลขประจำตัวประชาชน (13 หลัก)', input('fdIdCard', v.idCard ? formatIdCardText(v.idCard) : '', { inputMode: 'numeric', maxLength: 17, placeholder: 'x-xxxx-xxxxx-xx-x' }), 'col-12 col-lg-5'),
+        field('บทบาทในคดี', select('fdRole', d.lookups.personRoles, v.role || 'อื่นๆ'), 'col-12 col-lg-6'),
+        field('เบอร์โทร', input('fdPhone', v.phone, { inputMode: 'tel', maxLength: 40, placeholder: '08x xxx xxxx' }), 'col-12 col-lg-6'),
+        field('ที่อยู่', area('fdAddress', v.address, 2)),
+        sec('หมายจับ', 'is-red'),
+        field('สถานะหมายจับ', select('fdWarrant', d.lookups.warrantStatuses, v.warrantStatus || 'ยังไม่ขอหมายจับ'), 'col-12 col-lg-6'),
+        courtField(),
+        field('ศาล / เลขที่หมายจับ / ลงวันที่', input('fdWarrantNo', v.warrantNo, { maxLength: 200, placeholder: 'เช่น ศาลอาญา จ.123/2569 ลงวันที่ 1 ต.ค. 69' }), 'col-12'),
+        sec('ความเกี่ยวข้องในคดี', 'is-blue'),
+        field('บทบาท / พฤติการณ์ (ใช้ในคำร้องขอหมายจับ)', area('fdDetail', v.detail, 3)));
+      const accField = el('div', 'col-12');
+      accField.append(el('span', 'form-label d-block', 'บัญชีที่เกี่ยวข้อง'), checks('fdAccounts', d.accounts.map(a => [a.accountId, a.label + (a.name ? ' ' + a.name : '')]), v.accountIds));
+      row.append(accField);
+      if (!isNew) {
+        const places = d.places.filter(pl => pl.personIds.includes(v.personId));
+        const pf = el('div', 'col-12');
+        pf.append(el('span', 'form-label d-block', 'สถานที่ที่เกี่ยวข้อง (เลือกได้ที่ตารางสถานที่ ด่าน 5)'));
+        const pl = el('div', 'd-flex flex-wrap gap-2');
+        if (!places.length) pl.append(el('span', 'small text-secondary', 'ยังไม่มี'));
+        places.forEach(p => pl.append(actionButton('btn-sm btn-outline-light', PLACE_ICON[p.type] || 'fa-location-dot', p.name, () => openFieldForm('place', p))));
+        pf.append(pl);
+        row.append(pf);
+      }
+    } else {
+      row.append(sec('ข้อมูลสถานที่', 'is-green'),
+        field('ชื่อสถานที่ *', input('fdName', v.name, { maxLength: 200, placeholder: 'เช่น บ้านพักผู้ต้องหา / ตู้ ATM หน้าร้านสะดวกซื้อ' }), 'col-12 col-lg-7'),
+        field('ประเภท', select('fdType', d.lookups.placeTypes, v.type || presetType || 'สถานที่อื่น'), 'col-12 col-lg-5'),
+        field('ที่อยู่', area('fdAddress', v.address, 2)),
+        field('ละติจูด', input('fdLat', v.lat, { inputMode: 'decimal', placeholder: 'เช่น 13.7563' }), 'col-6 col-lg-3'),
+        field('ลองจิจูด', input('fdLng', v.lng, { inputMode: 'decimal', placeholder: 'เช่น 100.5018' }), 'col-6 col-lg-3'),
+        field('ลิงก์แผนที่ (Google Maps)', input('fdMap', v.mapUrl, { placeholder: 'https://maps.google.com/...' }), 'col-12 col-lg-6'),
+        field('สถานะการตรวจสอบ', select('fdStatus', d.lookups.placeStatuses, v.status || 'ยังไม่ตรวจ'), 'col-12 col-lg-6'),
+        courtField(),
+        sec('ความเกี่ยวข้องในคดี', 'is-blue'),
+        field('รายละเอียด (ลักษณะสถานที่ ยานพาหนะ ผู้พักอาศัย ช่วงเวลาที่พบ)', area('fdDetail', v.detail, 3)));
+      const pf = el('div', 'col-12 col-lg-6');
+      pf.append(el('span', 'form-label d-block', 'บุคคลที่เกี่ยวข้อง'), checks('fdPersons', d.persons.map(p => [p.personId, p.fullName + ' (' + p.role + ')']), v.personIds));
+      const af = el('div', 'col-12 col-lg-6');
+      af.append(el('span', 'form-label d-block', 'บัญชีที่เกี่ยวข้อง'), checks('fdAccounts', d.accounts.map(a => [a.accountId, a.label + (a.name ? ' ' + a.name : '')]), v.accountIds));
+      row.append(pf, af);
+      // Module 5: 4 กลุ่มข้อมูลพิสูจน์สถานที่ + ภาพสถานที่ค้น / แผนที่สังเขป ของสถานที่นี้ (แนบในหน้านี้เลย)
+      row.append(...placeModule5Section(v, isNew));
+      if (v.lat && v.lng || v.mapUrl) {
+        const link = el('a', 'btn btn-sm btn-outline-primary', '');
+        link.href = v.mapUrl || ('https://www.google.com/maps?q=' + encodeURIComponent(v.lat + ',' + v.lng));
+        link.target = '_blank';
+        link.rel = 'noopener';
+        link.append(el('i', 'fas fa-map me-1'), document.createTextNode('เปิดแผนที่'));
+        const c = el('div', 'col-12');
+        c.append(link);
+        row.append(c);
+      }
+    }
+    parts.push(row);
+
+    // งานลงพื้นที่ของรายการนี้ + สั่งการ
+    if (!isNew) {
+      const id = isPerson ? v.personId : v.placeId;
+      const tasks = (Cases.detail.tasks || []).filter(t => (t.playbookCode || '').indexOf('FLD:' + id + ':') === 0);
+      const box = el('div', 'fd-dispatch mt-3');
+      const h = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+      const ht = el('div', 'fw-bold me-auto');
+      ht.append(el('i', 'fas fa-person-walking-arrow-right me-2 text-accent'), document.createTextNode('ลงพื้นที่ / สั่งการฝ่ายสืบสวน'));
+      h.append(ht, actionButton('btn-sm btn-accent fw-bold', 'fa-paper-plane', 'สั่งการลงพื้นที่', () => dispatchField(kind, id)));
+      box.append(h);
+      if (!tasks.length) box.append(el('div', 'small text-secondary', 'ยังไม่เคยสั่งการ — สั่งแล้วงานจะไปรอในหน้าขั้นตอน (' + (isPerson ? '4. พิสูจน์ทราบบุคคล' : '5. สืบสถานที่') + ') ให้ฝ่ายสืบสวน'));
+      tasks.forEach(t => {
+        const r = el('div', 'd-flex flex-wrap align-items-center gap-2 small');
+        r.append(el('span', 'urgency-badge', t.status), el('span', 'me-auto', t.taskName + ' · ' + (t.assigneeName || 'ยังไม่มอบหมาย') + (t.dueDate ? ' · ครบ ' + formatThaiDate(t.dueDate) : '')),
+          actionButton('btn-sm btn-link link-accent', 'fa-arrow-right', 'เปิดงาน', () => { closeAllPanels(); openCaseTask(t); }));
+        box.append(r);
+      });
+      parts.push(box);
+    }
+    if (host) {
+      body.replaceChildren();   // id ตายตัว: ไม่ให้มีฟอร์มซ้ำในหน้าต่าง
+      const btns = el('div', 'd-flex flex-wrap gap-2 mt-3');
+      btns.append(actionButton('btn-accent fw-bold', 'fa-floppy-disk', 'บันทึก', saveFieldForm));
+      btns.append(actionButton('btn-link text-secondary', '', host.classList.contains('rec-new') ? 'ยกเลิก' : 'หุบ', () => {
+        const bar = host.closest('details.rec-bar');
+        if (bar) bar.open = false; else { StepView.fieldAdding = ''; refreshStepWorkspace(); }
+      }));
+      if (!isNew) btns.append(actionButton('btn-outline-danger ms-auto', 'fa-trash', 'ลบ', deleteFieldItem));
+      host.replaceChildren(...parts, btns);
+      return;
+    }
+    body.replaceChildren(...parts);
+    document.getElementById('fieldDeleteBtn').classList.toggle('d-none', isNew);
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('fieldModal')).show();
+  }
+
+  // ปิดฟอร์มหลังบันทึก/ลบ: ในแถบ = หุบแถบ (วาดหน้าใหม่) · หน้าต่าง = ปิดหน้าต่าง
+  function closeFieldForm() {
+    if (Field.inline) {
+      const bar = Field.inline.closest ? Field.inline.closest('details.rec-bar') : null;
+      if (bar) StepView.rec[bar.dataset.recKey] = false;
+      else StepView.fieldAdding = '';
+      Field.inline = null;
+      return;
+    }
+    const m = bootstrap.Modal.getInstance(document.getElementById('fieldModal'));
+    if (m) m.hide();
+  }
+
+  // เปิดหน้าต่างฟอร์มจากในฟอร์มที่ฝังอยู่ = หุบฟอร์มที่ฝัง (id ตายตัวซ้ำกันไม่ได้)
+  function closeInlineField() {
+    const bar = Field.inline.closest ? Field.inline.closest('details.rec-bar') : null;
+    if (bar) { bar.open = false; StepView.rec[bar.dataset.recKey] = false; if (bar.clearBody) bar.clearBody(); }
+    else Field.inline.replaceChildren(el('div', 'small text-secondary', 'เปิดในหน้าต่างแล้ว'));
+    Field.inline = null;
+  }
+
+  async function saveFieldForm() {
+    const isPerson = Field.kind === 'person';
+    const val = id => { const n = document.getElementById(id); return n ? n.value : ''; };
+    const picked = id => [...document.querySelectorAll('#' + id + ' input:checked')].map(i => i.value);
+    const v = Field.editing || {};
+    const form = isPerson
+      ? { personId: v.personId || '', fullName: val('fdName'), idCard: val('fdIdCard'), role: val('fdRole'), phone: val('fdPhone'), address: val('fdAddress'),
+        warrantStatus: val('fdWarrant'), warrantNo: val('fdWarrantNo'), detail: val('fdDetail'), accountIds: picked('fdAccounts'), court: val('fdCourt') }
+      : { placeId: v.placeId || '', name: val('fdName'), type: val('fdType'), address: val('fdAddress'), lat: val('fdLat'), lng: val('fdLng'), mapUrl: val('fdMap'),
+        status: val('fdStatus'), detail: val('fdDetail'), personIds: picked('fdPersons'), accountIds: picked('fdAccounts'), court: val('fdCourt'), ...readPlaceModule5() };
+    if (!(isPerson ? form.fullName : form.name).trim()) return Swal.fire({ icon: 'warning', title: isPerson ? 'กรุณาใส่ชื่อ-นามสกุล' : 'กรุณาใส่ชื่อสถานที่' });
+    showLoader(true);
+    try {
+      const res = await callApi(isPerson ? 'apiSavePerson' : 'apiSavePlace', Field.caseId, form);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'บันทึกไม่สำเร็จ');
+      closeFieldForm();
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: res.message });
+      reloadField(Field.kind);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function deleteFieldItem() {
+    const isPerson = Field.kind === 'person';
+    const v = Field.editing;
+    if (!v) return;
+    const ok = await Swal.fire({ icon: 'warning', title: 'ลบ' + (isPerson ? 'บุคคล' : 'สถานที่') + 'นี้?', text: (isPerson ? v.fullName : v.name) + (isPerson ? ' — จะตัดการเชื่อมโยงกับสถานที่ด้วย' : ''),
+      showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b', focusCancel: true });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi(isPerson ? 'apiDeletePerson' : 'apiDeletePlace', Field.caseId, isPerson ? v.personId : v.placeId);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'ลบไม่สำเร็จ');
+      closeFieldForm();
+      reloadField(Field.kind);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function dispatchField(kind, id) {
+    const ask = await Swal.fire({
+      title: 'สั่งการฝ่ายสืบสวนลงพื้นที่', input: 'textarea', inputLabel: 'ต้องการให้ไปเก็บข้อมูลอะไร (ไม่ใส่ = ใช้รายการมาตรฐาน)',
+      inputPlaceholder: kind === 'person' ? 'เช่น ยืนยันตัวตนและที่อยู่ปัจจุบัน ถ่ายภาพบุคคล/รถ ความสัมพันธ์กับผู้ต้องหาอื่น' : 'เช่น ถ่ายภาพด้านหน้า ทางเข้า-ออก จดพิกัด ทำแผนที่สังเขป ตรวจกล้องวงจรปิด',
+      showCancelButton: true, confirmButtonText: 'สั่งการ', cancelButtonText: 'ยกเลิก'
+    });
+    if (!ask.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiDispatchField', Field.caseId, kind, id, ask.value || '');
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'สั่งการไม่สำเร็จ');
+      Swal.fire({ icon: 'success', title: res.message, timer: 2200, showConfirmButton: false });
+      closeFieldForm();
+      reloadField(kind);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('fieldSaveBtn').addEventListener('click', saveFieldForm);
+    document.getElementById('fieldDeleteBtn').addEventListener('click', deleteFieldItem);
+  });
+</script>

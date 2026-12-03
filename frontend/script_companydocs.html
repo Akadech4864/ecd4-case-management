@@ -1,0 +1,925 @@
+<script>
+  /* ================= Module 9 เอกสารที่ร่าง (หน้าร่างก่อนพิมพ์) =================
+     - กด "สร้างหนังสือขอข้อมูล" = 1 ฉบับต่อหน่วยงาน รวมเอกสารทุกประเด็นที่ต้องขอจากหน่วยงานนั้น (จัดกลุ่มตามประเด็นการสืบสวน) + บัญชีรายชื่อบุคคลที่ขอตรวจสอบ
+     - หน้าร่าง: รายการเอกสารด้านซ้าย · ตัวอย่างหนังสือภายนอกขนาด A4 ด้านขวา แก้ข้อความในหน้าได้ทันที · บันทึกร่าง / พิมพ์ / Word / ลบ
+     - หัวหนังสือ (ที่ · ส่วนราชการ · ผู้ลงนาม · ส่วนราชการเจ้าของเรื่อง) จำไว้ในเครื่องสำหรับหนังสือฉบับต่อไป
+     - Word ใช้รูปแบบหนังสือภายนอกตามระเบียบงานสารบรรณ (backend/letterdocx.js) · ตัวอย่างบนจอใกล้เคียง (ฟอนต์บนจออาจต่างจาก TH SarabunPSK)
+     - บันทึกคำให้การ (รอบ 55): ร่างชนิด testimony จากพยานบุคคล (agency = 'W:' + รหัสพยาน) · AI เรียบเรียงเป็นภาษาคำให้การ (ข้าฯ) · แก้บนหน้ากระดาษ ถาม/ตอบ เพิ่ม/ลบ/เลื่อนได้
+     - หนังสือขอข้อมูล: ปุ่ม "AI เติมให้สมบูรณ์" เขียนเนื้อหาใหม่จากข้อมูลบริษัท (ครบทุกรายการที่ขอ · ไม่บันทึกจนกด "บันทึกร่าง")
+     - รายงานการสืบสวน (รอบ 53): ร่างชนิด memo = บันทึกข้อความ · เรียบเรียงจากข้อมูล หรือให้ AI เขียนจากข้อมูลที่บันทึก (apiNomineeReportDraft) → แก้บนหน้ากระดาษ → Word / พิมพ์ */
+  const CMD_HEAD_KEY = 'cm_letterhead_v1';
+  const CMD_ANNEX_AGENCIES = { 'กรมสรรพากร': 'thai', 'กรมการจัดหางาน': 'alien', 'สำนักงานตรวจคนเข้าเมือง': 'alien', 'สำนักงานประกันสังคม': 'all', 'กรมที่ดิน': 'all', 'สถาบันการเงิน': 'all', 'ธนาคารแห่งประเทศไทย': 'all' };
+  const CMD_UNIT_WORDS = [[/^กก\.?\s*(\d+)/, 'กองกำกับการ $1'], [/บก\.?\s*ปอศ\.?/, 'กองบังคับการปราบปรามการกระทำความผิดเกี่ยวกับอาชญากรรมทางเศรษฐกิจ'], [/บก\.?\s*สอท\.?\s*(\d+)/, 'กองบังคับการตำรวจสืบสวนสอบสวนอาชญากรรมทางเทคโนโลยี $1']];
+  const CMD_GARUDA = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHYAAACCAQMAAACpaq5dAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAGUExURf///wAAAFXC034AAAAJcEhZcwAAIdUAACHVAQSctJ0AAAUZSURBVEjHfdVvbBNlGADw53bbrki3Q42xCaVHkAQ+oBlbhIFdr81QY0Iw8Yt/gmEyw5ZYMhQiC3R9bxZTTEww8QOLCOWbH/jgCCTMqPSaarZmbCUSERhZbxboorB2Nlmv9HqP7+2uf0ail1x7v2vv3ud97nneA+iB2uYEYJQ6twKwcp05gCZppVvqCA0SrK4364W1T/jZFe6B7SusPOHRiteYbgNius30ITi6wp3wNoCNHm2m+yHgNsMNCYi0bE6Dpn64IzFIp9gPIKDh9+TeIrWfWhxp6Yd3vSRDr91NM5FUn6LuGbhGvYvuvROuedh7vs8Y6wTdd3x1eR52X95AM9jwC7V9zcN52LN3Pc0Ya4zZuCZxC/YH19NDFulHs0N9B3p3+ozDBfrRsOqTMehb66OXNu6SDe8fg8NfxAy/tnzDVzvh8DXDJKnRgFomOuHjR4YH8EtqfnYQ/EjNZDBJBxEeqhAguGw0Bu1XIdhFh2ai2RJNgH5dBZFHGZhwco4a/xwDzynDUfwRgMfxHIhxogBTxBR1KXkdnktfGgWG3CgCuMi5HAgFVIFxBBYBRPxZASGINLTLbMkIqqQAHyHNAGH8BxgJCzK0JH9iAfLZq8BCIUmd0RkJFrNvQTNgRIbVJR1k+AN/AzvziMjAHTxKH9z1Z4LgYM+UvNAUOS25oBwKMgqbXpKgYWpc5uQp/VNO5h8kJWD7uhVOmdXbRZm/20WnPpjPcRFNIygL7mM0VVpQ5Qp4T0x6uyaWqJPfaVz8dzwclsnMAnWmeJWL3YRuzovRc9S3VeFzX2w4w3Wr+hGjEggfjh/Qk+E45oxeeIHB8dhi6Uzozcfxk9Rb505l5E7dze4rpkapHaKEsj94hCMcnjceIulAeR+Z5VB3G73VKiLKr+P0Js3JGm6R2/BeU/n8JrWz1UvdrNr1QONGxYMl1eg1NozJQOMWIHM6a9Q4I5Hxh+CAPrydWS76NOo67Q/yrad12YNwyEO/1BFGW/bAxBDa4OksGjVjtApB2tTsxF97HGbT8/lUzs2hbDdbn1NIEZGcomGaTYUqGluoYHWlwvF4lp50WxYLGMYYYmXl4KIYMlxZOdgCyk4GsbJysMZPLC5U/u86KCjAqvfUyv3ur1McXC6rWR66L+SQV7LfWE5cfL4cjxanzphksD1CwytOWQOw+HiYOh55ZMW/rdhNUth9zm95w/vpUgp/bSeV+U1fdKU0nlTmS3Q/i4oLPzTdsBFfWo2K+47HcmAyZMuMFWeq+cETciGUx4zlA9n01tnI+ONdlfHfyGUSyH+tm/ExImqCTxMxZblEouDzlvVJa34zL+Kc7028WbJM6KMbJoi65S6M6MNYxkq+Wl8uHZMw+30lnyzqQQm3Y3UZFe4OAa7L1ZbVHAIJ1xZ2dg5ljNfZyF9P7UXAhalHc9argld4nvrWIGcG4Ai47DS6k26n3awvTtuSSuNOIWcWiBhT9UnEVChkTsCtMvEZzMZkl9O8vpGRA7dFRpFMu1noITFkAc0CEHXoQSyH2qx69oAQv4KFDzTrpWBj89MDiJE4jpjxIZfX8UpBEcz4BBBmhzAV1cCsdzt05EvZhfSSZRscx4ULl6Kl6nxTePajvViuOhlo/zsq7Kh6WpYnU4s/VO0XP0sUdE/V7gOtiXJ+fdXNfncCj9fMzt9K4IVavpn504mlk1DbVi34Xqm37YGvY6TO3IPerbk6Q8eGbfUE5zYnrDwB/2/bf/hf0d2YysCiOQAAAAAASUVORK5CYII=';
+
+  function cmdThaiDate(d) {
+    const m = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+    return d.getDate() + ' ' + m[d.getMonth()] + ' ' + (d.getFullYear() + 543);
+  }
+  // ชื่อหน่วยเต็มจากชื่อย่อ (กก.4 บก.ปอศ. → กองกำกับการ 4 กองบังคับการปราบปราม...)
+  function cmdUnitFull(short) {
+    let t = String(short || '').trim();
+    CMD_UNIT_WORDS.forEach(([re, full]) => { t = t.replace(re, full); });
+    return t;
+  }
+  function cmdUnitShort() {
+    const units = (Co.data && Co.data.lookups && Co.data.lookups.units) || [];
+    const me = typeof currentUser !== 'undefined' && currentUser ? currentUser : {};
+    const u = units.find(x => x.unitId === ((Co.doc && Co.doc.unitId) || me.unitId));
+    return (u && u.name) || (typeof Brand !== 'undefined' && Brand.agency && Brand.agency.short) || 'กก.4 บก.ปอศ.';
+  }
+  // หัวหนังสือที่จำไว้ (แก้ได้ในหน้าร่าง) · ค่าเริ่มต้นจากหน่วยของผู้ใช้
+  function cmdHead() {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(CMD_HEAD_KEY) || '{}') || {}; } catch (e) { saved = {}; }
+    const short = cmdUnitShort();
+    const full = cmdUnitFull(short);
+    const words = full.split(' ');
+    const me = typeof currentUser !== 'undefined' && currentUser ? currentUser : {};
+    return Object.assign({
+      no: 'ตช ', office: (words.length > 2 ? [words[0] + ' ' + words[1], words.slice(2).join(' ')] : [full]).join('\n') + '\n(ที่ตั้ง และรหัสไปรษณีย์)',
+      signName: '', signPos: '', owner: full + '\nโทร. \nโทรสาร \nไปรษณีย์อิเล็กทรอนิกส์ ', coordinator: me.displayName || ''
+    }, saved);
+  }
+  function cmdSaveHead(data) {
+    const keep = { no: data.no, office: data.office, signName: data.signName, signPos: data.signPos, owner: data.owner };
+    try { localStorage.setItem(CMD_HEAD_KEY, JSON.stringify(Object.assign(cmdHead(), keep))); } catch (e) { /* ไม่มี storage */ }
+  }
+
+  // บัญชีรายชื่อบุคคลที่ขอตรวจสอบ (ตามหน่วยงาน: สรรพากร = คนไทย · จัดหางาน/ตม. = ต่างด้าว · อื่น = ทุกคน)
+  function cmdAnnex(agency) {
+    const mode = CMD_ANNEX_AGENCIES[agency];
+    if (!mode) return null;
+    const people = Co.people.filter(p => String(p.name || '').trim() && p.kind !== 'นิติบุคคล')
+      .filter(p => mode === 'all' || (mode === 'alien' ? nomIsAlien(p) : !nomIsAlien(p)));
+    if (!people.length) return null;
+    const total = Co.people.filter(p => p.roles.indexOf('ผู้ถือหุ้น') !== -1).reduce((s, p) => s + (Number(String(p.shares).replace(/,/g, '')) || 0), 0);
+    return { title: 'บัญชีรายชื่อบุคคลที่ขอตรวจสอบ', sub: 'ประกอบหนังสือขอข้อมูล กรณี ' + (Co.doc.name || ''),
+      head: ['ลำดับ', 'ชื่อ - สกุล', 'สัญชาติ', 'เลขประจำตัวประชาชน / หนังสือเดินทาง', 'ความเกี่ยวข้อง'], widths: [0.6, 2.4, 1, 2.4, 1.9],
+      rows: people.slice(0, 60).map((p, i) => {
+        const sh = Number(String(p.shares).replace(/,/g, '')) || 0;
+        const rel = p.roles.map(r => r === 'ผู้ถือหุ้น' && total ? 'ผู้ถือหุ้น ' + Math.round(sh / total * 1000) / 10 + '%' : r).join(', ');
+        return [String(i + 1), p.name, p.nationality || '-', p.idNo || '-', rel];
+      }) };
+  }
+
+  // เรียบเรียงหนังสือขอข้อมูล 1 ฉบับต่อหน่วยงาน (รวมทุกประเด็น) จากรายการพยานเอกสารที่ยังไม่ได้รับ
+  function cmdComposeLetters() {
+    const d = Co.doc;
+    const head = cmdHead();
+    const short = cmdUnitShort();
+    const full = cmdUnitFull(short);
+    const docs = d.evidence.filter(e => e.kind === 'doc' && e.status !== NOM_EV_DONE.doc);
+    const agencies = [...new Set(docs.map(e => e.role).filter(Boolean))];
+    return agencies.map(ag => {
+      const mine = docs.filter(e => e.role === ag);
+      const PEOPLE_DOC = /ผู้ถือหุ้น|ภ\.ง\.ด\.9|ผู้ประกันตน|work permit|ใบอนุญาตทำงาน|เข้า-ออก|statement|ถือครองที่ดิน/i;
+      const annex = mine.some(e => PEOPLE_DOC.test(e.name)) ? cmdAnnex(ag) : null;   // แนบบัญชีรายชื่อเมื่อมีเอกสารเกี่ยวกับบุคคล
+      // จัดกลุ่มตามประเด็น (ประเด็นแรกที่เอกสารใช้พิสูจน์) · ไม่ผูกประเด็น = ประเด็นอื่น
+      const groups = [];
+      mine.forEach(e => {
+        const br = cmEvBranches(cmEvTopics(e))[0];
+        const key = br ? br.key : 'other';
+        let g = groups.find(x => x.key === key);
+        if (!g) { g = { key, title: br ? br.title : 'ข้อมูลประกอบอื่น', items: [] }; groups.push(g); }
+        const people = annex && PEOPLE_DOC.test(e.name);
+        g.items.push(e.name + (people ? ' ของบุคคลตามบัญชีรายชื่อที่ส่งมาด้วย' : '') + (e.summary ? ' (' + e.summary + ')' : ''));
+      });
+      const issueList = groups.filter(g => g.key !== 'other').map(g => g.title);
+      const body = [{ t: 'p', text: 'ด้วย ' + full + ' อยู่ระหว่างสืบสวนข้อเท็จจริงกรณี ' + (d.name || '') + (d.regNo ? ' ทะเบียนนิติบุคคลเลขที่ ' + d.regNo : '') +
+        (d.address ? ' ตั้งอยู่เลขที่ ' + d.address : '') + ' ซึ่งอาจมีพฤติการณ์ให้คนต่างด้าวประกอบธุรกิจโดยมีคนไทยถือหุ้นแทนหรืออำพรางการถือหุ้นของคนต่างด้าว อันอาจเป็นความผิดตามพระราชบัญญัติการประกอบธุรกิจของคนต่างด้าว พ.ศ. 2542' },
+        { t: 'p', text: 'เพื่อประกอบการสืบสวนข้อเท็จจริง' + (issueList.length ? 'ในประเด็น' + issueList.join(' ') : '') + ' จึงขอความอนุเคราะห์ข้อมูลและสำเนาเอกสารที่รับรองสำเนาถูกต้อง ดังนี้' }];
+      if (groups.length === 1) groups[0].items.forEach((it, i) => body.push({ t: 'i', text: (i + 1) + '. ' + it }));
+      else groups.forEach((g, gi) => {
+        body.push({ t: 'h', text: (gi + 1) + '. ประเด็น' + g.title });
+        g.items.forEach((it, i) => body.push({ t: 'i', text: (gi + 1) + '.' + (i + 1) + ' ' + it }));
+      });
+      body.push({ t: 'p', text: 'จึงเรียนมาเพื่อโปรดพิจารณาให้ความอนุเคราะห์ ทั้งนี้ ขอได้โปรดส่งข้อมูลดังกล่าวให้ ' + short + (head.coordinator ? ' ผู้ประสานงาน ' + head.coordinator : '') + ' และขอขอบคุณมา ณ โอกาสนี้' });
+      const existing = (Co.drafts || []).find(x => x.kind === 'letter' && x.agency === ag);
+      return { id: existing ? existing.id : '', kind: 'letter', agency: ag, title: 'หนังสือขอข้อมูล ' + ag, data: {
+        no: head.no, office: head.office, date: cmdThaiDate(new Date()), subject: ag === 'นิติบุคคล' ? 'ขอให้ส่งเอกสารหลักฐานของนิติบุคคลเพื่อประกอบการสืบสวน' : 'ขอความอนุเคราะห์ข้อมูลเพื่อประกอบการสืบสวน',
+        to: String(NOM_LETTER_TO[ag] || ag).replace(/\{บริษัท\}/g, d.name || ''), refs: '', attach: annex ? 'บัญชีรายชื่อบุคคลที่ขอตรวจสอบ จำนวน 1 ฉบับ' : '',
+        body, closing: 'ขอแสดงความนับถือ', signName: head.signName, signPos: head.signPos, owner: head.owner, annex } };
+    });
+  }
+
+  // ปุ่ม "สร้างหนังสือขอข้อมูล": ร่างทุกหน่วยงาน → บันทึกร่าง → เปิดหน้าร่าง
+  async function cmdCreateLetters() {
+    const id = await coEnsureSaved();
+    if (!id) return;
+    const list = cmdComposeLetters();
+    if (!list.length) {
+      return Swal.fire({ icon: 'info', title: 'ยังไม่มีเอกสารที่ต้องขอ', text: 'เพิ่มรายการเอกสารในมุมมองพยานหลักฐาน (กด + ที่เอกสาร) หรือหัวข้อ 7.2 ก่อน — รายการที่ "ได้รับแล้ว" จะไม่ถูกขอซ้ำ' });
+    }
+    const replace = list.filter(x => x.id);
+    if (replace.length) {
+      const r = await Swal.fire({ icon: 'question', title: 'มีร่างเดิม ' + replace.length + ' ฉบับ', text: 'สร้างใหม่จากรายการเอกสารล่าสุด (ทับข้อความที่แก้ไว้ในร่างเดิมของหน่วยงานเดียวกัน)?',
+        showCancelButton: true, showDenyButton: true, confirmButtonText: 'สร้างใหม่ทั้งหมด', denyButtonText: 'เฉพาะหน่วยงานที่ยังไม่มีร่าง', cancelButtonText: 'ยกเลิก' });
+      if (r.isDismissed) return;
+      if (r.isDenied) { const fresh = list.filter(x => !x.id); if (!fresh.length) return cmdOpenDocs(); list.splice(0, list.length, ...fresh); }
+    }
+    showLoader(true);
+    try {
+      const res = await callApi('apiSaveCompanyDrafts', id, list);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'บันทึกร่างไม่สำเร็จ');
+      Co.drafts = res.drafts;
+      Co.draftSel = res.saved[0];
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: 'ร่างหนังสือ ' + res.saved.length + ' ฉบับ (แยกตามหน่วยงาน)' });
+      cmdOpenDocs();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // ผู้ร่าง/วันเวลา (รอบ 58): "ร่างโดย ชื่อ 12 ต.ค. 69 10:15 · แก้ล่าสุด ชื่อ 13 ต.ค. 69 09:05"
+  function cmdUserName(id, names) {
+    if (!id) return '';
+    if (names && names[id]) return names[id];
+    const u = ((Co.data && Co.data.lookups && Co.data.lookups.users) || []).find(x => x.userId === id);
+    return u ? u.name : id;
+  }
+  function cmdStamp(at) {
+    const m = String(at || '').match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{1,2}:\d{2}))?/);
+    if (!m) return '';
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: '2-digit' }) + (m[4] ? ' ' + m[4] + ' น.' : '');
+  }
+  function cmdWhoWhen(createdBy, createdAt, by, updatedAt, names) {
+    const made = 'ร่างโดย ' + (cmdUserName(createdBy || by, names) || '-') + ' · ' + cmdStamp(createdAt || updatedAt);
+    const edited = updatedAt && updatedAt !== createdAt ? ' · แก้ล่าสุด ' + (by && by !== createdBy ? cmdUserName(by, names) + ' ' : '') + cmdStamp(updatedAt) : '';
+    return made + edited;
+  }
+
+  // บันทึกเป็นฉบับใหม่ (เก็บฉบับเดิมไว้ — เห็นทุกฉบับพร้อมผู้ร่าง/วันเวลา)
+  async function cmdSaveAsNew(host) {
+    const id = Co.doc.companyId;
+    if (!id || !Co.draftWork) return;
+    const r = await Swal.fire({ title: 'บันทึกเป็นฉบับใหม่', input: 'text', inputValue: Co.draftWork.title + ' (ฉบับแก้ไข)', inputLabel: 'ชื่อฉบับใหม่ (ฉบับเดิมยังอยู่)', showCancelButton: true, confirmButtonText: 'บันทึก', cancelButtonText: 'ยกเลิก' });
+    if (!r.isConfirmed) return;
+    const copy = Object.assign(JSON.parse(JSON.stringify(Co.draftWork)), { id: '', title: String(r.value || '').trim() || Co.draftWork.title });
+    showLoader(true);
+    try {
+      const res = await callApi('apiSaveCompanyDrafts', id, [copy]);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'บันทึกไม่สำเร็จ');
+      Co.drafts = res.drafts;
+      Co.draftSel = res.saved[0];
+      Co.draftWork = null;
+      Co.draftDirty = false;
+      cmdRender(host);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // คำให้การที่ผูกบริษัทนี้ (ระบบสอบปากคำ) — แสดงในหน้าเอกสารที่ร่าง
+  async function cmdLoadTestimonies(host) {
+    if (Co.tesList && Co.tesList.companyId === Co.doc.companyId) return;
+    Co.tesList = { companyId: Co.doc.companyId, list: [], names: {}, loading: true };
+    try {
+      const res = await callApi('apiListTestimonies', { companyId: Co.doc.companyId });
+      if (res && res.success) Object.assign(Co.tesList, { list: res.testimonies || [], names: res.names || {} });
+    } catch (e) { /* ไม่แสดงก็ได้ */ }
+    Co.tesList.loading = false;
+    if (Co.mode === 'docs' && host && host.isConnected) cmdRender(host);
+  }
+
+  function cmdOpenDocs() {
+    Co.mode = 'docs';
+    Co.tesList = null;
+    renderCompanyPage();
+    const center = document.getElementById('shellCenter');
+    if (center) center.scrollTop = 0;
+    window.scrollTo(0, 0);
+  }
+
+  /* ---------- หน้าร่าง ---------- */
+  function cmdRender(host) {
+    const drafts = Co.drafts || [];
+    if (!drafts.find(x => x.id === Co.draftSel)) Co.draftSel = drafts[0] ? drafts[0].id : '';
+    const wrap = el('div', 'cmd');
+    const side = el('aside', 'cmd-side');
+    const sh = el('div', 'cmd-side-h');
+    sh.append(el('b', '', 'เอกสารที่ร่าง (' + drafts.length + ')'));
+    side.append(sh, actionButton('btn-sm btn-primary w-100', 'fa-file-signature', 'สร้างหนังสือขอข้อมูล (แยกตามหน่วยงาน)', cmdCreateLetters),
+      actionButton('btn-sm btn-outline-primary w-100', 'fa-wand-magic-sparkles', 'ร่างรายงานการสืบสวน', cmdCreateReport));
+    const pending = Co.doc.evidence.filter(e => e.kind === 'doc' && e.status !== NOM_EV_DONE.doc).length;
+    side.append(el('div', 'small text-secondary', pending ? 'เอกสารที่ยังไม่ได้รับ ' + pending + ' รายการ จะถูกรวมเป็นหนังสือฉบับละหน่วยงาน' : 'ยังไม่มีเอกสารที่ต้องขอ — เพิ่มในมุมมองพยานหลักฐาน'));
+    const list = el('div', 'cmd-list');
+    if (!drafts.length) list.append(el('div', 'small text-secondary', 'ยังไม่มีร่าง'));
+    drafts.forEach(dr => {
+      const b = el('button', 'cmd-item' + (dr.id === Co.draftSel ? ' is-on' : ''));
+      b.type = 'button';
+      const lg = typeof coAgencyLogo === 'function' ? coAgencyLogo(dr.agency, 'cmd-item-logo') : null;
+      if (lg && dr.kind === 'letter') b.append(lg); else b.append(el('i', 'fas ' + (dr.kind === 'memo' ? 'fa-file-contract' : dr.kind === 'testimony' ? 'fa-user-pen' : 'fa-file-lines') + ' cmd-item-ic'));
+      const t = el('span', 'cmd-item-t');
+      t.append(el('b', '', dr.title), el('small', '', cmdWhoWhen(dr.createdBy, dr.createdAt, dr.by, dr.updatedAt)));
+      b.append(t);
+      b.addEventListener('click', () => { if (Co.draftDirty && !confirm('ยังไม่ได้บันทึกร่างนี้ — เปลี่ยนฉบับโดยไม่บันทึก?')) return; Co.draftDirty = false; Co.draftSel = dr.id; cmdRender(host); });
+      list.append(b);
+    });
+    side.append(list);
+    // คำให้การของพยานในบริษัทนี้ (เปิดในเมนูสอบปากคำ แก้ต่อได้)
+    if (Co.doc.companyId) {
+      const T = Co.tesList && Co.tesList.companyId === Co.doc.companyId ? Co.tesList : null;
+      if (!T) cmdLoadTestimonies(host);
+      const tl = el('div', 'cmd-list');
+      const th = el('div', 'cmd-side-h');
+      th.append(el('b', '', 'คำให้การ (' + (T ? T.list.length : '…') + ')'));
+      if (T && !T.loading && !T.list.length) tl.append(el('div', 'small text-secondary', 'ยังไม่มี — กด "สอบปากคำ" ที่พยานบุคคล (หัวข้อ 7.1)'));
+      (T ? T.list : []).forEach(r => {
+        const b = el('button', 'cmd-item');
+        b.type = 'button';
+        b.append(el('i', 'fas fa-user-pen cmd-item-ic'));
+        const t = el('span', 'cmd-item-t');
+        t.append(el('b', '', r.title || 'บันทึกคำให้การ'), el('small', '', cmdWhoWhen(r.createdBy, r.createdAt, r.updatedBy, r.updatedAt, T.names) + ' · ถาม/ตอบ ' + r.qa + ' ข้อ'));
+        b.append(t);
+        b.title = 'เปิดในเมนูสอบปากคำ (แก้/พิมพ์ Word)';
+        b.addEventListener('click', () => ivOpen(r.id));
+        tl.append(b);
+      });
+      side.append(th, tl);
+    }
+    const main = el('section', 'cmd-main');
+    const cur = drafts.find(x => x.id === Co.draftSel);
+    if (!cur) {
+      const empty = el('div', 'empty-state');
+      empty.append(el('i', 'fas fa-file-signature fa-2x mb-2 d-block'), document.createTextNode('กด "สร้างหนังสือขอข้อมูล" — ระบบร่างหนังสือภายนอก 1 ฉบับต่อหน่วยงาน รวมทุกประเด็นที่ต้องขอ'));
+      main.append(empty);
+    } else {
+      Co.draftWork = Co.draftWork && Co.draftWork.id === cur.id ? Co.draftWork : JSON.parse(JSON.stringify(cur));
+      main.append(cmdToolbar(host), Co.draftWork.kind === 'memo' ? cmdMemoSheet(Co.draftWork) : Co.draftWork.kind === 'testimony' ? cmdTestimonySheet(Co.draftWork) : cmdSheet(Co.draftWork));
+      // รอบ 63: เกษียนหนังสือต่อให้ผู้บังคับบัญชา (เก็บกับร่าง)
+      if (Co.draftWork.kind !== 'testimony' && (Co.edOpen || (Co.draftWork.data.endorse || []).length)) main.append(cmdEndorsePanel(Co.draftWork));
+    }
+    wrap.append(side, main);
+    host.replaceChildren(wrap);
+  }
+
+  // รอบ 71 ขั้น 3: Action Bar เดียว — บันทึกร่าง (Primary) · ส่งออก ▾ (Word · PDF · คัดลอก) · เลข · ⋯ คำสั่งรอง
+  function cmdToolbar(host) {
+    const W = Co.draftWork;
+    const memo = W && (W.kind === 'memo' || W.kind === 'testimony');
+    const isLetter = W && W.kind === 'letter';
+    const dirty = el('span', 'small co-dirty');
+    dirty.id = 'cmdDirty';
+    dirty.textContent = Co.draftDirty ? '● ยังไม่บันทึกร่าง' : '';
+    const more = [];
+    if (isLetter) more.push(['fa-wand-magic-sparkles', 'AI เติมให้สมบูรณ์', () => cmdAiFillLetter(host)]);
+    // รอบ 62: หนังสือภายใน — พิมพ์ข้อความยาวให้ระบบเติมแบบฟอร์ม · ตรวจหลักการเขียนหนังสือราชการ
+    if (W && W.kind === 'memo') more.push(['fa-wand-magic-sparkles', 'พิมพ์ข้อความยาว → เติมแบบฟอร์ม', () => cmdMemoFromText(W.data, () => { Co.draftDirty = true; cmdRender(host); })]);
+    if (W && W.kind !== 'testimony') more.push(['fa-spell-check', 'ตรวจหลักการเขียน', () => cmdGovdocCheck(isLetter ? 'external' : 'internal', W.data)],
+      ['fa-pen-nib', 'เกษียนหนังสือ', () => { Co.edOpen = true; cmdRender(host); setTimeout(() => { const p = document.querySelector('.cmd .ed-panel'); if (p) p.scrollIntoView({ behavior: 'smooth' }); }, 50); }]);
+    if (!memo) more.push(['fa-rotate', 'จำหัวหนังสือนี้ไว้ใช้ฉบับต่อไป', () => { cmdSaveHead(W.data); Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1500, showConfirmButton: false, title: 'จำหัวหนังสือ / ผู้ลงนามแล้ว' }); }]);
+    if (more.length) more.push('-');
+    if (W && W.id) more.push(['fa-copy', 'บันทึกเป็นฉบับใหม่', () => cmdSaveAsNew(host)]);
+    more.push(['fa-trash', 'ลบร่าง', () => cmdDelete(host), 'danger']);
+    const digits = memo ? { value: W.data.digits || 'arabic', options: [['arabic', 'อารบิก'], ['thai', 'ไทย'], ['keep', 'ตามที่พิมพ์']],
+      onChange: v => { W.data.digits = v; Co.draftDirty = true; cmdRender(host); } } : null;
+    const bar = docBar({ save: () => cmdSave(host), saveLabel: 'บันทึกร่าง', digits: digits, more: more, end: dirty,
+      exports: { word: cmdWord, pdf: cmdPrint, copy: () => { const sh = document.querySelector('.app-page:not(.d-none) .cmd-sheets'); docCopy(sh ? sh.innerText : ''); } } });
+    bar.classList.add('cmd-bar');
+    if (W && W.id) bar.append(el('div', 'cmd-hint small text-secondary', cmdWhoWhen(W.createdBy, W.createdAt, W.by, W.updatedAt)));
+    bar.append(el('div', 'cmd-hint small text-secondary', W && W.kind === 'testimony'
+      ? 'คลิกข้อความในหน้ากระดาษเพื่อแก้ · ชี้ที่คู่ถาม/ตอบเพื่อเพิ่ม/ลบ/เลื่อน · สำนวนบันทึกคำให้การ · ตรวจกับคำให้การจริงทุกครั้ง · Word: A4 TH SarabunPSK 16 ถาม/ตอบย่อหน้าแขวน + ช่องลงลายมือชื่อ'
+      : memo
+      ? 'คลิกข้อความในหน้ากระดาษเพื่อแก้ · ชี้ที่ย่อหน้าเพื่อเพิ่ม/ลบ · ตรวจข้อเท็จจริงที่ AI เขียนกับพยานหลักฐานทุกครั้ง · หนังสือภายในไม่มีหัวข้ออ้างถึง/สิ่งที่ส่งมาด้วย (เขียนในเนื้อหา) · ไฟล์ Word จัดรูปแบบบันทึกข้อความ (ครุฑ 1.5 ซม. TH SarabunPSK 16)'
+      : 'คลิกข้อความในหน้ากระดาษเพื่อแก้ · Enter ในช่องหลายบรรทัด = ขึ้นบรรทัดใหม่ · ชี้ที่ย่อหน้าเพื่อเพิ่ม/ลบ · ไฟล์ Word จัดรูปแบบหนังสือภายนอกตามระเบียบงานสารบรรณ (TH SarabunPSK 16)'));
+    return bar;
+  }
+
+  // ป้าย "ยังไม่บันทึกร่าง" มีเฉพาะหน้าเอกสารที่ร่าง (หน้าแปลงเอกสารใช้ตัวแก้เดียวกันแต่ไม่บันทึกในระบบ)
+  function cmdMarkDirty() {
+    const d = document.getElementById('cmdDirty');
+    if (!d) return;
+    Co.draftDirty = true;
+    d.textContent = '● ยังไม่บันทึกร่าง';
+  }
+
+  // รอบ 63.1: หน้ากระดาษแสดงตัวเลขตามที่เลือก (เหมือนไฟล์ Word) — thai / arabic / keep (ตามที่พิมพ์) · ตั้งค่าก่อนวาดแต่ละแผ่น
+  let CMD_DIGITS = 'keep';
+  function cmdShowDigits(v, mode) {
+    const s = String(v == null ? '' : v);
+    const m = mode || CMD_DIGITS;
+    return m === 'thai' ? s.replace(/[0-9]/g, d => String.fromCharCode(0x0E50 + Number(d))) : m === 'arabic' ? s.replace(/[๐-๙]/g, d => String(d.charCodeAt(0) - 0x0E50)) : s;
+  }
+  // ช่องแก้ข้อความ (contenteditable แบบข้อความล้วน)
+  function cmdEditable(tag, cls, value, onChange, multi) {
+    const n = el(tag, 'cmd-ed ' + (cls || ''));
+    n.contentEditable = 'plaintext-only';
+    if (n.contentEditable !== 'plaintext-only') n.contentEditable = 'true';
+    n.spellcheck = false;
+    n.textContent = cmdShowDigits(value || '');
+    if (!multi) n.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+    n.addEventListener('input', () => { onChange(n.innerText.replace(/ /g, ' ').replace(/\n$/, '')); cmdMarkDirty(); });
+    n.addEventListener('paste', e => { e.preventDefault(); document.execCommand('insertText', false, (e.clipboardData || window.clipboardData).getData('text')); });
+    return n;
+  }
+
+  /* ---------- รอบ 59: ตาราง · ขึ้นหน้าใหม่ · หัวข้ออ้างถึง/สิ่งที่ส่งมาด้วย ลบ-เพิ่มได้ · ยศผู้ลงนามแยกบรรทัด ---------- */
+  const CMD_PB = '[ขึ้นหน้าใหม่]';
+  const CMD_RANK_RE = /^((?:ว่าที่\s*)?(?:พล\.ต\.[อทต]\.|[พร]\.ต\.[อทต]\.|ส\.ต\.[อทต]\.|จ\.ส\.ต\.|ด\.ต\.|พล\.[อทต]\.|[พร]\.[อทต]\.|จ\.ส\.อ\.|ส\.อ\.|[พร]\.ต\.|พลตำรวจ(?:เอก|โท|ตรี)|พันตำรวจ(?:เอก|โท|ตรี)|ร้อยตำรวจ(?:เอก|โท|ตรี)|ดาบตำรวจ|จ่าสิบตำรวจ|สิบตำรวจ(?:เอก|โท|ตรี))(?:\s*หญิง)?)(?:\s+|(?<=\.)\s*|$)/;
+  function cmdSplitRank(name) { const t = String(name || '').trim(); const m = t.match(CMD_RANK_RE); return m && t.slice(m[0].length) ? [m[1].trim(), t.slice(m[0].length).trim()] : ['', t]; }
+  function cmdIsTable(text) { const l = String(text || '').split('\n').map(x => x.trim()).filter(Boolean); return l.length > 0 && l.every(x => x.charAt(0) === '|'); }
+  // ข้อความ → แถวตาราง (คั่นด้วย | แท็บ หรือเว้นวรรคตั้งแต่ 2 ช่อง · บรรทัดละแถว)
+  function cmdTextToRows(text) {
+    const lines = String(text || '').split('\n').map(l => l.trim()).filter(Boolean);
+    const rows = (lines.length ? lines : ['']).map(l => (l.charAt(0) === '|' ? l.replace(/^\|/, '').replace(/\|\s*$/, '').split('|') : l.split(/\t|\s{2,}|\s\|\s/)).map(c => c.trim()));
+    const n = Math.max(2, ...rows.map(r => r.length));
+    return rows.map(r => { while (r.length < n) r.push(''); return r; });
+  }
+  function cmdRowsToText(rows) { return rows.map(r => '| ' + r.map(c => String(c || '').replace(/\|/g, '/').replace(/\n/g, ' ')).join(' | ') + ' |').join('\n'); }
+  // ตารางแก้ได้ในหน้ากระดาษ: แก้ช่อง · เพิ่ม/ลบ แถว/คอลัมน์ · กลับเป็นข้อความ
+  function cmdTableEditor(rows, on) {
+    const box = el('div', 'cmd-tbl-wrap');
+    const draw = () => {
+      const t = el('table', 'cmd-annex cmd-tbl');
+      rows.forEach((r, ri) => {
+        const tr = el('tr');
+        r.forEach((v, ci) => { const td = el(ri === 0 ? 'th' : 'td'); td.append(cmdEditable('span', 'cmd-inline', v, nv => { rows[ri][ci] = nv; on.change(); })); tr.append(td); });
+        t.append(tr);
+      });
+      const tools = el('div', 'cmd-tbl-tools');
+      [['fa-plus', 'เพิ่มแถว', () => rows.push(rows[0].map(() => ''))], ['fa-plus', 'เพิ่มคอลัมน์', () => rows.forEach(r => r.push(''))],
+        ['fa-minus', 'ลบแถวท้าย', () => { if (rows.length > 1) rows.pop(); }], ['fa-minus', 'ลบคอลัมน์ท้าย', () => { if (rows[0].length > 1) rows.forEach(r => r.pop()); }]].forEach(([ic, tip, fn]) => {
+        const b = el('button', 'cmd-tool is-wide');
+        b.type = 'button';
+        b.title = tip;
+        b.append(el('i', 'fas ' + ic), document.createTextNode(' ' + tip));
+        b.addEventListener('click', () => { fn(); on.change(); draw(); cmdMarkDirty(); });
+        tools.append(b);
+      });
+      const back = el('button', 'cmd-tool is-wide');
+      back.type = 'button';
+      back.append(el('i', 'fas fa-paragraph'), document.createTextNode(' กลับเป็นข้อความ'));
+      back.addEventListener('click', on.toText);
+      const del = el('button', 'cmd-tool is-wide');
+      del.type = 'button';
+      del.append(el('i', 'fas fa-trash'), document.createTextNode(' ลบตาราง'));
+      del.addEventListener('click', on.remove);
+      tools.append(back, del);
+      box.replaceChildren(t, tools);
+    };
+    draw();
+    return box;
+  }
+  function cmdPageBreak(onRemove) {
+    const d = el('div', 'cmd-pb');
+    d.append(el('span', '', 'ขึ้นหน้าใหม่'));
+    const x = el('button', 'cmd-tool');
+    x.type = 'button';
+    x.title = 'เอาการขึ้นหน้าใหม่ออก';
+    x.setAttribute('aria-label', x.title);
+    x.append(el('i', 'fas fa-xmark'));
+    x.addEventListener('click', onRemove);
+    d.append(x);
+    return d;
+  }
+  // หัวข้อไม่บังคับ (อ้างถึง / สิ่งที่ส่งมาด้วย): มีข้อความ = แก้/ลบหัวข้อได้ · ไม่มี = ปุ่มเพิ่ม (ไม่พิมพ์)
+  function cmdOptionalRows(obj, defs, mkRow, redraw) {
+    const out = [];
+    const adds = el('div', 'cmd-opt-add');
+    defs.forEach(([label, key]) => {
+      if (String(obj[key] || '').trim() || obj['_show_' + key]) {
+        const row = mkRow(label, key);
+        const x = el('button', 'cmd-opt-x');
+        x.type = 'button';
+        x.title = 'ลบหัวข้อ "' + label + '" (กรณีไม่มีเอกสาร)';
+        x.setAttribute('aria-label', x.title);
+        x.append(el('i', 'fas fa-xmark'));
+        x.addEventListener('click', () => { obj[key] = ''; delete obj['_show_' + key]; cmdMarkDirty(); redraw(); });
+        row.append(x);
+        out.push(row);
+      } else {
+        const b = el('button', 'cmd-opt-btn', '+ ' + label);
+        b.type = 'button';
+        b.addEventListener('click', () => { obj['_show_' + key] = true; redraw(); });
+        adds.append(b);
+      }
+    });
+    if (adds.childNodes.length) out.push(adds);
+    return out;
+  }
+
+  // หน้ากระดาษ A4 ตามรูปแบบหนังสือภายนอก
+  function cmdSheet(dr) {
+    const L = dr.data;
+    CMD_DIGITS = dr.digits || 'thai';   // หนังสือภายนอก: Word ใช้เลขไทยเป็นค่าเริ่มต้น
+    const wrap = el('div', 'cmd-sheets');
+    const page = el('div', 'cmd-page');
+    const g = el('img', 'cmd-garuda');
+    g.src = CMD_GARUDA;
+    g.alt = 'ตราครุฑ';
+    page.append(g);
+    const top = el('div', 'cmd-top');
+    const no = el('div', 'cmd-no');
+    no.append(el('span', '', 'ที่ '), cmdEditable('span', 'cmd-inline', L.no, v => { L.no = v; }));
+    top.append(no, cmdEditable('div', 'cmd-office', L.office, v => { L.office = v; }, true));
+    page.append(top, cmdEditable('div', 'cmd-date', L.date, v => { L.date = v; }));
+    const redrawAll = () => { const n = cmdSheet(dr); wrap.replaceWith(n); };
+    const headRow = (k, f) => { const row = el('div', 'cmd-head-row'); row.append(el('span', 'cmd-key', k), cmdEditable('div', 'cmd-val', L[f], v => { L[f] = v; }, f !== 'subject' && f !== 'to')); return row; };
+    page.append(headRow('เรื่อง', 'subject'), headRow('เรียน', 'to'), ...cmdOptionalRows(L, [['อ้างถึง', 'refs'], ['สิ่งที่ส่งมาด้วย', 'attach']], headRow, redrawAll));
+    const body = el('div', 'cmd-body');
+    const redraw = () => body.replaceChildren(...L.body.map((b, i) => cmdBlock(L, b, i, redraw)));
+    redraw();
+    page.append(body);
+    const close = el('div', 'cmd-closing');
+    close.append(cmdEditable('span', '', L.closing, v => { L.closing = v; }));
+    page.append(close);
+    // ลงชื่อ: ยศแยกบรรทัด ชิดซ้าย (ตามโปรแกรมฟอร์มหนังสือราชการต้นแบบ) · (ชื่อ) และตำแหน่งกึ่งกลาง
+    const sign = el('div', 'cmd-sign');
+    const sp = cmdSplitRank(L.signName);
+    const nameParts = { rank: sp[0], name: sp[1] };
+    const syncSign = () => { L.signName = [nameParts.rank, nameParts.name].filter(Boolean).join(nameParts.rank && /\.$/.test(nameParts.rank) ? '' : ' '); };
+    const rk = cmdEditable('div', 'cmd-signrank', nameParts.rank, v => { nameParts.rank = v.trim(); syncSign(); });
+    rk.dataset.ph = 'ยศ';
+    rk.title = 'ยศ (ว่าง = ไม่มียศ)';
+    const nm = el('div', 'cmd-signname');
+    nm.append(el('span', '', '('), cmdEditable('span', 'cmd-inline', nameParts.name, v => { nameParts.name = v; syncSign(); }), el('span', '', ')'));
+    nm.title = 'ชื่อ สกุล ผู้ลงนาม';
+    sign.append(rk, nm, cmdEditable('div', 'cmd-signpos', L.signPos, v => { L.signPos = v; }, true));
+    page.append(sign, cmdEditable('div', 'cmd-owner', L.owner, v => { L.owner = v; }, true));
+    wrap.append(page);
+    if (L.annex && L.annex.rows && L.annex.rows.length) {
+      const p2 = el('div', 'cmd-page');
+      p2.append(el('div', 'cmd-annex-t', L.annex.title), el('div', 'cmd-annex-s', L.annex.sub || ''));
+      const t = el('table', 'cmd-annex');
+      const hr = el('tr');
+      (L.annex.head || []).forEach(h => hr.append(el('th', '', h)));
+      t.append(hr);
+      L.annex.rows.forEach((r, ri) => {
+        const tr = el('tr');
+        r.forEach((v, ci) => { const td = el('td', ci === 0 ? 'text-center' : ''); td.append(cmdEditable('span', 'cmd-inline', v, nv => { L.annex.rows[ri][ci] = nv; })); tr.append(td); });
+        t.append(tr);
+      });
+      p2.append(t);
+      wrap.append(p2);
+    }
+    return wrap;
+  }
+
+  // ย่อหน้าในเนื้อหา: p = ย่อหน้าภาค · h = หัวข้อลำดับ · i = ข้อย่อย · ชี้แล้วมีปุ่มเพิ่ม/ลบ
+  function cmdBlock(L, b, i, redraw) {
+    if (b.t === 'pb') { const row = el('div', 'cmd-blk is-pb'); row.append(cmdPageBreak(() => { L.body.splice(i, 1); redraw(); cmdMarkDirty(); })); return row; }
+    if (b.t === 't') {
+      const row = el('div', 'cmd-blk is-t');
+      b.rows = Array.isArray(b.rows) && b.rows.length ? b.rows : [['', '']];
+      row.append(cmdTableEditor(b.rows, { change: () => {}, toText: () => { L.body[i] = { t: 'p', text: b.rows.map(r => r.filter(Boolean).join(' ')).join('\n') }; redraw(); cmdMarkDirty(); },
+        remove: () => { L.body.splice(i, 1); redraw(); cmdMarkDirty(); } }));
+      return row;
+    }
+    const row = el('div', 'cmd-blk is-' + b.t);
+    row.append(cmdEditable('div', 'cmd-txt', b.text, v => { b.text = v; }, false));
+    const tools = el('span', 'cmd-blk-tools');
+    [['fa-paragraph', 'เพิ่มย่อหน้าต่อจากนี้', () => { L.body.splice(i + 1, 0, { t: 'p', text: '' }); redraw(); cmdMarkDirty(); }],
+      ['fa-list-ol', 'เพิ่มข้อย่อยต่อจากนี้', () => { L.body.splice(i + 1, 0, { t: 'i', text: '' }); redraw(); cmdMarkDirty(); }],
+      ['fa-table', 'แปลงย่อหน้านี้เป็นตาราง (บรรทัดละแถว · คั่นช่องด้วยแท็บ/เว้น 2 ช่อง/|)', () => { L.body[i] = { t: 't', rows: cmdTextToRows(b.text) }; redraw(); cmdMarkDirty(); }],
+      ['fa-file-circle-plus', 'ขึ้นหน้าใหม่ก่อนย่อหน้านี้', () => { L.body.splice(i, 0, { t: 'pb' }); redraw(); cmdMarkDirty(); }],
+      ['fa-trash', 'ลบย่อหน้านี้', () => { L.body.splice(i, 1); redraw(); cmdMarkDirty(); }]].forEach(([ic, tip, fn]) => {
+      const x = el('button', 'cmd-tool');
+      x.type = 'button';
+      x.title = tip;
+      x.setAttribute('aria-label', tip);
+      x.append(el('i', 'fas ' + ic));
+      x.addEventListener('click', fn);
+      tools.append(x);
+    });
+    row.append(tools);
+    return row;
+  }
+
+  /* ---------- รายงานการสืบสวน (บันทึกข้อความ) ---------- */
+  async function cmdCreateReport() {
+    const id = await coEnsureSaved();
+    if (!id) return;
+    let saved = '';
+    try { saved = localStorage.getItem('co_report_to') || ''; } catch (e) { /* ไม่มี storage */ }
+    const r = await Swal.fire({ title: 'ร่างรายงานการสืบสวน', input: 'text', inputLabel: 'เรียน', inputValue: saved || 'ผกก.',
+      html: '<div class="small text-start">ใช้ AI = ส่งข้อมูลที่บันทึกของบริษัทนี้ (ทะเบียน บุคคล ข้อพิรุธ คำให้การ เอกสาร องค์ประกอบความผิด) ให้ AI เรียบเรียงเป็นรายงาน ' +
+        'ไม่ใช้ AI = เรียบเรียงจากข้อมูลตามแบบของระบบ · ทั้งสองแบบแก้ไขได้ก่อนพิมพ์</div>',
+      returnInputValueOnDeny: true, showCancelButton: true, showDenyButton: true, confirmButtonText: '<i class="fas fa-wand-magic-sparkles me-1"></i>ร่างด้วย AI', denyButtonText: 'ไม่ใช้ AI', cancelButtonText: 'ยกเลิก' });
+    if (r.isDismissed) return;
+    const to = typeof r.value === 'string' ? r.value.trim() : '';
+    try { localStorage.setItem('co_report_to', to); } catch (e) { /* ไม่มี storage */ }
+    const old = (Co.drafts || []).find(x => x.kind === 'memo');
+    let replaceId = '';
+    if (old) {
+      const q = await Swal.fire({ icon: 'question', title: 'มีร่างรายงานเดิม', text: '"' + old.title + '" — แทนที่ร่างเดิม หรือเก็บไว้แล้วสร้างฉบับใหม่?',
+        showCancelButton: true, showDenyButton: true, confirmButtonText: 'แทนที่ร่างเดิม', denyButtonText: 'สร้างฉบับใหม่', cancelButtonText: 'ยกเลิก' });
+      if (q.isDismissed) return;
+      if (q.isConfirmed) replaceId = old.id;
+    }
+    showLoader(true);
+    try {
+      const res = await callApi('apiNomineeReportDraft', id, { ai: r.isConfirmed, to });
+      if (!res || !res.success) { showLoader(false); return showApiError(res, 'ร่างรายงานไม่สำเร็จ'); }
+      const draft = Object.assign({}, res.draft, { id: replaceId });
+      const sv = await callApi('apiSaveCompanyDrafts', id, [draft]);
+      showLoader(false);
+      if (!sv || !sv.success) return showApiError(sv, 'บันทึกร่างไม่สำเร็จ');
+      Co.drafts = sv.drafts;
+      Co.draftSel = sv.saved[0];
+      Co.draftWork = null;
+      Co.draftDirty = false;
+      Swal.fire({ toast: true, position: 'top', icon: r.isConfirmed && res.method !== 'AI' ? 'warning' : 'success', timer: 2600, showConfirmButton: false,
+        title: r.isConfirmed && res.method !== 'AI' ? 'AI ตอบไม่ครบ — ใช้ฉบับเรียบเรียงจากข้อมูลแทน' : res.message });
+      cmdOpenDocs();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ---------- AI เติมหนังสือขอข้อมูล ---------- */
+  async function cmdAiFillLetter(host) {
+    const dr = Co.draftWork;
+    if (!dr) return;
+    const ok = await Swal.fire({ icon: 'question', title: 'ให้ AI เติมเนื้อหาหนังสือ?', text: 'AI เขียนย่อหน้าเหตุ ความประสงค์ และรายการที่ขอพร้อมรายละเอียด (ชื่อบุคคล ช่วงปี) จากข้อมูลบริษัท แทนเนื้อหาเดิม — หัว/ท้ายหนังสือคงเดิม ยังไม่บันทึกจนกด "บันทึกร่าง"',
+      showCancelButton: true, confirmButtonText: 'เติมเลย', cancelButtonText: 'ยกเลิก' });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiAiFillLetter', Co.doc.companyId, dr);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'AI เติมหนังสือไม่สำเร็จ');
+      dr.data.body = res.body;
+      Co.draftDirty = true;
+      cmdRender(host);
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2400, showConfirmButton: false, title: res.message });
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ---------- บันทึกคำให้การ ---------- */
+  async function cmdCreateTestimony(e) {
+    const id = await coEnsureSaved();
+    if (!id) return;
+    const r = await Swal.fire({ title: 'ร่างบันทึกคำให้การ', text: (e.name || e.role) + ' — ใช้ AI เรียบเรียงคำตอบที่บันทึกเป็นภาษาคำให้การ (ข้าฯ) หรือเรียงถาม-ตอบตามชุดคำถาม (ไม่ใช้ AI) แล้วแก้ไขได้ก่อนพิมพ์',
+      showCancelButton: true, showDenyButton: true, confirmButtonText: '<i class="fas fa-wand-magic-sparkles me-1"></i>ใช้ AI', denyButtonText: 'ไม่ใช้ AI', cancelButtonText: 'ยกเลิก' });
+    if (r.isDismissed) return;
+    const old = (Co.drafts || []).find(x => x.kind === 'testimony' && x.agency === 'W:' + e.id);
+    let replaceId = '';
+    if (old) {
+      const q = await Swal.fire({ icon: 'question', title: 'มีร่างคำให้การของพยานนี้แล้ว', text: '"' + old.title + '" — แทนที่ หรือสร้างฉบับใหม่ (เช่น สอบเพิ่มเติม)?',
+        showCancelButton: true, showDenyButton: true, confirmButtonText: 'แทนที่ร่างเดิม', denyButtonText: 'สร้างฉบับใหม่', cancelButtonText: 'ยกเลิก' });
+      if (q.isDismissed) return;
+      if (q.isConfirmed) replaceId = old.id;
+    }
+    showLoader(true);
+    try {
+      const res = await callApi('apiNomineeTestimonyDraft', id, e.id, { ai: r.isConfirmed });
+      if (!res || !res.success) { showLoader(false); return showApiError(res, 'ร่างคำให้การไม่สำเร็จ'); }
+      const sv = await callApi('apiSaveCompanyDrafts', id, [Object.assign({}, res.draft, { id: replaceId, agency: 'W:' + e.id })]);
+      showLoader(false);
+      if (!sv || !sv.success) return showApiError(sv, 'บันทึกร่างไม่สำเร็จ');
+      Co.drafts = sv.drafts;
+      Co.draftSel = sv.saved[0];
+      Co.draftWork = null;
+      Co.draftDirty = false;
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2400, showConfirmButton: false, title: res.message });
+      cmdOpenDocs();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // หน้ากระดาษบันทึกคำให้การ: หัว (สถานที่ วันที่ เวลา ผู้บันทึก ผู้ให้ถ้อยคำ) · คำให้การช่วงต้น · ถาม/ตอบ · ท้าย + ลายมือชื่อ
+  function cmdTestimonySheet(dr) {
+    const D = dr.data;
+    CMD_DIGITS = 'keep';
+    D.person = D.person || {};
+    D.qa = Array.isArray(D.qa) ? D.qa : [];
+    const P = D.person;
+    const wrap = el('div', 'cmd-sheets');
+    const page = el('div', 'cmd-page cmd-tes');
+    page.append(cmdEditable('div', 'cmd-tes-title', D.title, v => { D.title = v; dr.title = v; }));
+    const at = el('div', 'cmd-tes-at');
+    at.append(el('span', '', 'สถานที่บันทึก '), cmdEditable('span', 'cmd-inline', D.place, v => { D.place = v; }), el('br'),
+      el('span', '', 'วันที่ '), cmdEditable('span', 'cmd-inline', D.date, v => { D.date = v; }), el('span', '', ' เวลา '), cmdEditable('span', 'cmd-inline', D.time, v => { D.time = v; }), el('span', '', ' น.'));
+    page.append(at);
+    const who = el('div', 'cmd-tes-p');
+    const f = (label, obj, key) => { who.append(el('span', '', label), cmdEditable('span', 'cmd-inline', obj[key], v => { obj[key] = v; })); };
+    f('ข้าพเจ้า ', D, 'recorder');
+    who.append(el('span', '', ' ได้บันทึกคำให้การของ '));
+    f('ชื่อ ', P, 'name'); f(' อายุ ', P, 'age'); who.append(el('span', '', ' ปี')); f(' เชื้อชาติ ', P, 'race'); f(' สัญชาติ ', P, 'nationality'); f(' ศาสนา ', P, 'religion');
+    f(' อาชีพ ', P, 'occupation'); f(' เลขประจำตัวประชาชน/หนังสือเดินทาง ', P, 'idNo'); f(' ที่อยู่ ', P, 'address'); f(' โทรศัพท์ ', P, 'phone'); f(' ในฐานะ ', D, 'role');
+    who.append(el('span', '', ' ได้ให้ถ้อยคำดังนี้'));
+    page.append(who, cmdEditable('div', 'cmd-tes-intro', D.intro, v => { D.intro = v; }, true));
+    const list = el('div', 'cmd-tes-qa');
+    const redraw = () => list.replaceChildren(...D.qa.map((r, i) => {
+      const box = el('div', 'cmd-blk cmd-tes-pair');
+      const q = el('div', 'cmd-tes-row');
+      q.append(el('b', 'cmd-tes-k', 'ถาม'), cmdEditable('div', 'cmd-tes-v', r.q, v => { r.q = v; }, true));
+      const a = el('div', 'cmd-tes-row');
+      a.append(el('b', 'cmd-tes-k', 'ตอบ'), cmdEditable('div', 'cmd-tes-v', r.a, v => { r.a = v; }, true));
+      const tools = el('span', 'cmd-blk-tools');
+      [['fa-plus', 'เพิ่มคำถามต่อจากข้อนี้', () => { D.qa.splice(i + 1, 0, { q: '', a: 'ข้าฯ ' }); redraw(); cmdMarkDirty(); }],
+        ['fa-arrow-up', 'เลื่อนขึ้น', () => { if (!i) return; D.qa.splice(i - 1, 0, D.qa.splice(i, 1)[0]); redraw(); cmdMarkDirty(); }],
+        ['fa-trash', 'ลบคู่ถาม/ตอบนี้', () => { D.qa.splice(i, 1); redraw(); cmdMarkDirty(); }]].forEach(([ic, tip, fn]) => {
+        const x = el('button', 'cmd-tool');
+        x.type = 'button';
+        x.title = tip;
+        x.setAttribute('aria-label', tip);
+        x.append(el('i', 'fas ' + ic));
+        x.addEventListener('click', fn);
+        tools.append(x);
+      });
+      box.append(q, a, tools);
+      return box;
+    }));
+    redraw();
+    page.append(list);
+    page.append(actionButton('btn-sm btn-outline-secondary cmd-tes-add', 'fa-plus', 'เพิ่มคำถาม', () => { D.qa.push({ q: '', a: 'ข้าฯ ' }); redraw(); cmdMarkDirty(); }));
+    page.append(cmdEditable('div', 'cmd-tes-close', D.closing, v => { D.closing = v; }, true));
+    const sign = el('div', 'cmd-tes-sign');
+    [['ผู้ให้ถ้อยคำ', P.name], ['ผู้บันทึก', ''], ['พยาน', ''], ['พยาน', '']].forEach(([k, n]) => sign.append(el('div', '', '(ลงชื่อ) ............................................ ' + k), el('div', 'cmd-tes-sn', '(' + (n || '............................................') + ')')));
+    page.append(sign);
+    wrap.append(page);
+    return wrap;
+  }
+
+  // ระดับย่อหน้าของรายงาน: 1. = หัวข้อ · 1.1 = ข้อย่อย · 1.1.1 = ข้อย่อยชั้นถัดไป · อื่น ๆ = ย่อหน้าภาค
+  function cmdMemoLevel(text) {
+    const m = String(text || '').match(/^([0-9๐-๙]+(?:\.[0-9๐-๙]+)*)\.?\s/);
+    if (!m) return 'p';
+    const depth = m[1].split('.').length;
+    return depth === 1 ? 'h' : depth === 2 ? 'i' : 'ii';
+  }
+
+  /* ---------- รอบ 62: หนังสือภายใน — พิมพ์ข้อความยาวให้ระบบเติมแบบฟอร์ม · ตรวจหลักการเขียนหนังสือราชการ (backend/govwriting.js) ---------- */
+  const CMD_PURPOSES = [['', 'ให้ระบบเลือกตามเนื้อหา'], ['report', 'รายงานให้ทราบ/พิจารณา'], ['inform', 'แจ้งให้ทราบ'], ['consider', 'เสนอพิจารณา'], ['approve', 'ขออนุมัติ'],
+    ['approveSign', 'ขออนุมัติและลงนาม'], ['act', 'ให้ดำเนินการ'], ['cooperate', 'ขอความร่วมมือ'], ['assist', 'ขอความอนุเคราะห์'], ['order', 'สั่งการ/ให้ถือปฏิบัติ'],
+    ['clarify', 'ซักซ้อมความเข้าใจ'], ['confirm', 'ยืนยัน'], ['urge', 'เร่งรัด/เตือน'], ['caution', 'กำชับ'], ['ask', 'สอบถาม'], ['consult', 'หารือ']];
+  // header.refer → ย่อหน้าแรก "ตาม... นั้น" · header.enclosure → ท้ายเนื้อหา "รายละเอียดตาม... ที่แนบมาพร้อมนี้" (เหมือน memoFoldRefs_)
+  function cmdMemoFoldRefs(M) {
+    const H = M.header = M.header || {};
+    const refer = String(H.refer || '').replace(/\s+/g, ' ').trim();
+    const encl = String(H.enclosure || '').replace(/\s+/g, ' ').trim();
+    if (!refer && !encl) return false;
+    H.refer = '';
+    H.enclosure = '';
+    const paras = String(M.body || '').split(/\n\s*\n/).map(x => x.trim()).filter(Boolean);
+    const flat = paras.join(' ');
+    const has = t => flat.indexOf(t.slice(0, 24)) !== -1;
+    if (refer && !has(refer)) {
+      const r = refer.replace(/^ตาม(?:ที่)?\s*/, '');
+      const at = paras.length > 1 && /^[0-9๐-๙]+\.\s*\S/.test(paras[0]) && paras[0].length <= 40 ? 1 : 0;
+      const first = paras[at] || '';
+      const m = first.match(/^ตาม(?:หนังสือ|รายงาน)?(?:ที่)?อ้างถึง\s*/);
+      if (m) paras[at] = 'ตาม' + r + ' ' + first.slice(m[0].length);
+      else if (first && !/^(ด้วย|เนื่อง|ตาม|อนุสนธิ)/.test(first)) paras[at] = 'ตาม' + r + ' ' + first + (/นั้น$/.test(first) ? '' : ' นั้น');
+      else paras.splice(at, 0, 'ตาม' + r + ' ความละเอียดแจ้งแล้วนั้น');
+    }
+    if (encl && !has(encl)) {
+      const s = 'รายละเอียดตาม' + encl.replace(/^ตาม/, '') + ' ที่แนบมาพร้อมนี้';
+      let k = paras.length - 1;
+      while (k >= 0 && (paras[k].charAt(0) === '|' || paras[k] === CMD_PB)) k--;
+      if (k >= 0) paras[k] += ' ' + s; else paras.push(s);
+    }
+    M.body = paras.join('\n\n');
+    return true;
+  }
+  // พิมพ์/วางข้อความยาว → ระบบแยก เรื่อง เรียน เนื้อหา ประโยคสรุป ลงแบบบันทึกข้อความ (M = ข้อมูลบันทึกข้อความ · done = วาดใหม่)
+  async function cmdMemoFromText(M, done, preset) {
+    const box = el('div', 'text-start small');
+    const ta = el('textarea', 'form-control cmd-free-text');
+    ta.rows = 12;
+    ta.value = preset || '';
+    ta.placeholder = 'พิมพ์หรือวางข้อความยาว ๆ ได้เลย เช่น เรื่องที่จะรายงาน/ขออนุมัติ ข้อเท็จจริง เอกสารที่อ้างถึง สิ่งที่แนบ และสิ่งที่ต้องการให้ผู้บังคับบัญชาสั่งการ';
+    const polish = el('input', 'form-check-input');
+    polish.type = 'checkbox';
+    polish.checked = true;
+    const pl = el('label', 'd-flex gap-2 align-items-start mt-2');
+    pl.append(polish, el('span', '', 'เรียบเรียงสำนวนให้ถูกตามหลักการเขียนหนังสือราชการ (ไม่เลือก = คงถ้อยคำเดิม แก้เฉพาะภาษาพูด/แบ่งย่อหน้า)'));
+    const sel = el('select', 'form-select form-select-sm');
+    CMD_PURPOSES.forEach(([k, t]) => { const o = el('option', '', t); o.value = k; sel.append(o); });
+    const sl = el('label', 'd-block mt-2');
+    sl.append(el('span', 'fw-bold', 'จุดประสงค์ (ประโยคสรุป "จึงเรียนมาเพื่อ...")'), sel);
+    box.append(ta, pl, sl, el('div', 'text-secondary mt-2', 'ระบบแยก เรื่อง · เรียน · เนื้อหา (เหตุ → จุดประสงค์ → สรุป) ให้อัตโนมัติ · เอกสารที่อ้างถึงเขียนในย่อหน้าแรก สิ่งที่ส่งมาด้วยเขียนในเนื้อหา (หนังสือภายในไม่มีหัวข้อนี้) · ช่องที่ไม่ได้พิมพ์คงตามเดิม · แทนเนื้อหาเดิม แก้ต่อได้'));
+    const r = await Swal.fire({ title: 'พิมพ์ข้อความยาว ให้ระบบเติมแบบฟอร์ม', html: box, width: 760, showCancelButton: true, focusConfirm: false,
+      confirmButtonText: '<i class="fas fa-wand-magic-sparkles me-1"></i>เติมแบบฟอร์ม', cancelButtonText: 'ยกเลิก', didOpen: () => ta.focus(),
+      preConfirm: () => { const t = ta.value.trim(); if (!t) { Swal.showValidationMessage('พิมพ์หรือวางข้อความก่อน'); return false; } return { text: t, polish: polish.checked, purpose: sel.value }; } });
+    if (!r.isConfirmed) return;
+    return cmdMemoFromTextRun(M, r.value, done);
+  }
+  // รอบ 71 ขั้น 3: ตัวเรียก AI ใช้ร่วมกัน (กล่องข้างบน + แท็บ "ให้ AI ร่าง" ในหน้าสร้าง/แปลงเอกสาร) · value = { text, polish, purpose }
+  async function cmdMemoFromTextRun(M, value, done) {
+    showLoader(true);
+    try {
+      const res = await callApi('apiMemoFromText', Object.assign({ header: M.header || {}, closing: M.closing || '' }, value));
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'เติมแบบฟอร์มไม่สำเร็จ');
+      M.header = Object.assign(M.header || {}, res.doc.header);
+      M.body = res.doc.body;
+      M.closing = res.doc.closing;
+      done();
+      cmdShowIssues(res.message, res.notes, res.issues, res.method === 'AI' ? 'success' : 'info');
+    } catch (error) {
+      showError(error);
+    }
+  }
+  function cmdShowIssues(title, notes, issues, icon) {
+    const box = el('div', 'text-start small cmd-issues');
+    if ((notes || []).length) {
+      const ul = el('ul', 'mb-2');
+      notes.forEach(n => ul.append(el('li', '', n)));
+      box.append(el('div', 'fw-bold mb-1', 'ข้อควรเติม/ตรวจ'), ul);
+    }
+    if ((issues || []).length) {
+      const ul = el('ul', 'mb-0');
+      issues.forEach(x => { const li = el('li'); li.append(el('b', '', x.where + ': '), document.createTextNode(x.msg)); ul.append(li); });
+      box.append(el('div', 'fw-bold mb-1', 'ตรวจตามหลักการเขียนหนังสือราชการ (' + issues.length + ' จุด)'), ul);
+    } else {
+      box.append(el('div', 'text-success', 'ไม่พบข้อควรปรับตามหลักการเขียนหนังสือราชการ'));
+    }
+    Swal.fire({ icon: icon || 'info', title: title, html: box, width: 700 });
+  }
+  async function cmdGovdocCheck(kind, data) {
+    showLoader(true);
+    try {
+      const res = await callApi('apiGovdocCheck', kind === 'external' ? { kind: kind, data: data } : { kind: kind, header: data.header || {}, body: data.body || '', closing: data.closing || '' });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'ตรวจไม่สำเร็จ');
+      cmdShowIssues(res.message, [], res.issues, res.issues.length ? 'info' : 'success');
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // รอบ 63: แผงเกษียนหนังสือของร่าง (บันทึกข้อความ: หัวบันทึก · หนังสือภายนอก: ที่/ส่วนราชการ/วันที่)
+  function cmdEndorsePanel(dr) {
+    const D = dr.data;
+    D.endorse = Array.isArray(D.endorse) ? D.endorse : [];
+    const memo = dr.kind === 'memo';
+    // รอบ 63.2: กล่องเกษียนวางบนหน้ากระดาษแรกของร่าง (หน้าที่มีผู้ลงนาม) · ตัวเลขตามที่เลือกของร่าง
+    return edPanel({ list: D.endorse, onChange: cmdMarkDirty, state: Co.edState = Co.edState || { page: 0 }, saveNote: 'เก็บกับร่างเมื่อกด "บันทึกร่าง" (แก้ต่อภายหลังได้)',
+      page: box => (box && box.parentElement ? box.parentElement.querySelector('.cmd-sheets .cmd-page') : null),
+      digits: () => memo ? (D.digits || 'arabic') : 'thai',
+      ref: () => memo ? { subject: (D.header || {}).subject || '', no: (D.header || {}).docNumber || '', date: (D.header || {}).date || '', from: (D.header || {}).department || '' }
+        : { subject: D.subject || '', no: D.no || '', date: D.date || '', from: String(D.office || '').split('\n')[0] },
+      text: () => memo ? [(D.header || {}).subject, D.body, String(D.closing || '').split('\n')[0]].filter(Boolean).join('\n\n')
+        : [D.subject].concat((D.body || []).map(b => b.text || (b.rows ? b.rows.map(r => r.join(' | ')).join('\n') : ''))).filter(Boolean).join('\n\n') });
+  }
+
+  // บรรทัดลงชื่อตามโปรแกรมหนังสือภายในเดิม: "( ชื่อ )" → "(ชื่อ)" · "(สอบสวน)" → "(สอบสวน)ฯ" (เหมือน docSignFix_ ฝั่ง Word)
+  function cmdSignFix(line) {
+    return String(line || '').replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').replace(/\((สอบสวน|ป้องกันปราบปราม|จราจร|อำนวยการ|สืบสวน)\)(?!ฯ)/g, '($1)ฯ');
+  }
+
+  // หน้ากระดาษ A4 ตามแบบบันทึกข้อความ (ครุฑ 1.5 ซม. ชิดซ้าย · หัวบันทึก · เนื้อหา · ลงท้าย/ลงชื่อ)
+  function cmdMemoSheet(dr) {
+    const M = dr.data;
+    CMD_DIGITS = M.digits || 'arabic';
+    M.header = M.header || {};
+    const H = M.header;
+    const wrap = el('div', 'cmd-sheets');
+    const page = el('div', 'cmd-page cmd-memo');
+    const top = el('div', 'cmd-memo-top');
+    const g = el('img', 'cmd-memo-garuda');
+    g.src = CMD_GARUDA;
+    g.alt = 'ตราครุฑ';
+    top.append(g, el('div', 'cmd-memo-title', 'บันทึกข้อความ'));
+    page.append(top);
+    const field = (label, key, cls) => {
+      const row = el('div', 'cmd-memo-row ' + (cls || ''));
+      row.append(el('b', 'cmd-key', label), cmdEditable('span', 'cmd-val', H[key], v => { H[key] = v; }));
+      return row;
+    };
+    const two = el('div', 'cmd-memo-two');
+    two.append(field('ที่', 'docNumber'), field('วันที่', 'date'));
+    page.append(field('ส่วนราชการ', 'department'), two, field('เรื่อง', 'subject'), field('เรียน', 'to', 'cmd-memo-to'));
+    // รอบ 62: หนังสือภายในไม่มีหัวข้ออ้างถึง/สิ่งที่ส่งมาด้วย — ร่างเดิมที่มีค่า ย้ายเข้าย่อหน้าแรก/เนื้อหาให้
+    if (cmdMemoFoldRefs(M)) setTimeout(cmdMarkDirty, 0);
+    const paras = String(M.body || '').split(/\n\s*\n/).map(x => x.trim()).filter(Boolean);
+    if (!paras.length) paras.push('');
+    const sync = () => { M.body = paras.join('\n\n'); };
+    const body = el('div', 'cmd-body');
+    // รอบ 69: ตำแหน่งเลขข้อ = ตัวอักษรแรกของข้อความหัวข้อแม่ (numberedLayout ใน script_report — ตัวเดียวกับไฟล์ Word)
+    const layOf = () => (typeof numberedLayout === 'function' ? numberedLayout(paras.map(p => (CMD_DIGITS === 'keep' ? p : String(p).replace(/[๐-๙]/g, c => String(c.charCodeAt(0) - 0x0E50))))) : []);
+    const indent = (row, txt, l) => {
+      if (!l) return;
+      txt.style.textIndent = l.numCm + 'cm';
+      row.classList.toggle('is-nonum', !l.num && !!l.orig);
+      row.title = !l.num && l.orig ? 'ไฟล์ Word ไม่ใส่เลข "' + l.orig + '" (มีข้อย่อยเดียว หรือเป็นย่อหน้าสรุปท้ายชุด)' : '';
+    };
+    const redraw = () => { const lay = layOf(); body.replaceChildren(...paras.map((text, i) => {
+      if (text.trim() === CMD_PB) { const r = el('div', 'cmd-blk is-pb'); r.append(cmdPageBreak(() => { paras.splice(i, 1); sync(); redraw(); cmdMarkDirty(); })); return r; }
+      if (cmdIsTable(text)) {
+        const r = el('div', 'cmd-blk is-t');
+        const rows = cmdTextToRows(text);
+        r.append(cmdTableEditor(rows, { change: () => { paras[i] = cmdRowsToText(rows); sync(); },
+          toText: () => { paras[i] = rows.map(x => x.filter(Boolean).join(' ')).join('\n'); sync(); redraw(); cmdMarkDirty(); },
+          remove: () => { paras.splice(i, 1); if (!paras.length) paras.push(''); sync(); redraw(); cmdMarkDirty(); } }));
+        return r;
+      }
+      const row = el('div', 'cmd-blk is-m' + cmdMemoLevel(text));
+      const txt = cmdEditable('div', 'cmd-txt', text, v => { paras[i] = v; sync(); const lv = 'is-m' + cmdMemoLevel(v); if (!row.classList.contains(lv)) { row.className = 'cmd-blk ' + lv; } const l2 = layOf(); [...body.children].forEach((r, k) => { const t = r.querySelector('.cmd-txt'); if (t) indent(r, t, l2[k]); }); }, false);
+      row.append(txt);
+      indent(row, txt, lay[i]);
+      const tools = el('span', 'cmd-blk-tools');
+      [['fa-paragraph', 'เพิ่มย่อหน้าต่อจากนี้', () => { paras.splice(i + 1, 0, ''); sync(); redraw(); cmdMarkDirty(); }],
+        ['fa-table', 'แปลงย่อหน้านี้เป็นตาราง (บรรทัดละแถว · คั่นช่องด้วยแท็บ/เว้น 2 ช่อง/|)', () => { paras[i] = cmdRowsToText(cmdTextToRows(paras[i])); sync(); redraw(); cmdMarkDirty(); }],
+        ['fa-file-circle-plus', 'ขึ้นหน้าใหม่ก่อนย่อหน้านี้', () => { paras.splice(i, 0, CMD_PB); sync(); redraw(); cmdMarkDirty(); }],
+        ['fa-trash', 'ลบย่อหน้านี้', () => { if (paras.length < 2) return; paras.splice(i, 1); sync(); redraw(); cmdMarkDirty(); }]].forEach(([ic, tip, fn]) => {
+        const x = el('button', 'cmd-tool');
+        x.type = 'button';
+        x.title = tip;
+        x.setAttribute('aria-label', tip);
+        x.append(el('i', 'fas ' + ic));
+        x.addEventListener('click', fn);
+        tools.append(x);
+      });
+      row.append(tools);
+      return row;
+    })); };
+    redraw();
+    page.append(body);
+    // ลงท้าย: บรรทัดแรก = ย่อหน้า "จึงเรียนมาเพื่อ..." · ที่เหลือ = ลงชื่อ/ชื่อ/ตำแหน่ง (กึ่งกลางด้านขวา)
+    const lines = String(M.closing || '').split('\n');
+    // "(พ.ต.ท.ชื่อ สกุล)" → บรรทัดยศ + "(ชื่อ สกุล)" (เหมือนไฟล์ Word)
+    const signLines = lines.slice(1).map(l => l.trim()).filter(Boolean);
+    let rank = '';
+    const at = signLines.findIndex(l => /^\(.+\)$/.test(l));
+    if (at !== -1) { const sp = cmdSplitRank(signLines[at].replace(/^\(\s*|\s*\)$/g, '')); if (sp[0]) { rank = sp[0]; signLines[at] = '(' + sp[1] + ')'; } }
+    if (!rank && signLines.length && CMD_RANK_RE.test(signLines[0]) && !signLines[0].replace(CMD_RANK_RE, '').trim()) rank = signLines.shift();
+    else if (rank && at > 0 && signLines[at - 1] === rank) signLines.splice(at - 1, 1);
+    const close = { first: lines[0] || '', rank: rank, rest: signLines.map(cmdSignFix).join('\n') };
+    const syncClose = () => { M.closing = [close.first].concat(close.rank ? [close.rank] : [], close.rest ? [close.rest] : []).join('\n'); };
+    syncClose();
+    const rk = cmdEditable('div', 'cmd-memo-rank', close.rank, v => { close.rank = v.trim(); syncClose(); });
+    rk.dataset.ph = 'ยศ';
+    rk.title = 'ยศผู้ลงนาม (บรรทัดลงลายมือชื่อ · ว่าง = ไม่มียศ)';
+    page.append(cmdEditable('div', 'cmd-memo-close', close.first, v => { close.first = v; syncClose(); }), rk,
+      cmdEditable('div', 'cmd-memo-sign', close.rest, v => { close.rest = v; syncClose(); }, true));
+    wrap.append(page);
+    return wrap;
+  }
+
+  async function cmdSave(host) {
+    const id = Co.doc.companyId;
+    if (!id || !Co.draftWork) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiSaveCompanyDrafts', id, [Co.draftWork]);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'บันทึกร่างไม่สำเร็จ');
+      Co.drafts = res.drafts;
+      Co.draftWork = null;
+      Co.draftDirty = false;
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1500, showConfirmButton: false, title: res.message });
+      cmdRender(host);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function cmdDelete(host) {
+    const cur = Co.draftWork;
+    if (!cur) return;
+    const ok = await Swal.fire({ icon: 'warning', title: 'ลบร่าง "' + cur.title + '"?', showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b' });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiDeleteCompanyDraft', Co.doc.companyId, cur.id);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'ลบไม่สำเร็จ');
+      Co.drafts = res.drafts;
+      Co.draftWork = null;
+      Co.draftDirty = false;
+      cmdRender(host);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function cmdWord() {
+    if (!Co.draftWork) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiCompanyDraftDocx', Co.doc.companyId, Co.draftWork);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'สร้างไฟล์ Word ไม่สำเร็จ');
+      downloadBase64(res.base64, res.mimeType, res.fileName);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // พิมพ์เฉพาะหน้ากระดาษของร่างนี้ (รอบ 71: เลือกหน้ากระดาษในหน้าที่กำลังเปิดก่อน — เดิมหยิบ .cmd-sheets อันแรกใน DOM ซึ่งอาจเป็นของหน้าที่ซ่อนอยู่)
+  function cmdPrint() {
+    const sheets = document.querySelector('.app-page:not(.d-none) .cmd-sheets') || document.querySelector('.cmd-sheets');
+    if (!sheets) return;
+    const host = el('div');
+    host.id = 'cmdPrintHost';
+    const copy = sheets.cloneNode(true);
+    copy.querySelectorAll('[contenteditable]').forEach(n => n.removeAttribute('contenteditable'));
+    copy.querySelectorAll('.cmd-blk-tools').forEach(n => n.remove());
+    host.append(copy);
+    document.body.append(host);
+    document.documentElement.classList.add('cmd-printing');
+    const done = () => { document.documentElement.classList.remove('cmd-printing'); host.remove(); window.removeEventListener('afterprint', done); };
+    window.addEventListener('afterprint', done);
+    setTimeout(() => { window.print(); setTimeout(done, 1500); }, 50);
+  }
+</script>

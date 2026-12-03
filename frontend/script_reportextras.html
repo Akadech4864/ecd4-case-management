@@ -1,0 +1,192 @@
+<script>
+  /* ================= หน้าออกรายงาน / หนังสือขอข้อมูล / เอกสารคดี: ตารางเอกสารที่กำลังทำ-ผลิตแล้ว + ไฟล์ตัวอย่างให้ AI เรียนรู้ =================
+     - ตารางรวมเอกสารที่ทำแล้วทั้งหมดของหน้านั้น ไว้ล่างสุด (กรอง/เรียงได้ คลิกเปิด) แบบเดียวกับตารางหน้าสถานที่
+     - แต่ละชนิดเอกสารแนบไฟล์ตัวอย่างได้ (Word/PDF/ภาพ) AI อ่านเป็นแนวทางการเขียน แล้วใช้เป็นต้นแบบตอนร่างชนิดเดียวกัน
+     - ตัวอย่างทั่วไป: แสดงชนิดที่ AI จัดให้ (aiLabel) — AI ใช้กับชนิดนั้นเท่านั้น · ปุ่มย้ายไปชนิดนั้น (Admin / คนที่แนบ)
+       ไฟล์ตัวอย่างอาจมีข้อมูลบุคคลจริง เปิดได้เฉพาะ Admin และคนที่อัปโหลด (server ตรวจ — backend/samples.js) */
+  const ReportSamples = {};
+
+  function reportStatusTone(r) {
+    return r.exported ? 'done' : r.confirmed === r.total && r.total ? 'done' : r.confirmed ? 'active' : 'todo';
+  }
+
+  // ขั้นของเอกสาร: ทำค้าง (AI ร่าง/กำลังตรวจ) → ตรวจครบ รอส่งออก → ผลิตเอกสารแล้ว (ส่งออก Word/PDF)
+  function reportPhase(r) {
+    if (r.exported) return { key: 'done', label: 'ผลิตเอกสารแล้ว', icon: 'fa-file-circle-check' };
+    if (r.total && r.confirmed === r.total) return { key: 'ready', label: 'ตรวจครบ รอส่งออก', icon: 'fa-file-export' };
+    return { key: 'wip', label: 'ทำค้างไว้', icon: 'fa-pen-to-square' };
+  }
+
+  // ตารางเอกสาร/หนังสือที่ทำค้างไว้ และที่ผลิตเป็นเอกสารแล้ว (isLetters: true = หนังสือ · false = รายงาน · null = ทั้งคดี ใช้ในหน้าเอกสารคดี)
+  function renderIssuedDocsTable(slots, isLetters) {
+    const rows = [];
+    slots.forEach(sl => sl.reports.forEach(r => rows.push(Object.assign({ slot: sl, phase: reportPhase(r) }, r))));
+    const sec = el('section', 'sheet sheet-table mt-3');
+    const h = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+    const t = el('h2', 'sheet-title me-auto mb-0', '');
+    t.append(el('i', 'fas fa-table-list me-2 text-accent'), document.createTextNode((isLetters ? 'หนังสือ' : isLetters === null ? 'เอกสารของคดี' : 'เอกสาร') + 'ที่กำลังทำ / ผลิตแล้ว (' + rows.length + ')'));
+    const n = k => rows.filter(r => r.phase.key === k).length;
+    h.append(t, recChip('fa-pen-to-square', 'ค้าง ' + n('wip'), 'AI ร่างแล้ว / กำลังตรวจ', n('wip') ? 'part' : ''),
+      recChip('fa-file-export', 'รอส่งออก ' + n('ready'), 'ตรวจครบแล้ว ยังไม่ส่งออก', n('ready') ? 'part' : ''),
+      recChip('fa-file-circle-check', 'ผลิตแล้ว ' + n('done'), 'ส่งออก Word/PDF แล้ว', n('done') ? 'ok' : ''));
+    sec.append(h);
+    const host = el('div');
+    sec.append(host);
+    const key = isLetters ? 'issued:letters' : isLetters === null ? 'issued:all' : 'issued:reports';
+    if (!Shell.tables[key] || Shell.tables[key].caseId !== AppNav.caseId) Shell.tables[key] = { caseId: AppNav.caseId, sort: 'updated', dir: -1, filters: {}, q: '' };
+    const open = r => {
+      // หน้าเอกสารคดี: ไปหน้าของเอกสารนั้นก่อน (หน้าหนังสือรีเซ็ตเป็นผัง) แล้วเปิดฉบับนั้น
+      if (isLetters === null) goCase((r.slot.group || '') === 'request' ? 'letters' : 'report');
+      Object.assign(Report, { slotType: r.slot.type, selectedId: r.reportId, view: 'report' });
+      if (Report.data) renderReportPane();
+    };
+    dataTable(host, {
+      state: Shell.tables[key], rows, empty: isLetters ? 'ยังไม่มีหนังสือ — กด "สร้าง" ที่ชนิดหนังสือด้านบน' : isLetters === null ? 'ยังไม่มีเอกสาร — สร้างที่หน้าออกรายงาน / หนังสือขอข้อมูล' : 'ยังไม่มีเอกสาร — กด "สร้าง" ที่เอกสารด้านบน',
+      columns: [
+        { key: 'title', label: 'ชื่อเอกสาร', wrap: true, get: r => r.title, render: r => { const x = el('div'); x.append(el('div', 'fw-bold', r.title), el('div', 'small text-secondary', r.reportId + (r.imported ? ' · นำเข้าจากไฟล์' : ''))); return x; } },
+        { key: 'type', label: 'ชนิด', filter: true, get: r => r.slot.type },
+        { key: 'group', label: 'หมวด', filter: true, get: r => REPORT_TAB_LABEL[r.slot.group] || r.slot.group || '-' },
+        { key: 'phase', label: 'ขั้น', filter: true, get: r => r.phase.label, render: r => { const c = recChip(r.phase.icon, r.phase.label, r.status, r.phase.key === 'done' ? 'ok' : 'part'); return c; } },
+        { key: 'status', label: 'สถานะ', filter: true, get: r => r.status, render: r => el('span', 'mf-tag fd-tag qs-' + reportStatusTone(r), r.status) },
+        { key: 'confirmed', label: 'ตรวจแล้ว', get: r => r.total ? r.confirmed / r.total : 0, text: r => r.confirmed + '/' + r.total + ' หัวข้อ' },
+        { key: 'updated', label: 'แก้ล่าสุด', get: r => r.updatedAt || '', text: r => r.updatedAt ? formatThaiStamp(r.updatedAt) : '-' },
+        { key: 'open', label: '', noSort: true, render: r => actionButton('btn-sm btn-outline-light', 'fa-file-lines', 'เปิด', () => open(r)) }
+      ],
+      onRow: open
+    });
+    return sec;
+  }
+
+  // หน้าเอกสารคดี: ตารางเอกสารของคดีทั้งหมด (กำลังทำ / ผลิตแล้ว) ใต้ผังไฟล์
+  function renderDocsWorkTable() {
+    const host = document.getElementById('hubWorkTable');
+    if (!host || !Cases.detail) return;
+    if (!Report.data || Report.caseId !== Cases.detail.caseData.caseId) return host.replaceChildren();
+    host.replaceChildren(renderIssuedDocsTable(Report.data.slots, null));
+    host.firstChild.classList.add('mb-3');
+  }
+
+  // กล่องไฟล์ตัวอย่างของชนิดเอกสาร (ในแถวที่ขยาย และหน้าเริ่มสร้าง)
+  function renderTypeSamples(type) {
+    const box = el('div', 'type-samples');
+    const head = el('div', 'd-flex flex-wrap align-items-center gap-2');
+    const t = el('div', 'small fw-bold me-auto', '');
+    t.append(el('i', 'fas fa-graduation-cap me-1 text-accent'), document.createTextNode(type ? 'ไฟล์ตัวอย่างให้ AI เรียนรู้ (เฉพาะ "' + type + '")' : 'คลังตัวอย่างทั่วไป (AI ใช้กับเอกสารชนิดที่ตรงกัน — ไม่รู้ชนิด = ใช้กับทุกชนิด)'));
+    const input = Object.assign(el('input', 'visually-hidden'), { type: 'file', multiple: true, accept: '.docx,application/pdf,image/*,application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+    const add = actionButton('btn-sm btn-outline-primary', 'fa-plus', 'แนบไฟล์ตัวอย่าง', () => input.click());
+    head.append(t, add, input);
+    const list = el('div', 'd-flex flex-column gap-1 mt-1');
+    list.append(el('div', 'small text-secondary', 'กำลังโหลด...'));
+    box.append(head, el('div', 'small text-secondary', 'AI อ่านตัวอย่างแล้วสรุปเป็นแนวทาง (โครงหัวข้อ สำนวน ลำดับการเล่า) ใช้ตอนร่างเอกสารชนิดนี้ — ไม่นำข้อเท็จจริง/ชื่อบุคคลในตัวอย่างมาใช้ · ไฟล์เปิดได้เฉพาะ Admin และคนที่แนบ'), list);
+    const draw = res => {
+      ReportSamples[type] = res.samples;
+      if (!res.samples.length) return list.replaceChildren(el('div', 'small text-secondary', type ? 'ยังไม่มีไฟล์ตัวอย่างของชนิดนี้' : 'ยังไม่มีตัวอย่างทั่วไป'));
+      list.replaceChildren(...res.samples.map(sm => {
+        const row = el('div', 'file-row');
+        const info = el('div', 'min-w-0 flex-grow-1');
+        info.append(el('div', 'small text-break', sm.fileName),
+          el('div', 'small text-secondary', [sm.uploadedBy, formatThaiStamp(sm.uploadedAt), sm.hasNotes ? '✓ AI เรียนรู้แล้ว' : sm.status === 'อ่านไม่สำเร็จ' ? '⚠ อ่านไม่สำเร็จ' : '⏳ รอ AI อ่าน'].join(' · ')));
+        if (!type && sm.hasNotes) info.append(sampleAiChip(sm));
+        const acts = el('div', 'd-flex gap-1 flex-shrink-0');
+        if (sm.canMove) {
+          const mv = actionButton('btn-sm btn-outline-primary', 'fa-right-to-bracket', 'ย้ายไปชนิดนี้', () => moveSample(sm, box));
+          mv.title = 'ย้ายไปเป็นตัวอย่างของ "' + sm.aiType + '"';
+          acts.append(mv);
+        }
+        if (sm.canOpen) acts.append(actionButton('btn-sm btn-outline-light', 'fa-eye', '', () => viewAttachment(sm)));
+        if (sm.canOpen && !sm.hasNotes) acts.append(actionButton('btn-sm btn-outline-primary', 'fa-wand-magic-sparkles', 'ให้ AI อ่าน', () => readSample(type, sm.attachmentId, box)));
+        if (sm.canDelete) {
+          const del = actionButton('btn-sm btn-outline-danger', 'fa-trash', '', () => deleteSample(type, sm, box));
+          del.setAttribute('aria-label', 'ลบไฟล์ตัวอย่าง ' + sm.fileName);
+          acts.append(del);
+        }
+        row.append(info, acts);
+        return row;
+      }));
+    };
+    const load = () => callApi('apiListReportSamples', type).then(res => {
+      if (!res || !res.success) return list.replaceChildren(el('div', 'small text-danger', res ? res.message : 'โหลดไม่สำเร็จ'));
+      draw(res);
+    }).catch(err => list.replaceChildren(el('div', 'small text-danger', err && err.message ? err.message : String(err))));
+    box.reload = load;
+    input.addEventListener('change', () => uploadTypeSamples(type, [...input.files], box).then(() => { input.value = ''; }));
+    load();
+    return box;
+  }
+
+  async function uploadTypeSamples(type, files, box) {
+    if (!files.length) return;
+    const big = files.find(f => f.size > 10 * 1024 * 1024);
+    if (big) return Swal.fire({ icon: 'warning', title: 'ไฟล์ใหญ่เกิน 10 MB', text: big.name });
+    const isLetter = /^หนังสือ/.test(type);
+    showLoader(true);
+    const failed = [];
+    try {
+      for (const f of files) {
+        const up = await callApi('apiUploadHubDocument', { kind: 'SAMPLE', reportType: type || '', category: isLetter ? 'เอกสารอื่นๆ' : 'รายงานสืบสวน',
+          fileName: f.name, mimeType: f.type || mimeFromName(f.name), base64: await readFileBase64(f) });
+        if (!up || !up.success) { failed.push(f.name + ': ' + (up ? up.message : 'ไม่สำเร็จ')); continue; }
+        const rd = await callApi('apiProcessDocument', up.attachmentId);   // AI อ่านและสรุปแนวทางทันที
+        if (!rd || !rd.success) failed.push(f.name + ': แนบแล้ว แต่ AI ยังอ่านไม่สำเร็จ (กด "ให้ AI อ่าน" อีกครั้ง)');
+      }
+      showLoader(false);
+      Swal.fire({ toast: true, position: 'top', icon: failed.length ? 'warning' : 'success', timer: failed.length ? 4000 : 2000, showConfirmButton: false,
+        title: failed.length ? failed.join(' / ') : type ? 'แนบตัวอย่างแล้ว AI เรียนรู้เป็นต้นแบบของ "' + type + '"' : 'แนบตัวอย่างทั่วไปแล้ว' });
+      if (box && box.reload) box.reload();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function readSample(type, attachmentId, box) {
+    showLoader(true);
+    try {
+      const res = await callApi('apiProcessDocument', attachmentId);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'AI อ่านไม่สำเร็จ');
+      if (box && box.reload) box.reload();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // ชนิดที่ AI จัดให้ตัวอย่างทั่วไป — AI ใช้ตัวอย่างนี้กับชนิดนั้นเท่านั้น (ไม่รู้ชนิด = ใช้กับทุกชนิด)
+  function sampleAiChip(sm) {
+    const wrap = el('div', 'mt-1');
+    if (sm.aiType) wrap.append(recChip('fa-robot', 'AI จัดเป็น: ' + sm.aiType, 'AI ใช้ตัวอย่างนี้เฉพาะตอนร่าง "' + sm.aiType + '"', 'part'));
+    else if (sm.aiLabel && /\(ทุกชนิด\)$/.test(sm.aiLabel)) wrap.append(recChip('fa-robot', 'AI จัดเป็น: ' + sm.aiLabel, 'ใช้กับทุกชนิดในหมวดนี้', 'part'));
+    else wrap.append(recChip('fa-robot', 'ใช้กับทุกชนิด', sm.documentType ? 'AI อ่านได้ว่าเป็น "' + sm.documentType + '" — ไม่ตรงชนิดเอกสารใด' : 'AI ไม่ระบุชนิดเอกสาร'));
+    return wrap;
+  }
+
+  async function moveSample(sm, box) {
+    const ok = await Swal.fire({ icon: 'question', title: 'ย้ายไปเป็นตัวอย่างของ "' + sm.aiType + '"?', text: sm.fileName + ' (AI จะใช้เป็นต้นแบบเฉพาะชนิดนี้)',
+      showCancelButton: true, confirmButtonText: 'ย้าย', cancelButtonText: 'ยกเลิก' });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiMoveReportSample', sm.attachmentId, sm.aiType);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'ย้ายไม่สำเร็จ');
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2000, showConfirmButton: false, title: res.message });
+      document.querySelectorAll('.type-samples').forEach(b => { if (b.reload) b.reload(); });
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function deleteSample(type, sm, box) {
+    const ok = await Swal.fire({ icon: 'warning', title: 'ลบไฟล์ตัวอย่างนี้?', text: sm.fileName + ' (AI จะไม่ใช้เป็นต้นแบบอีก — ไฟล์จริงยังเก็บใน Drive)',
+      showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b', focusCancel: true });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiDeleteAttachment', sm.attachmentId);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'ลบไม่สำเร็จ');
+      if (box && box.reload) box.reload();
+    } catch (error) {
+      showError(error);
+    }
+  }
+</script>

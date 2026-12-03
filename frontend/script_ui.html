@@ -1,0 +1,330 @@
+<script>
+  /* ================= การแสดงผลที่ปรับตามผู้ใช้และอุปกรณ์ (Adaptive UI) =================
+     - ธีม: อัตโนมัติตามเครื่อง / ตามเวลา (มืด 18:00–06:00) / สว่าง / มืด
+     - ขนาดตัวอักษร / คอนทราสต์สูง / ลดการเคลื่อนไหว (อัตโนมัติ = ตามที่ตั้งในเครื่อง)
+     - ปุ่มพูดแทนพิมพ์ในช่องข้อความยาว, ปัดซ้าย-ขวาเปลี่ยนแท็บในคดี (จอสัมผัส), สั่นตอบสนองเมื่อบันทึก/ผิดพลาด (มือถือ)
+     ค่าทั้งหมดเก็บในเครื่องนี้เท่านั้น (localStorage) ไม่ส่งขึ้น server
+     ไฟล์นี้ถูกโหลดใน <head> เพื่อตั้งธีมก่อนวาดหน้า ส่วนที่ต้องใช้ DOM ทำใน DOMContentLoaded */
+  const UI_PREF_KEY = 'ccib1_ui';
+  const UiPrefs = { theme: 'auto', text: 'm', contrast: 'auto', motion: 'auto', voice: 'on', haptic: 'on', voiceAck: false };
+  const UiState = { theme: '', listening: null };
+  const UI_MQ = {
+    light: window.matchMedia('(prefers-color-scheme: light)'),
+    contrast: window.matchMedia('(prefers-contrast: more)'),
+    motion: window.matchMedia('(prefers-reduced-motion: reduce)'),
+    coarse: window.matchMedia('(pointer: coarse)')
+  };
+
+  try { Object.assign(UiPrefs, JSON.parse(localStorage.getItem(UI_PREF_KEY) || '{}')); } catch (e) {}
+
+  function saveUiPrefs() {
+    try { localStorage.setItem(UI_PREF_KEY, JSON.stringify(UiPrefs)); } catch (e) {}
+  }
+
+  // ธีมที่ใช้อยู่จริงตอนนี้ ('light' | 'dark')
+  function uiTheme() {
+    if (UiPrefs.theme === 'light' || UiPrefs.theme === 'dark') return UiPrefs.theme;
+    if (UiPrefs.theme === 'time') {
+      const h = new Date().getHours();
+      return h >= 18 || h < 6 ? 'dark' : 'light';
+    }
+    return UI_MQ.light.matches ? 'light' : 'dark';
+  }
+
+  function applyUiPrefs() {
+    const root = document.documentElement;
+    const theme = uiTheme();
+    const changed = UiState.theme && UiState.theme !== theme;
+    if (changed && !uiReducedMotion()) {
+      root.classList.add('theme-switching');
+      setTimeout(() => root.classList.remove('theme-switching'), 450);
+    }
+    root.dataset.theme = theme;
+    root.setAttribute('data-bs-theme', theme);
+    root.dataset.text = UiPrefs.text;
+    root.dataset.contrast = UiPrefs.contrast === 'high' || (UiPrefs.contrast === 'auto' && UI_MQ.contrast.matches) ? 'high' : 'normal';
+    root.dataset.motion = uiReducedMotion() ? 'reduce' : 'full';
+    root.dataset.voice = UiPrefs.voice;
+    const swalDark = document.getElementById('swalDarkCss');
+    if (swalDark) swalDark.disabled = theme === 'light';
+    const meta = document.querySelector('meta[name="theme-color"]') || document.head.appendChild(Object.assign(document.createElement('meta'), { name: 'theme-color' }));
+    meta.content = theme === 'light' ? '#1c2c6e' : '#0b1433';
+    UiState.theme = theme;
+    if (changed) document.dispatchEvent(new CustomEvent('uithemechange', { detail: { theme } }));
+  }
+
+  function uiReducedMotion() {
+    return UiPrefs.motion === 'reduce' || (UiPrefs.motion === 'auto' && UI_MQ.motion.matches);
+  }
+
+  // สีสถานะที่ใส่ผ่าน JS: คืนเป็นตัวแปร CSS เพื่อให้เปลี่ยนตามธีมเองโดยไม่ต้องวาดใหม่
+  const UI_TONES = { '#fab219': 'amber', '#8fa1bb': 'muted', '#0ca30c': 'green', '#34c759': 'green', '#d03b3b': 'red', '#9085e9': 'violet', '#3987e5': 'blue' };
+  function toneVar(hex) {
+    const key = UI_TONES[String(hex || '').toLowerCase()];
+    return key ? 'var(--tone-' + key + ', ' + hex + ')' : hex;
+  }
+  // สีจริง (hex) ของธีมปัจจุบัน สำหรับกราฟ Canvas ที่อ่านตัวแปร CSS ไม่ได้
+  const UI_TONE_HEX = {
+    dark: { amber: '#fab219', muted: '#8fa1bb', green: '#34c759', red: '#d03b3b', violet: '#9085e9', blue: '#3987e5' },
+    light: { amber: '#a86b00', muted: '#5d6b82', green: '#1f8a3e', red: '#c62828', violet: '#6a5acd', blue: '#2a78d6' }
+  };
+  function toneHex(hex) {
+    const key = UI_TONES[String(hex || '').toLowerCase()];
+    return key ? UI_TONE_HEX[uiTheme()][key] : hex;
+  }
+
+  applyUiPrefs();
+  [UI_MQ.light, UI_MQ.contrast, UI_MQ.motion].forEach(mq => mq.addEventListener && mq.addEventListener('change', applyUiPrefs));
+  setInterval(() => { if (UiPrefs.theme === 'time') applyUiPrefs(); }, 5 * 60 * 1000);
+
+  // เปลี่ยนธีมแล้ว: วาดกราฟ/ผังที่เปิดอยู่ใหม่ด้วยสีของธีมนั้น (ไม่โหลดข้อมูลใหม่)
+  document.addEventListener('uithemechange', () => {
+    try {
+      if (typeof Dashboard !== 'undefined' && Dashboard.data && Dashboard.chart) renderChart();
+      if (typeof MoneyChart !== 'undefined') Object.keys(MoneyChart.data).forEach(hostId => { if (document.getElementById(hostId)) renderMoneyChart(hostId); });
+      const modal = document.getElementById('accountModal');
+      if (typeof Flow !== 'undefined' && Flow.data && modal && modal.classList.contains('show')) renderAccountFlow();
+    } catch (e) {}
+  });
+
+  /* ================= สั่นตอบสนอง (มือถือ) ================= */
+  function haptic(kind) {
+    if (UiPrefs.haptic !== 'on' || !UI_MQ.coarse.matches || !navigator.vibrate) return;
+    try { navigator.vibrate({ ok: 12, warn: [18, 40, 18], err: [35, 45, 35] }[kind] || 10); } catch (e) {}
+  }
+
+  /* ================= หน้าต่าง "การแสดงผล" ================= */
+  const UI_SETTING_GROUPS = [
+    { key: 'theme', label: 'ธีมสี', icon: 'fa-circle-half-stroke', options: [['auto', 'อัตโนมัติ', 'ตามเครื่อง'], ['time', 'ตามเวลา', 'มืด 18:00–06:00'], ['light', 'สว่าง', ''], ['dark', 'มืด', '']] },
+    { key: 'text', label: 'ขนาดตัวอักษร', icon: 'fa-text-height', options: [['m', 'ปกติ', ''], ['l', 'ใหญ่', ''], ['xl', 'ใหญ่มาก', '']] },
+    { key: 'contrast', label: 'ความคมชัด', icon: 'fa-eye', options: [['auto', 'อัตโนมัติ', 'ตามเครื่อง'], ['high', 'สูง', 'เส้นขอบชัด ตัวอักษรเข้ม']] },
+    { key: 'motion', label: 'การเคลื่อนไหว', icon: 'fa-wand-magic-sparkles', options: [['auto', 'อัตโนมัติ', 'ตามเครื่อง'], ['reduce', 'ลดให้น้อยที่สุด', '']] },
+    { key: 'voice', label: 'ปุ่มพูดแทนพิมพ์ 🎤', icon: 'fa-microphone', options: [['on', 'แสดง', ''], ['off', 'ซ่อน', '']], when: () => !!uiSpeech() },
+    { key: 'haptic', label: 'สั่นเมื่อบันทึก/ผิดพลาด', icon: 'fa-mobile-screen', options: [['on', 'เปิด', ''], ['off', 'ปิด', '']], when: () => !!navigator.vibrate }
+  ];
+
+  function openDisplaySettings() {
+    let modal = document.getElementById('displayModal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.className = 'modal fade';
+      modal.id = 'displayModal';
+      modal.tabIndex = -1;
+      modal.setAttribute('aria-labelledby', 'displayModalTitle');
+      modal.innerHTML = '<div class="modal-dialog modal-dialog-scrollable"><div class="modal-content">' +
+        '<div class="modal-header"><h5 class="modal-title fw-bold" id="displayModalTitle"><i class="fas fa-universal-access me-2 text-accent"></i>การแสดงผล</h5>' +
+        '<button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button></div>' +
+        '<div class="modal-body" id="displayModalBody"></div>' +
+        '<div class="modal-footer"><button type="button" class="btn btn-accent fw-bold" data-bs-dismiss="modal">เสร็จ</button></div></div></div>';
+      document.body.append(modal);
+    }
+    renderDisplaySettings();
+    bootstrap.Modal.getOrCreateInstance(modal).show();
+  }
+
+  function renderDisplaySettings() {
+    const body = document.getElementById('displayModalBody');
+    const parts = [];
+    UI_SETTING_GROUPS.filter(g => !g.when || g.when()).forEach(g => {
+      const box = document.createElement('fieldset');
+      box.className = 'ui-setting mb-3';
+      const legend = document.createElement('legend');
+      legend.className = 'form-label small fw-bold mb-2';
+      legend.innerHTML = '<i class="fas ' + g.icon + ' me-2 text-accent" aria-hidden="true"></i>';
+      legend.append(document.createTextNode(g.label));
+      const group = document.createElement('div');
+      group.className = 'btn-group w-100 flex-wrap';
+      group.setAttribute('role', 'radiogroup');
+      group.setAttribute('aria-label', g.label);
+      g.options.forEach(([value, text, hint]) => {
+        const id = 'ui-' + g.key + '-' + value;
+        const input = Object.assign(document.createElement('input'), { type: 'radio', className: 'btn-check', name: 'ui-' + g.key, id: id, checked: UiPrefs[g.key] === value });
+        input.addEventListener('change', () => {
+          UiPrefs[g.key] = value;
+          saveUiPrefs();
+          applyUiPrefs();
+          haptic('ok');
+        });
+        const label = document.createElement('label');
+        label.className = 'btn btn-outline-primary ui-option' + (g.key === 'text' ? ' ui-text-' + value : '');
+        label.htmlFor = id;
+        label.append(document.createTextNode(text));
+        if (hint) label.append(Object.assign(document.createElement('small'), { className: 'd-block ui-option-hint', textContent: hint }));
+        group.append(input, label);
+      });
+      box.append(legend, group);
+      parts.push(box);
+    });
+    const tips = document.createElement('div');
+    tips.className = 'small text-secondary';
+    tips.innerHTML = '<div class="mb-1"><i class="fas fa-hand-pointer me-2" aria-hidden="true"></i>มือถือ/แท็บเล็ต: ในหน้าคดี ปัดซ้าย-ขวาเพื่อเปลี่ยนแท็บ ขั้นตอน · เส้นเงิน · รายงาน · เอกสาร</div>' +
+      '<div><i class="fas fa-lock me-2" aria-hidden="true"></i>ค่าที่ตั้งเก็บในเครื่องนี้เท่านั้น เครื่องอื่นตั้งแยกกัน</div>';
+    parts.push(tips);
+    body.replaceChildren(...parts);
+  }
+
+  /* ================= พูดแทนพิมพ์ (ช่องข้อความยาว) ================= */
+  function uiSpeech() {
+    return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  }
+
+  function attachVoiceInputs(root) {
+    if (!uiSpeech() || !root || !root.querySelectorAll) return;
+    const list = root.tagName === 'TEXTAREA' ? [root] : root.querySelectorAll('textarea');
+    list.forEach(area => {
+      if (area.dataset.voice === 'off' || area.readOnly || area.closest('.voice-wrap, .swal2-container')) return;
+      const wrap = document.createElement('div');
+      wrap.className = 'voice-wrap';
+      area.parentNode.insertBefore(wrap, area);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'voice-btn';
+      btn.title = 'พูดแทนพิมพ์ (ภาษาไทย)';
+      btn.setAttribute('aria-label', 'พูดแทนพิมพ์ในช่องนี้');
+      btn.setAttribute('aria-pressed', 'false');
+      btn.innerHTML = '<i class="fas fa-microphone" aria-hidden="true"></i>';
+      btn.addEventListener('click', () => toggleVoice(area, btn));
+      wrap.append(area, btn);
+    });
+  }
+
+  async function toggleVoice(area, btn) {
+    if (UiState.listening) {
+      const same = UiState.listening.area === area;
+      UiState.listening.rec.stop();
+      if (same) return;
+    }
+    if (!UiPrefs.voiceAck) {
+      const ok = await Swal.fire({
+        icon: 'info', title: 'พูดแทนพิมพ์',
+        html: 'กดปุ่ม 🎤 แล้วพูดได้เลย ระบบพิมพ์ให้ตรงตำแหน่งเคอร์เซอร์ กดอีกครั้งเพื่อหยุด<br><br>' +
+          '<small>เสียงจะถูกส่งไปแปลงเป็นข้อความที่บริการของ Google (แบบเดียวกับพิมพ์ด้วยเสียงบนมือถือ) — ' +
+          '<b>อย่าพูดชื่อจริง/เบอร์โทร/เลขบัญชีของสายลับ</b> ครั้งแรกเบราว์เซอร์จะขออนุญาตใช้ไมโครโฟน</small>',
+        showCancelButton: true, confirmButtonText: 'เข้าใจแล้ว เริ่มพูด', cancelButtonText: 'ยกเลิก', focusCancel: false
+      });
+      if (!ok.isConfirmed) return;
+      UiPrefs.voiceAck = true;
+      saveUiPrefs();
+    }
+    const Rec = uiSpeech();
+    const rec = new Rec();
+    rec.lang = 'th-TH';
+    rec.continuous = true;
+    rec.interimResults = true;
+    const start = area.selectionStart != null ? area.selectionStart : area.value.length;
+    const end = area.selectionEnd != null ? area.selectionEnd : start;
+    const before = area.value.slice(0, start);
+    const after = area.value.slice(end);
+    const sep = before && !/\s$/.test(before) ? ' ' : '';
+    let finalText = '';
+    rec.onresult = event => {
+      let interim = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const t = event.results[i][0].transcript;
+        if (event.results[i].isFinal) finalText += t;
+        else interim += t;
+      }
+      area.value = before + sep + finalText + interim + after;
+      const caret = (before + sep + finalText + interim).length;
+      try { area.setSelectionRange(caret, caret); } catch (e) {}
+      area.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    rec.onerror = event => {
+      const msg = {
+        'not-allowed': 'เบราว์เซอร์ไม่อนุญาตให้ใช้ไมโครโฟน — กดไอคอนกุญแจ/ไมโครโฟนที่แถบที่อยู่ แล้วเลือก "อนุญาต"',
+        'service-not-allowed': 'เบราว์เซอร์นี้ปิดการพูดแทนพิมพ์ไว้ — ลองใช้ Chrome หรือ Edge',
+        'no-speech': 'ไม่ได้ยินเสียง ลองพูดใกล้ไมโครโฟนอีกครั้ง',
+        'audio-capture': 'ไม่พบไมโครโฟนในเครื่องนี้',
+        'network': 'การพูดแทนพิมพ์ต้องต่ออินเทอร์เน็ต'
+      }[event.error];
+      if (msg) {
+        haptic('err');
+        Swal.fire({ toast: true, position: 'top', icon: 'warning', timer: 4000, showConfirmButton: false, title: msg });
+      }
+    };
+    rec.onend = () => {
+      btn.classList.remove('is-listening');
+      btn.setAttribute('aria-pressed', 'false');
+      if (UiState.listening && UiState.listening.rec === rec) UiState.listening = null;
+      area.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    try {
+      rec.start();
+      UiState.listening = { rec, area };
+      btn.classList.add('is-listening');
+      btn.setAttribute('aria-pressed', 'true');
+      area.focus();
+      haptic('ok');
+    } catch (e) {
+      Swal.fire({ toast: true, position: 'top', icon: 'warning', timer: 3500, showConfirmButton: false, title: 'เริ่มพูดแทนพิมพ์ไม่ได้: ' + (e.message || e) });
+    }
+  }
+
+  /* ================= ปัดซ้าย-ขวาเปลี่ยนแท็บในหน้าคดี (จอสัมผัส) ================= */
+  const SWIPE_SKIP = '.mf-canvas, .mf-tbl, .table-responsive, input, textarea, select, .btn-group, .modal, [data-noswipe]';
+  function initCaseSwipe() {
+    let start = null;
+    document.addEventListener('touchstart', event => {
+      start = null;
+      if (event.touches.length !== 1) return;
+      const target = event.target;
+      if (!target.closest || !target.closest('.case-pane') || target.closest(SWIPE_SKIP) || hasHorizontalScroll(target)) return;
+      start = { x: event.touches[0].clientX, y: event.touches[0].clientY, t: Date.now() };
+    }, { passive: true });
+    document.addEventListener('touchend', event => {
+      if (!start) return;
+      const touch = event.changedTouches[0];
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      const quick = Date.now() - start.t < 700;
+      start = null;
+      if (!quick || Math.abs(dx) < 80 || Math.abs(dy) > Math.abs(dx) * 0.6) return;
+      // หน้าขั้นตอนใหญ่: ปัดซ้าย = งานย่อยถัดไป / ปัดขวา = งานย่อยก่อนหน้า
+      if (typeof Cases === 'undefined' || Cases.tab !== 'stage' || typeof stageTasks !== 'function') return;
+      const tasks = stageTasks(Cases.stage).filter(t => t.status !== 'ยกเลิก');
+      const at = tasks.findIndex(t => t.taskId === Cases.stageTask);
+      const next = tasks[at + (dx < 0 ? 1 : -1)];
+      if (at === -1 || !next) return;
+      goCase('stage', { stage: Cases.stage, task: next.taskId });
+      haptic('ok');
+      const pane = document.querySelector('.case-pane:not(.d-none)');
+      if (pane && !uiReducedMotion()) {
+        pane.classList.remove('swipe-in-left', 'swipe-in-right');
+        void pane.offsetWidth;
+        pane.classList.add(dx < 0 ? 'swipe-in-right' : 'swipe-in-left');
+      }
+    }, { passive: true });
+  }
+
+  function hasHorizontalScroll(node) {
+    for (let n = node; n && n !== document.body; n = n.parentElement) {
+      if (n.scrollWidth > n.clientWidth + 4) {
+        const ox = getComputedStyle(n).overflowX;
+        if (ox === 'auto' || ox === 'scroll') return true;
+      }
+    }
+    return false;
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    // สั่นตอบสนองทุกครั้งที่ระบบแจ้งสำเร็จ/ผิดพลาด
+    if (window.Swal && Swal.fire) {
+      const fire = Swal.fire.bind(Swal);
+      Swal.fire = function(...args) {
+        const icon = args[0] && typeof args[0] === 'object' ? args[0].icon : args[2];
+        if (icon === 'success') haptic('ok');
+        else if (icon === 'error') haptic('err');
+        else if (icon === 'warning') haptic('warn');
+        return fire(...args);
+      };
+    }
+    // ปุ่มพูดแทนพิมพ์: ช่องที่มีอยู่แล้ว + ช่องที่สร้างภายหลัง
+    attachVoiceInputs(document.body);
+    if (uiSpeech()) {
+      new MutationObserver(records => records.forEach(r => r.addedNodes.forEach(node => {
+        if (node.nodeType === 1 && (node.tagName === 'TEXTAREA' || node.querySelector('textarea'))) attachVoiceInputs(node);
+      }))).observe(document.body, { childList: true, subtree: true });
+    }
+    initCaseSwipe();
+  });
+</script>

@@ -1,0 +1,677 @@
+<script>
+  /* ================= หน้า + คดี + งาน (Step 4) ================= */
+  const AppNav = { page: 'cases', caseId: '' };
+  // tab ในคดี: overview | stage | baitlog | accounts | report | docs (script_shell) · stage = รหัสขั้นตอนใหญ่ · stageTask = งานย่อยที่เลือก
+  const Cases = { list: [], lookups: null, me: null, detail: null, editingCaseId: '', editingTask: null, stars: 0, tab: 'overview', stage: '', stageTask: '', track: '', recent: '', recentStage: undefined };
+  const TAB_LABELS = { bait: 'ล่อซื้อ (ด่าน 1)', accounts: 'ผังเส้นทางการเงิน', report: 'ออกรายงาน', docs: 'เอกสารคดี', tasks: 'ภาพรวมคดี' };
+
+  document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('caseSearch').addEventListener('input', renderCaseList);
+    document.getElementById('caseForm').addEventListener('submit', submitCaseForm);
+    document.getElementById('taskForm').addEventListener('submit', submitTaskForm);
+  });
+
+  /* ================= สลับหน้า ================= */
+  function showPage(page) {
+    if (typeof closeAllPanels === 'function' && Panels.stack.length) closeAllPanels();
+    AppNav.page = page;
+    document.querySelectorAll('.app-page').forEach(main => main.classList.toggle('d-none', main.dataset.page !== page));
+    window.scrollTo(0, 0);
+    const center = document.getElementById('shellCenter');
+    if (center) center.scrollTop = 0;
+    renderShellNav();
+    const guide = pageGuide(page);
+    if (guide) setGuide(guide);
+    if (page === 'dashboard') loadDashboard();
+    if (page === 'cases') loadCases();
+    if (page === 'caseDetail') loadCaseDetail();
+    if (page === 'users') loadUserAdmin();
+    if (page === 'convert') loadConverterPage();
+    if (page === 'endorse') loadEndorsePage();
+    if (page === 'intake') loadIntakePage();
+    if (page === 'interview') loadInterviewPage();
+    if (page === 'forms') loadFormsPage();
+    if (page === 'unit') loadUnitPage();
+    if (page === 'companies') loadCompaniesPage();
+    if (page === 'company') loadCompanyPage();
+    if (page === 'formEdit') loadFormEditPage();
+  }
+
+  function refreshCurrentPage() {
+    showPage(AppNav.page);
+  }
+
+  function openCase(caseId) {
+    if (!caseId) return;
+    // เปลี่ยนคดี: ล้างผังเส้นเงินของคดีก่อนทันที ไม่ให้เห็นค้างระหว่างโหลด
+    if (AppNav.caseId !== caseId) {
+      Object.assign(Cases, { tab: 'overview', stage: '', stageTask: '', recent: '', recentStage: undefined });
+      delete MoneyChart.data.caseChart;
+      ['caseChart', 'caseFlow'].forEach(id => { const node = document.getElementById(id); if (node) node.replaceChildren(); });
+    }
+    AppNav.caseId = caseId;
+    showPage('caseDetail');
+  }
+
+  function resetCases() {
+    Object.assign(Cases, { list: [], lookups: null, me: null, detail: null });
+    UserAdmin.users = [];
+    Object.assign(Report, { caseId: '', data: null, section: null, selectedId: '', newType: '' });
+    Object.assign(Hub, { caseId: '', data: null, filter: '' });
+    if (Hub.picker) Hub.picker.clear();
+    if (Hub.samplePicker) Hub.samplePicker.clear();
+    Object.assign(Cases, { tab: 'overview', stage: '', stageTask: '', track: '' });
+    AppNav.page = 'cases';
+    AppNav.caseId = '';
+  }
+
+  /* ================= รายการคดี ================= */
+  async function loadCases() {
+    const list = document.getElementById('caseList');
+    if (!Cases.list.length) list.replaceChildren(el('div', 'empty-state', 'กำลังโหลดรายการคดี...'));
+    const page = document.getElementById('casesPage');
+    page.classList.add('is-refreshing');
+    try {
+      // ได้มาพร้อมตอนตรวจสถานะเข้าระบบ (ภายใน 1 นาที) -> ใช้ได้เลย
+      const pre = Cases.prefetched;
+      Cases.prefetched = null;
+      const result = pre && Date.now() - pre.at < 60000 ? pre.result : await callApi('apiListCases');
+      if (!result || !result.success) return showApiError(result, 'โหลดรายการคดีไม่สำเร็จ');
+      Cases.list = result.cases;
+      Cases.companies = result.companies || [];
+      Cases.lookups = result.lookups;
+      Cases.me = result.me;
+      renderCaseList();
+    } catch (error) {
+      showError(error);
+    } finally {
+      page.classList.remove('is-refreshing');
+    }
+  }
+
+  function renderCaseList() {
+    renderCasesTable();
+  }
+
+  /* ================= รายละเอียดคดี ================= */
+  async function loadCaseDetail() {
+    const header = document.getElementById('caseHeader');
+    if (!Cases.detail || Cases.detail.caseData.caseId !== AppNav.caseId) {
+      header.replaceChildren(el('div', 'empty-state', 'กำลังโหลดข้อมูลคดี...'));
+      ['questMap', 'ovTaskTable', 'ovKpis', 'stageBody'].forEach(id => document.getElementById(id).replaceChildren());
+    }
+    const page = document.getElementById('caseDetailPage');
+    page.classList.add('is-refreshing');
+    try {
+      // แท็บเส้นเงิน: ขอผัง (และบัญชีที่เปิดหน้าต่างค้าง) มาพร้อมกันในการเรียกเดียว
+      const wantChart = Cases.tab === 'accounts';
+      const result = await callApi('apiGetCase', AppNav.caseId, { withChart: wantChart, flowAccountId: wantChart && Flow.accountId ? Flow.accountId : '' });
+      if (!result || !result.success) {
+        showApiError(result, 'เปิดคดีไม่สำเร็จ');
+        if (result && result.code === 'INVALID') showPage('cases');
+        return;
+      }
+      Cases.detail = result;
+      Cases.lookups = result.lookups;
+      Cases.me = result.me;
+      if (typeof applyCaseStageInfo === 'function') applyCaseStageInfo();
+      renderCaseDetail();
+      if (typeof refreshStepWorkspace === 'function') refreshStepWorkspace();
+    } catch (error) {
+      showError(error);
+    } finally {
+      page.classList.remove('is-refreshing');
+    }
+  }
+
+  // หัวคดีแบบกะทัดรัด: ชื่อ + URL + % + ข้อมูลหลักเป็นชิป / รายละเอียดอื่นพับไว้
+  function renderCaseDetail() {
+    const c = Cases.detail.caseData;
+    const header = document.getElementById('caseHeader');
+
+    const top = el('div', 'd-flex justify-content-between align-items-start gap-2');
+    const title = el('div', 'min-w-0');
+    title.append(el('div', 'case-id', c.caseId), el('h4', 'fw-bold mb-0 text-break', c.caseName));
+    const urls = c.websiteUrls.split('\n').filter(Boolean);
+    if (urls.length) title.append(el('div', 'font-monospace small text-secondary text-break', urls.join('  ·  ')));
+    const actions = el('div', 'text-end flex-shrink-0');
+    actions.append(starRating(c.difficulty), caseStatusBadge(c.status));
+    if (c.canEdit) {
+      const editBtn = el('button', 'btn btn-sm btn-outline-light d-block ms-auto mt-2');
+      editBtn.type = 'button';
+      editBtn.append(el('i', 'fas fa-pen me-1'), document.createTextNode('แก้ไขคดี'));
+      editBtn.addEventListener('click', () => openCaseForm(c));
+      actions.append(editBtn);
+    }
+    top.append(title, actions);
+
+    const chips = el('div', 'd-flex flex-wrap gap-2 mt-2');
+    const addChip = (icon, text) => { if (text) chips.append(countPill(icon, text, '')); };
+    addChip('fa-flag', c.stageCode ? c.stageCode + ' ' + truncate(c.stageName, 28) : '');
+    addChip('fa-user-shield', c.leadName ? 'หัวหน้า ' + c.leadName : '');
+    addChip('fa-users', c.teamNames.length ? 'ทีม ' + c.teamNames.join(', ') : '');
+    addChip('fa-flag-checkered', c.deadline ? 'กำหนดเสร็จ ' + formatThaiDate(c.deadline) + ' (' + deadlineText(c) + ')' : '');
+
+    const more = el('details', 'case-more mt-2');
+    more.append(el('summary', 'small text-secondary', 'ข้อมูลเพิ่มเติม'));
+    const grid = el('dl', 'case-grid mb-0 mt-1');
+    const addField = (label, value) => { if (value) grid.append(el('dt', '', label), el('dd', '', value)); };
+    addField('ที่มาของเรื่อง', [c.source, c.sourceDetail].filter(Boolean).join(' — '));
+    addField('วันเริ่ม', c.startDate ? formatThaiDate(c.startDate) : '');
+    addField('หมายเหตุ', c.note);
+    more.append(grid);
+
+    header.replaceChildren(top, chips, progressBar(Cases.detail.progress, true), ...(grid.childNodes.length ? [more] : []));
+    showCaseTab();
+
+    renderCaseTasks();
+  }
+
+  /* ================= งานของคดี: ภาพรวม + ขั้นตอนใหญ่ แสดงผลใน script_shell ================= */
+  function renderCaseTasks() {
+    const c = Cases.detail.caseData;
+    document.getElementById('addTaskBtn').classList.toggle('d-none', !c.isMember);
+    document.getElementById('aiTaskBtn').classList.toggle('d-none', !c.isMember);
+    renderShellNav();
+  }
+
+  // แถบความคืบหน้า (ใช้ทั้งการ์ดคดี หน้าภาพรวม และหน้าคดี)
+  function progressBar(progress, large) {
+    const wrap = el('div', 'progress-wrap' + (large ? ' is-large' : ''));
+    if (!progress) return wrap;
+    const bar = el('div', 'progress');
+    bar.setAttribute('role', 'progressbar');
+    bar.setAttribute('aria-valuenow', String(progress.percent));
+    bar.setAttribute('aria-valuemin', '0');
+    bar.setAttribute('aria-valuemax', '100');
+    bar.setAttribute('aria-label', 'ความคืบหน้าคดี');
+    const fill = el('div', 'progress-bar ' + (progress.percent >= 100 ? 'bg-success' : ''));
+    fill.style.width = progress.percent + '%';
+    bar.append(fill);
+    wrap.append(bar, el('span', 'progress-label', progress.percent + '% · เสร็จ ' + progress.done + '/' + progress.total + ' งาน'));
+    return wrap;
+  }
+
+  // ปุ่มกรองสายงาน (แสดงจำนวนงานที่ยังไม่เสร็จของแต่ละสาย)
+  function renderTrackChips(containerId, tracks, tasks, current, onPick) {
+    const box = document.getElementById(containerId);
+    const open = t => t.status !== 'เสร็จสิ้น' && t.status !== 'ยกเลิก';
+    const chip = (value, label, count) => {
+      const button = el('button', 'filter-chip' + (current === value ? ' is-active' : ''));
+      button.type = 'button';
+      button.setAttribute('aria-pressed', String(current === value));
+      button.append(document.createTextNode(label + (count !== null ? ' (' + count + ')' : '')));
+      button.addEventListener('click', () => onPick(current === value ? '' : value));
+      return button;
+    };
+    box.replaceChildren(chip('', 'ทุกสาย', null), ...(tracks || [])
+      .map(track => [track, tasks.filter(t => t.track === track && open(t)).length])
+      .filter(([track, n]) => n || current === track)
+      .map(([track, n]) => chip(track, track, n)));
+  }
+
+  async function askAiForTasks() {
+    showLoader(true);
+    try {
+      const result = await callApi('apiAiSuggestTasks', Cases.detail.caseData.caseId);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'AI วิเคราะห์งานไม่สำเร็จ');
+      const html = el('div');
+      html.append(el('p', 'mb-2', result.message));
+      if (result.added.length) {
+        const list = el('ul', 'text-start small mb-0');
+        result.added.forEach(title => list.append(el('li', '', title)));
+        html.append(list);
+      }
+      Swal.fire({ icon: result.added.length ? 'success' : 'info', title: 'AI วิเคราะห์งานแล้ว', html: html });
+      loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= ปุ่ม "ทำเลย" จากคำเตือน ================= */
+  // action: editCase / accounts / statement / report / bait:<ชนิดรายการ>[|whois] / docs:<หมวดเอกสาร>
+  const FIX_LABELS = { docs: 'ไปหน้าเอกสารคดี', 'interview:accuser': 'สอบปากคำผู้กล่าวหา/ผู้เสียหาย (ผูกกับคดีนี้)', 'interview:witness': 'สอบปากคำพยาน (ผูกกับคดีนี้)',
+    'interview:suspect': 'สอบปากคำผู้ต้องหา (ผูกกับคดีนี้)', editCase: 'แก้ไขข้อมูลคดี', accounts: 'ไปผังเส้นทางการเงิน', statement: 'เพิ่มไฟล์ Statement (Excel)', report: 'ไปหน้าออกรายงาน', persons: 'ไปตารางบุคคล (ด่าน 5)', places: 'ไปตารางสถานที่', register: 'ไปทะเบียนบัญชี', letters: 'ไปหน้าหนังสือขอข้อมูล' };
+
+  // คดีนอมินี: งานที่ทำในหน้าบริษัท (Module 9)
+  const COMPANY_ACTION_LABELS = { 'company:map': 'ไปแผนผังการสืบสวนของบริษัท', 'company:requests': 'ไปหนังสือขอข้อมูลรายหน่วยงาน', 'company:witness': 'ไปพยานบุคคล (ชุดคำถาม)',
+    'company:report': 'ไปร่างรายงานการสืบสวน', 'company:network': 'ไปข้อพิรุธเครือข่ายของบริษัท' };
+
+  function fixActionLabel(action) {
+    if (!action) return '';
+    if (FIX_LABELS[action]) return FIX_LABELS[action];
+    if (action.indexOf('company:') === 0) return Cases.detail && Cases.detail.nomCompany ? COMPANY_ACTION_LABELS[action] || 'ไปหน้าบริษัท' : '';
+    if (action.indexOf('bait:') === 0) return 'บันทึก "' + action.slice(5).split('|')[0] + '" เลย';
+    if (action.indexOf('ipreg:') === 0) return ({ 'ipreg:isp': 'ไปตรวจ ISP ของ IP', 'ipreg:letter': 'ไปออกหนังสือ ISP', 'ipreg:place': 'ไประบุสถานที่ใช้งาน' })[action] || 'ไปทะเบียน IP';
+    if (action.indexOf('docs:') === 0) return 'อัปโหลด ' + action.slice(5);
+    if (action.indexOf('report:') === 0) return 'ไปทำ "' + action.slice(7) + '"';
+    return '';
+  }
+
+  function fixActionButton(action, classes) {
+    const label = fixActionLabel(action);
+    if (!label || !Cases.detail || !Cases.detail.caseData.isMember) return null;
+    const icon = action.indexOf('docs:') === 0 ? 'fa-cloud-arrow-up' : action.indexOf('bait:') === 0 ? 'fa-pen-to-square' : action === 'statement' ? 'fa-file-import' : action.indexOf('company:') === 0 ? 'fa-building' : 'fa-arrow-right';
+    const button = actionButton(classes || 'btn-sm btn-outline-light', icon, label, event => {
+      if (event) event.stopPropagation();
+      runFixAction(action);
+    });
+    button.classList.add('fix-btn');
+    return button;
+  }
+
+  // ปิดหน้าต่างที่เปิดอยู่ แล้วพาไปทำสิ่งที่ขาดทันที
+  function runFixAction(action) {
+    document.querySelectorAll('.modal.show').forEach(m => bootstrap.Modal.getInstance(m).hide());
+    if (Swal.isVisible()) Swal.close();
+    const go = tab => goCase(tab, tab === 'accounts' ? { stage: 'ST04' } : undefined);
+    setTimeout(() => {
+      if (action === 'editCase') return openCaseForm(Cases.detail.caseData);
+      if (action.indexOf('company:') === 0) return openCaseCompany(action.slice(8));
+      if (['accounts', 'report', 'persons', 'places', 'register', 'letters', 'docs'].includes(action)) return go(action);
+      // รอบ 65: งานสอบปากคำของคดีอาญาทั่วไป → เมนูสอบปากคำ (ผูกกับคดีนี้ · ฐานะตามงาน)
+      if (action.indexOf('interview:') === 0) return openInterviewForCase(action.slice(10));
+      if (action.indexOf('report:') === 0) {
+        const type = action.slice(7);
+        Object.assign(Report, { pendingSlot: type });
+        return go(type.indexOf('หนังสือขอ') === 0 ? 'letters' : 'report');   // หนังสือขอข้อมูลอยู่หน้าของตัวเอง
+      }
+      if (action === 'statement') {
+        go('accounts');
+        return openStatementImport();
+      }
+      if (action.indexOf('bait:') === 0) {
+        const [bType, bHint] = action.slice(5).split('|');
+        openBaitForm(null, bType, '', bHint);
+        return;
+      }
+      if (action === 'docs:รายงานสืบสวน') return go('report');
+      if (action.indexOf('ipreg:') === 0) {
+        const t = (Cases.detail.tasks || []).find(x => x.action === action && x.status !== 'ยกเลิก');
+        return t ? goCase('stage', { stage: t.stageCode, task: t.taskId }) : go('report');
+      }   // รายงานที่ทำนอกระบบ นำเข้าที่หน้าออกรายงาน
+      if (action.indexOf('docs:') === 0) {
+        const cat = action.slice(5);
+        // หมายที่ศาลออก อยู่หน้าออกรายงาน คอลัมน์หมายค้น
+        if (cat === COURT_WARRANT_CAT) { Report.view = 'slots'; go('report'); return uploadCourtWarrant(); }
+        go('docs');
+        Hub.presetCategory = cat;
+        document.getElementById('hubFiles').click();
+        Swal.fire({ toast: true, position: 'top', icon: 'info', timer: 3500, showConfirmButton: false,
+          title: 'เลือกไฟล์ → ระบบตั้งหมวด "' + Hub.presetCategory + '" ให้ → กดอัปโหลด' });
+      }
+    }, 350);
+  }
+
+  async function openInterviewForCase(kind) {
+    const c = Cases.detail && Cases.detail.caseData;
+    if (!c) return;
+    if (!(Iv.cases || []).some(x => x.caseId === c.caseId)) {
+      const res = await callApi('apiListTestimonies', {});
+      if (res && res.success) Object.assign(Iv, { list: res.testimonies, cases: res.cases, companies: res.companies });
+    }
+    ivNew({ caseId: c.caseId, kind: kind || 'accuser' });
+  }
+
+  // คดีนอมินี → หน้าบริษัทที่ผูกกับคดี (map = แผนผัง · requests = หนังสือรายหน่วยงาน · witness = มุมมองพยาน · report = เอกสารที่ร่าง · network = ข้อพิรุธเครือข่าย)
+  function openCaseCompany(view) {
+    const co = Cases.detail && Cases.detail.nomCompany;
+    if (!co) return Swal.fire({ icon: 'info', title: 'คดีนี้ยังไม่ผูกนิติบุคคล', text: 'เปิดคดีจากหน้าบริษัท (นิติบุคคลที่ตรวจสอบ → หัวข้อ 8.2 "เปิดเป็นคดี") ระบบจึงผูกให้' });
+    Co.afterLoad = view === 'requests' ? 'requests' : view === 'witness' ? 'witness' : view === 'report' ? 'docs' : '';
+    openCompany(co.companyId, 0, view === 'network' ? 'F23' : '');
+  }
+
+  /* ================= ฟอร์มคดี ================= */
+  function openCaseForm(caseData) {
+    if (!Cases.lookups) {
+      Swal.fire({ icon: 'info', title: 'กำลังโหลดข้อมูล กรุณาลองอีกครั้ง' });
+      return;
+    }
+    const c = caseData || {};
+    const isNew = !c.caseId;
+    const isAdmin = Cases.me && Cases.me.isAdmin;
+    const myId = Cases.me ? Cases.me.userId : '';
+    Cases.editingCaseId = c.caseId || '';
+
+    document.getElementById('caseModalTitle').textContent = isNew ? 'เพิ่มคดีใหม่' : 'แก้ไขคดี ' + c.caseId + ' · ' + c.caseName;
+    document.getElementById('cfName').value = c.caseName || '';
+    document.getElementById('cfUrls').value = c.websiteUrls || '';
+    // ประเภทคดี (ค่าเริ่มต้น พนันออนไลน์) · กองที่รับผิดชอบ: Admin เลือกได้ · คนอื่น = กองของตัวเอง (คดีใหม่) / คงกองเดิม (แก้ไข)
+    const types = Cases.lookups.caseTypes || [];
+    fillSelect('cfType', types.map(t => [t, t]), c.caseType || types[0] || '');
+    // รอบ 65: ป้ายช่องตามหมวดคดี (เว็บพนัน = ชื่อเว็บ/URL · อาญาทั่วไป = ชื่อคดี/เรื่อง · ช่องทางออนไลน์ที่เกี่ยวข้อง)
+    const typeSel = document.getElementById('cfType');
+    const relabel = () => {
+      const web = typeSel.value === 'พนันออนไลน์';
+      document.getElementById('cfNameLabel').textContent = web ? 'ชื่อเว็บไซต์ / ชื่อคดี' : 'ชื่อคดี / เรื่อง (เช่น ฉ้อโกงขายสินค้าออนไลน์ ผู้เสียหาย นาย ก.)';
+      document.getElementById('cfName').placeholder = web ? 'เช่น hdk7.com' : 'เช่น หลอกลวงลงทุนออนไลน์ ผู้เสียหาย นาง ข.';
+      document.getElementById('cfUrlsLabel').textContent = web ? 'URL เว็บไซต์' : 'URL / เพจ / บัญชีโซเชียลที่เกี่ยวข้อง';
+    };
+    if (!typeSel.dataset.relabel) { typeSel.dataset.relabel = '1'; typeSel.addEventListener('change', relabel); }
+    relabel();
+    const unitsList = Cases.lookups.units || [];
+    const myUnit = Cases.me ? Cases.me.unitId || '' : '';
+    fillSelect('cfUnit', unitsList.map(u => [u.unitId, u.name]), isNew ? myUnit : c.unitId || '', '— ไม่ระบุกอง (ทุกกองเห็น) —');
+    document.getElementById('cfUnit').disabled = !isAdmin;
+    document.getElementById('cfUnitHint').textContent = isAdmin ? 'ผู้ใช้เห็นเฉพาะคดีของกองตัวเอง (และกองที่ได้รับสิทธิ์) · คดีที่ไม่ระบุกอง ทุกคนเห็น'
+      : 'คดีใหม่อยู่ในกองของคุณอัตโนมัติ · เปลี่ยนกองได้เฉพาะ Admin';
+    fillSelect('cfSource', Cases.lookups.sources.map(s => [s, s]), c.source || '', '— ไม่ระบุ —');
+    document.getElementById('cfSourceDetail').value = c.sourceDetail || '';
+    fillSelect('cfStatus', Cases.lookups.caseStatuses.map(s => [s, s]), c.status || Cases.lookups.caseStatuses[0]);
+    fillSelect('cfLead', Cases.lookups.users.map(u => [u.userId, u.name]), c.leadId || myId);
+    document.getElementById('cfLead').disabled = !isAdmin;
+    document.getElementById('cfStart').value = c.startDate || '';
+    document.getElementById('cfDeadline').value = c.deadline || '';
+    document.getElementById('cfNote').value = c.note || '';
+    document.getElementById('cfDeleteBtn').classList.toggle('d-none', isNew || !isAdmin);
+    setStars(c.difficulty || 0);
+    renderTeamPicker(c.teamIds || []);
+
+    showPage('caseForm');
+    caseWizardShow(1);
+  }
+
+  function renderTeamPicker(selectedIds) {
+    const picker = document.getElementById('cfTeam');
+    picker.replaceChildren(...Cases.lookups.users.map(u => {
+      const label = el('label', 'team-option');
+      const input = el('input', 'form-check-input me-2');
+      input.type = 'checkbox';
+      input.value = u.userId;
+      input.checked = selectedIds.includes(u.userId);
+      label.append(input, document.createTextNode(u.name + (u.team ? ' · ' + u.team : '')));
+      return label;
+    }));
+  }
+
+  function setStars(value) {
+    Cases.stars = value;
+    const box = document.getElementById('cfStars');
+    box.replaceChildren(...[1, 2, 3, 4, 5].map(n => {
+      const star = el('button', 'star-btn' + (n <= value ? ' is-on' : ''));
+      star.type = 'button';
+      star.setAttribute('aria-label', n + ' ดาว');
+      star.append(el('i', (n <= value ? 'fas' : 'far') + ' fa-star'));
+      star.addEventListener('click', () => setStars(Cases.stars === n ? 0 : n));
+      return star;
+    }));
+  }
+
+  async function submitCaseForm(event) {
+    event.preventDefault();
+    // คดีใหม่: Enter ระหว่างหน้า 1-2 = ไปหน้าถัดไป (บันทึกที่หน้าสุดท้าย)
+    if (!Cases.editingCaseId && Shell.wizardStep < 3) return caseWizardGo(1);
+    const value = id => document.getElementById(id).value;
+    const form = {
+      caseId: Cases.editingCaseId,
+      caseName: value('cfName'),
+      websiteUrls: value('cfUrls'),
+      caseType: value('cfType'),
+      unitId: value('cfUnit'),
+      source: value('cfSource'),
+      sourceDetail: value('cfSourceDetail'),
+      status: value('cfStatus'),
+      leadId: value('cfLead'),
+      teamIds: [...document.querySelectorAll('#cfTeam input:checked')].map(input => input.value),
+      difficulty: Cases.stars,
+      startDate: value('cfStart'),
+      deadline: value('cfDeadline'),
+      note: value('cfNote')
+    };
+    if (!form.caseName.trim()) {
+      Swal.fire({ icon: 'warning', title: 'กรุณาใส่ชื่อเว็บไซต์ / ชื่อคดี' });
+      return;
+    }
+    showLoader(true);
+    try {
+      const result = await callApi('apiSaveCase', form);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'บันทึกคดีไม่สำเร็จ');
+      Swal.fire({ icon: 'success', title: result.message, timer: 1500, showConfirmButton: false });
+      Cases.editingCaseId = '';
+      if (AppNav.caseId === result.caseId) showPage('caseDetail');
+      else openCase(result.caseId);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function deleteCurrentCase() {
+    const confirm = await Swal.fire({
+      icon: 'warning', title: 'ลบคดี ' + Cases.editingCaseId + '?',
+      text: 'คดีและงานในคดีจะถูกซ่อน (ข้อมูลยังอยู่ในชีท Admin กู้คืนได้)',
+      showCancelButton: true, confirmButtonText: 'ลบคดี', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b'
+    });
+    if (!confirm.isConfirmed) return;
+    showLoader(true);
+    try {
+      const result = await callApi('apiDeleteCase', Cases.editingCaseId);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'ลบคดีไม่สำเร็จ');
+      Cases.detail = null;
+      Cases.editingCaseId = '';
+      showPage('cases');
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= ฟอร์มงาน ================= */
+  // ผู้ที่เลือกเป็นผู้รับผิดชอบได้ (server ตรวจซ้ำอีกครั้ง)
+  function assignableUsers(caseData) {
+    const me = Cases.me;
+    const users = Cases.lookups.users;
+    if (me.isAdmin) return users;
+    if (caseData.leadId === me.userId) {
+      const members = [caseData.leadId].concat(caseData.teamIds);
+      return users.filter(u => members.includes(u.userId));
+    }
+    return users.filter(u => u.userId === me.userId);
+  }
+
+  // opts.fromStep: เปิดจากหน้าหัวข้อย่อย ซึ่งมีช่องผู้รับผิดชอบและกล่องปัญหาอุปสรรคในหน้าแล้ว -> ไม่แสดงซ้ำ (ค่ายังส่งเหมือนเดิม)
+  function openTaskForm(task, opts) {
+    const fromStep = !!(opts && opts.fromStep);
+    const caseData = Cases.detail.caseData;
+    const t = task || {};
+    const isNew = !t.taskId;
+    const canManage = isNew || !!t.canManage;
+    const canUpdate = isNew || !!t.canUpdate;
+    Cases.editingTask = isNew ? null : t;
+
+    document.getElementById('taskModalTitle').textContent = isNew ? 'เพิ่มงาน' : (canManage ? 'แก้ไขงาน' : canUpdate ? 'อัปเดตงาน' : 'รายละเอียดงาน');
+
+    // รายละเอียดงาน: แก้ได้เฉพาะผู้มีสิทธิ์จัดการ คนอื่นเห็นแบบอ่านอย่างเดียว
+    document.getElementById('tfDetailFields').classList.toggle('d-none', !canManage);
+    document.getElementById('tfReadonly').classList.toggle('d-none', canManage);
+    if (canManage) {
+      document.getElementById('tfName').value = t.taskName || '';
+      fillSelect('tfStage', Cases.lookups.stages.map(s => [s.code, s.code + ' ' + s.name]), t.stageCode || caseData.stageCode, '— ไม่ระบุ —');
+      const assignable = assignableUsers(caseData);
+      if (t.assigneeId && !assignable.some(u => u.userId === t.assigneeId)) {
+        assignable.push({ userId: t.assigneeId, name: t.assigneeName || t.assigneeId });
+      }
+      fillSelect('tfAssignee', assignable.map(u => [u.userId, u.name]), isNew ? Cases.me.userId : t.assigneeId, '— ยังไม่มอบหมาย —');
+      document.getElementById('tfDue').value = t.dueDate || '';
+      fillSelect('tfPriority', Cases.lookups.priorities.map(p => [p, p]), t.priority || Cases.lookups.priorities[0]);
+      fillSelect('tfTrack', Cases.lookups.tracks.map(x => [x, x]), t.track || Cases.track || 'อื่นๆ');
+    } else {
+      const info = el('dl', 'case-grid mb-0');
+      [['งาน', t.taskName], ['ขั้นตอน', t.stageCode ? t.stageCode + ' ' + t.stageName : '-'],
+       ['ผู้รับผิดชอบ', t.assigneeName || '-'], ['กำหนดส่ง', t.dueDate ? formatThaiDate(t.dueDate) : '-'],
+       ['ความเร่งด่วน', t.priority], ['สายงาน', t.track]].forEach(([label, value]) => info.append(el('dt', '', label), el('dd', '', value || '-')));
+      document.getElementById('tfReadonly').replaceChildren(info);
+    }
+
+    // ความคืบหน้า: แสดงเฉพาะงานที่มีอยู่แล้ว
+    const progress = document.getElementById('tfProgressFields');
+    progress.classList.toggle('d-none', isNew);
+    if (!isNew) {
+      const statuses = Cases.lookups.taskStatuses.filter(s => canManage || s !== 'ยกเลิก');
+      renderStatusPicker(statuses, t.status, canUpdate);
+      const obstacle = document.getElementById('tfObstacle');
+      obstacle.value = t.obstacleNote || '';
+      obstacle.disabled = !canUpdate;
+    }
+
+    renderTaskGuide(t);
+
+    const blocked = document.getElementById('tfBlockedNotice');
+    blocked.classList.toggle('d-none', !t.blockedReason);
+    blocked.replaceChildren(el('i', 'fas ' + (t.status === 'รอขั้นก่อนหน้า' ? 'fa-hourglass-half' : 'fa-lock') + ' me-2'),
+      document.createTextNode((t.status === 'รอขั้นก่อนหน้า' ? '' : 'ติดเงื่อนไข: ') + (t.blockedReason || '')));
+
+    document.getElementById('tfSaveBtn').classList.toggle('d-none', !canUpdate);
+    document.getElementById('tfDeleteBtn').classList.toggle('d-none', isNew || !canManage);
+    document.getElementById('tfAssignee').closest('.col-12').classList.toggle('d-none', fromStep);
+    const obst = document.getElementById('tfObstacle');
+    obst.classList.toggle('d-none', fromStep);
+    obst.previousElementSibling.classList.toggle('d-none', fromStep);
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('taskModal')).show();
+  }
+
+  function renderStatusPicker(statuses, current, enabled) {
+    const picker = document.getElementById('tfStatus');
+    const options = statuses.includes(current) ? statuses : [current].concat(statuses);
+    picker.replaceChildren(...options.map((status, i) => {
+      const id = 'tfStatus' + i;
+      const input = el('input', 'btn-check');
+      input.type = 'radio';
+      input.name = 'tfStatus';
+      input.id = id;
+      input.value = status;
+      input.checked = status === current;
+      input.disabled = !enabled || status === 'ติดเงื่อนไข';
+      const label = el('label', 'btn btn-sm btn-outline-primary', status);
+      label.htmlFor = id;
+      return [input, label];
+    }).flat());
+  }
+
+  async function submitTaskForm(event) {
+    event.preventDefault();
+    const t = Cases.editingTask;
+    const isNew = !t;
+    const canManage = isNew || t.canManage;
+    const form = { caseId: Cases.detail.caseData.caseId };
+    if (!isNew) {
+      form.taskId = t.taskId;
+      const checked = document.querySelector('input[name="tfStatus"]:checked');
+      if (checked) form.status = checked.value;
+      form.obstacleNote = document.getElementById('tfObstacle').value;
+    }
+    if (canManage) {
+      Object.assign(form, {
+        taskName: document.getElementById('tfName').value,
+        stageCode: document.getElementById('tfStage').value,
+        assigneeId: document.getElementById('tfAssignee').value,
+        dueDate: document.getElementById('tfDue').value,
+        priority: document.getElementById('tfPriority').value,
+        track: document.getElementById('tfTrack').value
+      });
+      if (!form.taskName.trim()) {
+        Swal.fire({ icon: 'warning', title: 'กรุณาใส่ชื่องาน' });
+        return;
+      }
+    }
+    showLoader(true);
+    try {
+      const result = await callApi('apiSaveTask', form);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'บันทึกงานไม่สำเร็จ');
+      bootstrap.Modal.getInstance(document.getElementById('taskModal')).hide();
+      loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // วิธีทำ / หลักฐานที่ต้องเก็บ + ปุ่มไปยังแท็บที่ต้องบันทึก
+  function renderTaskGuide(t) {
+    const box = document.getElementById('tfGuide');
+    box.classList.toggle('d-none', !t.guide);
+    if (!t.guide) return box.replaceChildren();
+    const head = el('div', 'fw-bold mb-1');
+    head.append(el('i', 'fas fa-book-open me-2 text-accent'), document.createTextNode('วิธีทำ / หลักฐานที่ต้องเก็บ'));
+    box.replaceChildren(head, el('div', 'small task-guide-text', t.guide));
+    if (t.autoClose) box.append(el('div', 'small text-success mt-1', 'บันทึกข้อมูลครบแล้วระบบปิดงานนี้ให้เอง ไม่ต้องกดเสร็จสิ้น'));
+    const fix = t.isPending !== false || t.status === 'รอขั้นก่อนหน้า' ? fixActionButton(t.action, 'btn-sm btn-accent fw-bold mt-2') : null;
+    if (fix) box.append(fix);
+    else if (t.goTo && t.goTo !== 'tasks') {
+      box.append(actionButton('btn-sm btn-outline-light mt-2', 'fa-arrow-right', 'ไปหน้า' + TAB_LABELS[t.goTo], () => {
+        bootstrap.Modal.getInstance(document.getElementById('taskModal')).hide();
+        if (t.goTo === 'bait') goCase('stage', { stage: 'ST01' });
+        else if (t.goTo === 'accounts') goCase('accounts', { stage: 'ST04' });
+        else goCase(t.goTo);
+      }));
+    }
+  }
+
+  async function deleteCurrentTask() {
+    const t = Cases.editingTask;
+    const confirm = await Swal.fire({
+      icon: 'warning', title: 'ลบงานนี้?', text: t.taskName,
+      showCancelButton: true, confirmButtonText: 'ลบงาน', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b'
+    });
+    if (!confirm.isConfirmed) return;
+    showLoader(true);
+    try {
+      const result = await callApi('apiDeleteTask', t.taskId);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'ลบงานไม่สำเร็จ');
+      bootstrap.Modal.getInstance(document.getElementById('taskModal')).hide();
+      loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= เครื่องมือ ================= */
+  function fillSelect(id, options, selected, emptyLabel) {
+    const select = document.getElementById(id);
+    const items = (emptyLabel !== undefined ? [['', emptyLabel]] : []).concat(options);
+    select.replaceChildren(...items.map(([value, label]) => {
+      const option = el('option', '', label);
+      option.value = value;
+      option.selected = value === (selected || '');
+      return option;
+    }));
+  }
+
+  function starRating(value) {
+    const box = el('div', 'star-rating');
+    box.setAttribute('aria-label', 'ความยาก ' + value + ' จาก 5');
+    for (let n = 1; n <= 5; n++) box.append(el('i', (n <= value ? 'fas' : 'far') + ' fa-star'));
+    return box;
+  }
+
+  function caseStatusBadge(status) {
+    const icons = { 'ดำเนินการ': 'fa-play', 'ระงับชั่วคราว': 'fa-pause', 'ปิดคดี': 'fa-check' };
+    const badge = el('span', 'urgency-badge d-inline-block mt-1');
+    badge.append(el('i', 'fas ' + (icons[status] || 'fa-circle') + ' me-1'), document.createTextNode(status));
+    return badge;
+  }
+
+  function countPill(icon, text, color) {
+    const pill = el('span', 'count-pill');
+    const i = el('i', 'fas ' + icon + ' me-1');
+    if (color) i.style.color = toneVar(color);
+    pill.append(i, document.createTextNode(text));
+    return pill;
+  }
+
+  function deadlineText(c) {
+    if (c.daysLeft === null || c.daysLeft === undefined) return '';
+    if (c.daysLeft < 0) return 'เลยกำหนด ' + (-c.daysLeft) + ' วัน';
+    if (c.daysLeft === 0) return 'ครบกำหนดวันนี้';
+    return 'อีก ' + c.daysLeft + ' วัน';
+  }
+
+  function showApiError(result, title) {
+    showLoader(false);
+    if (result && (result.code === 'SESSION' || result.code === 'MUST_CHANGE_PASSWORD')) return;
+    Swal.fire({ icon: 'error', title: title, text: result ? result.message : 'ไม่ได้รับข้อมูลจากระบบ' });
+  }
+</script>

@@ -1,0 +1,53 @@
+# ================= สิ่งที่ขึ้น GitHub ได้: เฉพาะซอร์สหน้าเว็บ + สคริปต์ build + workflow =================
+# ใช้แบบ "ห้ามทั้งหมด แล้วอนุญาตทีละรายการ" — ไฟล์ใหม่ที่วางในโฟลเดอร์โปรเจกต์จะไม่ขึ้น GitHub เองโดยไม่ตั้งใจ
+# ไม่ขึ้นเด็ดขาด: backend/ (โค้ดฝั่ง server) · ข้อมูลคดีจริง · เอกสารต้นฉบับ · .clasp.json · ค่าลับทุกชนิด (อยู่ใน GAS Script Properties)
+/*
+!/.gitignore
+!/README.md
+!/config.js
+!/frontend/
+!/tools/
+!/.github/
+
+# frontend: เฉพาะไฟล์หน้าเว็บ .html
+/frontend/*
+!/frontend/*.html
+# ไฟล์ข้อมูลที่ server อ่านเท่านั้น (หน้าเว็บไม่ใช้)
+/frontend/data_branches.html
+
+# tools: เฉพาะสคริปต์ build
+/tools/*
+!/tools/build-site.js
+
+# .github: เฉพาะ workflow
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/pages.yml
+
+# กันซ้ำ แม้อยู่ในโฟลเดอร์ที่อนุญาต: ค่าลับ / ข้อมูลจริง / เอกสารต้นฉบับ / ผล build
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+.clasp.json
+.clasprc.json
+credentials*.json
+client_secret*.json
+service-account*.json
+token*.json
+*.doc
+*.docx
+*.pdf
+*.xls
+*.xlsx
+*.csv
+*.zip
+*.jpg
+*.jpeg
+*.png
+*.heic
+site/
+node_modules/

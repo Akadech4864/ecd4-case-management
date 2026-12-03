@@ -1,0 +1,316 @@
+<script>
+  /* ================= ช่องเฉพาะชนิดรายการ (ตรวจเว็บแบบแบ่งหมวด / ผลเล่นรายตา / ISP) =================
+     แยกช่องแทนพิมพ์รวมในรายละเอียด — server ตรวจซ้ำ (backend/baitextra.js)
+     ตรวจสอบเว็บไซต์ = หน้าเดียวครบทุกหัวข้อที่รายงานสืบต้องใช้ แบ่งเป็นหมวด บอกว่ากรอกแล้วกี่ช่องในแต่ละหมวด */
+  const SITE_GAME_TYPES = ['บาคาร่า', 'สล็อต', 'หวย / ลอตเตอรี่', 'แทงบอล / กีฬา', 'มวย', 'ไก่ชน', 'ยิงปลา', 'รูเล็ต', 'ไฮโล / น้ำเต้าปูปลา', 'เสือมังกร', 'อีสปอร์ต', 'อื่น ๆ'];
+  const BAIT_EXTRA = {
+    'ตรวจสอบเว็บไซต์': {
+      sections: [
+        { key: 'about', title: 'เกี่ยวกับเว็บไซต์', icon: 'fa-globe', fields: [
+          { key: 'urls', label: 'ช่องทางเข้าเว็บ (URL / โดเมน บรรทัดละ 1 ช่องทาง)', type: 'urls', wide: true, ph: 'https://example.com\nhttps://m.example.com' },
+          { key: 'foundVia', label: 'พบเว็บจากที่ไหน', type: 'text', wide: true, ph: 'เช่น โฆษณา Facebook / SMS / ค้น Google / ได้รับแจ้งจากหนังสือสั่งการ' },
+          { key: 'gameTypes', label: 'ประเภทการพนันในเว็บ', type: 'multi', options: SITE_GAME_TYPES, wide: true },
+          { key: 'siteContent', label: 'สิ่งที่พบในเว็บ (ข้อความโฆษณา โปรโมชั่น เงื่อนไขฝาก-ถอน)', type: 'long', wide: true, ph: 'เช่น หน้าแรกมีข้อความ "ฝาก 49 รับ 100" ถอนขั้นต่ำ 100 บาท ไม่จำกัดครั้ง' }
+        ] },
+        { key: 'admin', title: 'ช่องทางติดต่อแอดมิน', icon: 'fa-comment-dots', fields: [
+          { key: 'adminLine', label: 'LINE ID / ชื่อบัญชี LINE', type: 'text', ph: 'ใช้ทำ Phishing หา IP ในด่านถัดไป' },
+          { key: 'adminOther', label: 'ช่องทางอื่น (Telegram / Facebook / เบอร์โทร / ลิงก์แชต)', type: 'long', ph: 'บรรทัดละ 1 ช่องทาง' }
+        ] },
+        { key: 'whois', title: 'ตรวจสอบ IP / WHOIS', icon: 'fa-network-wired', fields: [
+          { key: 'serverIp', label: 'IP ของเว็บ', type: 'text', ph: 'เช่น 104.21.5.10' },
+          { key: 'hosting', label: 'ผู้ให้บริการ Hosting / CDN', type: 'text', ph: 'เช่น Cloudflare' },
+          { key: 'serverCountry', label: 'ประเทศที่ตั้งเซิร์ฟเวอร์', type: 'text' },
+          { key: 'registrar', label: 'ผู้รับจดทะเบียน (Registrar)', type: 'text', ph: 'เช่น GoDaddy.com' },
+          { key: 'createdDate', label: 'วันที่จดทะเบียน', type: 'date' },
+          { key: 'expiryDate', label: 'วันหมดอายุ', type: 'date' },
+          { key: 'nameServers', label: 'Name Server', type: 'text' },
+          { key: 'registrantCountry', label: 'ประเทศผู้จด', type: 'text' }
+        ] }
+      ],
+      detailLabel: 'หมายเหตุเพิ่มเติม', atLabel: 'วันเวลาที่ตรวจ *'
+    },
+    // Phishing หน้าเดียว: ส่งลิงก์ล่อ → ผลที่ได้ (IP) → ตรวจ ISP · ช่อง IP (เลขอ้างอิง) และวันเวลาอยู่ในหมวด "ผลที่ได้"
+    'Phishing (ได้ IP)': {
+      sections: [
+        { key: 'send', title: 'การส่งลิงก์ล่อ', icon: 'fa-paper-plane', fields: [
+          { key: 'channel', label: 'ช่องทางที่ส่ง', type: 'text', ph: 'เช่น LINE แอดมิน' },
+          { key: 'sentAt', label: 'วันเวลาที่ส่ง', type: 'datetime' },
+          { key: 'tool', label: 'เครื่องมือบันทึก IP', type: 'text', ph: 'ตามแนวทางที่ได้รับมอบหมาย' },
+          { key: 'lure', label: 'ข้อความ / ลิงก์ที่ใช้ล่อ', type: 'long', wide: true }
+        ] },
+        { key: 'result', title: 'ผลที่ได้ (IP แอดมิน)', icon: 'fa-crosshairs', fields: [
+          { key: 'port', label: 'พอร์ต (Port)', type: 'number', ph: 'เช่น 51234' },
+          { key: 'device', label: 'อุปกรณ์ / เบราว์เซอร์', type: 'text', ph: 'เช่น iPhone Safari' },
+          { key: 'os', label: 'ระบบปฏิบัติการ', type: 'text' },
+          { key: 'approxLocation', label: 'ตำแหน่งโดยประมาณ (จากเครื่องมือ)', type: 'text' }
+        ] },
+        { key: 'isp', title: 'ตรวจ IP / ISP', icon: 'fa-network-wired', hint: 'ตรวจที่ whois IP / ipinfo.io', fields: [
+          { key: 'isp', label: 'ผู้ให้บริการ (ISP)', type: 'text', ph: 'เช่น AIS / True / 3BB / NT' },
+          { key: 'connection', label: 'ชนิดการเชื่อมต่อ', type: 'select', options: ['เน็ตบ้าน (Fixed)', 'มือถือ (Mobile)', 'ไม่แน่ชัด'] },
+          { key: 'area', label: 'พื้นที่ตามฐานข้อมูล IP', type: 'text' },
+          { key: 'asn', label: 'ASN', type: 'text' }
+        ] },
+        { key: 'response', title: 'ผลจาก ISP / สถานที่ใช้งาน', icon: 'fa-house-signal', hint: 'กรอกเมื่อ ISP ตอบหนังสือ แล้วกด "สร้างสถานที่ใช้งาน" ในตารางทะเบียน IP', fields: [
+          { key: 'requestStatus', label: 'สถานะขอข้อมูล', type: 'select', options: ['ยังไม่ขอ', 'ขอแล้ว รอผล', 'ได้รับข้อมูลแล้ว'] },
+          { key: 'requestDate', label: 'วันที่ขอ', type: 'date' },
+          { key: 'requestRef', label: 'อ้างหนังสือ (เลขรายงาน / เลขที่หนังสือ)', type: 'text' },
+          { key: 'subscriberName', label: 'ชื่อผู้ใช้บริการ', type: 'text' },
+          { key: 'subscriberPhone', label: 'เบอร์ติดต่อ', type: 'text' },
+          { key: 'installAddress', label: 'ที่อยู่ติดตั้ง / ที่อยู่ใช้งาน', type: 'long', wide: true },
+          { key: 'responseNote', label: 'ข้อมูลอื่นจาก ISP', type: 'long', wide: true }
+        ] }
+      ],
+      baseIn: 'result', atLabel: 'วันเวลาที่แอดมินเปิดลิงก์ *', detailLabel: 'หมายเหตุเพิ่มเติม'
+    },
+    'เล่นพนัน': {
+      title: 'ผลการเล่นตานี้',
+      fields: [
+        { key: 'round', label: 'ตาที่', type: 'number' },
+        { key: 'side', label: 'ฝั่งที่แทง', type: 'text' },
+        { key: 'result', label: 'ผล', type: 'select', options: ['ชนะ', 'แพ้', 'เสมอ', 'คืนทุน'] },
+        { key: 'balanceAfter', label: 'คงเหลือหลังตา (บาท)', type: 'number' }
+      ]
+    },
+    'ตรวจ IP / ISP': {
+      title: 'ผลตรวจผู้ให้บริการ',
+      fields: [
+        { key: 'isp', label: 'ผู้ให้บริการ (ISP)', type: 'text' },
+        { key: 'connection', label: 'ชนิดการเชื่อมต่อ', type: 'select', options: ['เน็ตบ้าน (Fixed)', 'มือถือ (Mobile)', 'ไม่แน่ชัด'] },
+        { key: 'area', label: 'พื้นที่ตามฐานข้อมูล IP', type: 'text' }
+      ]
+    }
+  };
+
+  function baitExtraSections(type) {
+    const def = BAIT_EXTRA[type];
+    if (!def) return [];
+    return def.sections || [{ key: 'main', title: def.title, fields: def.fields }];
+  }
+
+  function extraFilled(v) {
+    return Array.isArray(v) ? v.length > 0 : v !== undefined && v !== null && String(v).trim() !== '';
+  }
+
+  // ช่องกรอกแยกตามหัวข้อ: คืน { parts: [{ key, title, icon, hint, node, keys, filled() }], read() }
+  function baitExtraParts(type, values, small) {
+    const def = BAIT_EXTRA[type];
+    if (!def) return { parts: [], read: () => null };
+    const v = values || {};
+    const sz = small ? '-sm' : '';
+    const readers = {};
+    const parts = baitExtraSections(type).map(sec => {
+      const grid = el('div', 'inline-form-grid');
+      sec.fields.forEach(f => {
+        const wrap = el(f.type === 'multi' ? 'div' : 'label', 'inline-field' + (f.wide ? ' is-wide' : ''));
+        if (f.type === 'multi') { wrap.setAttribute('role', 'group'); wrap.setAttribute('aria-label', f.label); }
+        wrap.append(el('span', 'small', f.label));
+        const cur = v[f.key];
+        if (f.type === 'multi') {
+          const chips = el('div', 'bait-chips');
+          const picked = new Set(Array.isArray(cur) ? cur : []);
+          const boxes = f.options.map(o => {
+            const id = 'bx_' + f.key + '_' + Math.random().toString(36).slice(2, 8);
+            const cb = Object.assign(el('input', 'btn-check'), { type: 'checkbox', id: id, value: o, checked: picked.has(o) });
+            const lb = el('label', 'btn btn-sm btn-outline-primary', o);
+            lb.htmlFor = id;
+            chips.append(cb, lb);
+            return cb;
+          });
+          readers[f.key] = () => boxes.filter(b => b.checked).map(b => b.value);
+          wrap.append(chips);
+        } else if (f.type === 'select') {
+          const input = el('select', 'form-select form-select' + sz);
+          input.append(new Option('—', ''));
+          f.options.forEach(o => input.append(new Option(o, o)));
+          input.value = extraFilled(cur) ? String(cur) : '';
+          readers[f.key] = () => input.value.trim();
+          wrap.append(input);
+        } else if (f.type === 'urls' || f.type === 'long') {
+          const input = el('textarea', 'form-control form-control' + sz);
+          input.rows = f.type === 'urls' ? 3 : 2;
+          input.placeholder = f.ph || '';
+          input.value = extraFilled(cur) ? String(cur) : '';
+          readers[f.key] = () => input.value.trim();
+          wrap.append(input);
+          if (f.type === 'urls') {
+            const n = el('span', 'small text-secondary');
+            const upd = () => { const c = input.value.split(/\n+/).filter(x => x.trim()).length; n.textContent = c ? 'รวม ' + c + ' ช่องทาง' : ''; };
+            input.addEventListener('input', upd);
+            upd();
+            wrap.append(n);
+          }
+        } else {
+          const input = el('input', 'form-control form-control' + sz);
+          input.type = f.type === 'number' ? 'text' : f.type === 'datetime' ? 'datetime-local' : f.type;
+          if (f.type === 'number') input.inputMode = 'numeric';
+          input.placeholder = f.ph || '';
+          input.value = extraFilled(cur) ? String(cur) : '';
+          readers[f.key] = () => input.value.trim();
+          wrap.append(input);
+        }
+        grid.append(wrap);
+      });
+      const keys = sec.fields.map(f => f.key);
+      return { key: sec.key, title: sec.title, icon: sec.icon, hint: sec.hint, node: grid, keys,
+        filled: () => keys.filter(k => extraFilled(readers[k]())).length };
+    });
+    return {
+      parts,
+      read: () => {
+        const out = {};
+        Object.keys(readers).forEach(k => { const val = readers[k](); if (extraFilled(val)) out[k] = val; });
+        return Object.keys(out).length ? out : null;
+      }
+    };
+  }
+
+  // สร้างช่องเฉพาะ คืน { node, read() } — node = null ถ้าชนิดนี้ไม่มีช่องเฉพาะ
+  function baitExtraFields(type, values, small) {
+    const def = BAIT_EXTRA[type];
+    if (!def) return { node: null, read: () => null };
+    const v = values || {};
+    const sz = small ? '-sm' : '';
+    const readers = {};
+    const wrapAll = el('div', 'bait-extra-wrap');
+    baitExtraSections(type).forEach(sec => {
+      const box = el('fieldset', 'bait-extra');
+      const legend = el('legend', 'small fw-bold');
+      if (sec.icon) legend.append(el('i', 'fas ' + sec.icon + ' me-1'));
+      const count = el('span', 'bait-extra-count ms-2');
+      legend.append(document.createTextNode(sec.title), count);
+      box.append(legend);
+      if (sec.hint) box.append(el('div', 'small text-secondary mb-1', sec.hint));
+      const grid = el('div', 'inline-form-grid');
+      const secKeys = [];
+      sec.fields.forEach(f => {
+        secKeys.push(f.key);
+        // กลุ่มปุ่มติ๊กห้ามอยู่ใน <label> (คลิกแล้วสลับสองครั้ง) -> ใช้ div + role=group
+        const wrap = el(f.type === 'multi' ? 'div' : 'label', 'inline-field' + (f.wide ? ' is-wide' : ''));
+        if (f.type === 'multi') { wrap.setAttribute('role', 'group'); wrap.setAttribute('aria-label', f.label); }
+        wrap.append(el('span', 'small', f.label));
+        const cur = v[f.key];
+        if (f.type === 'multi') {
+          const chips = el('div', 'bait-chips');
+          const picked = new Set(Array.isArray(cur) ? cur : []);
+          const boxes = f.options.map(o => {
+            const id = 'bx_' + f.key + '_' + Math.random().toString(36).slice(2, 8);
+            const cb = Object.assign(el('input', 'btn-check'), { type: 'checkbox', id: id, value: o, checked: picked.has(o) });
+            const lb = el('label', 'btn btn-sm btn-outline-primary', o);
+            lb.htmlFor = id;
+            chips.append(cb, lb);
+            return cb;
+          });
+          readers[f.key] = () => boxes.filter(b => b.checked).map(b => b.value);
+          wrap.append(chips);
+        } else if (f.type === 'select') {
+          const input = el('select', 'form-select form-select' + sz);
+          input.append(new Option('—', ''));
+          f.options.forEach(o => input.append(new Option(o, o)));
+          input.value = extraFilled(cur) ? String(cur) : '';
+          readers[f.key] = () => input.value.trim();
+          wrap.append(input);
+        } else if (f.type === 'urls' || f.type === 'long') {
+          const input = el('textarea', 'form-control form-control' + sz);
+          input.rows = f.type === 'urls' ? 3 : 2;
+          input.placeholder = f.ph || '';
+          input.value = extraFilled(cur) ? String(cur) : '';
+          readers[f.key] = () => input.value.trim();
+          wrap.append(input);
+          if (f.type === 'urls') {
+            const n = el('span', 'small text-secondary');
+            const upd = () => { const c = input.value.split(/\n+/).filter(s => s.trim()).length; n.textContent = c ? 'รวม ' + c + ' ช่องทาง' : ''; };
+            input.addEventListener('input', upd);
+            upd();
+            wrap.append(n);
+          }
+        } else {
+          const input = el('input', 'form-control form-control' + sz);
+          input.type = f.type === 'number' ? 'text' : f.type === 'datetime' ? 'datetime-local' : f.type;
+          if (f.type === 'number') input.inputMode = 'decimal';
+          input.placeholder = f.ph || '';
+          input.value = extraFilled(cur) ? String(cur) : '';
+          readers[f.key] = () => input.value.trim();
+          wrap.append(input);
+        }
+        grid.append(wrap);
+      });
+      // นับว่ากรอกแล้วกี่ช่องในหมวดนี้ (อัปเดตตอนพิมพ์)
+      const recount = () => {
+        const n = secKeys.filter(k => extraFilled(readers[k]())).length;
+        count.textContent = n + '/' + secKeys.length;
+        count.classList.toggle('is-full', n === secKeys.length);
+        count.classList.toggle('is-empty', n === 0);
+      };
+      box.addEventListener('input', recount);
+      box.addEventListener('change', recount);
+      box.append(grid);
+      wrapAll.append(box);
+      setTimeout(recount, 0);
+    });
+    return {
+      node: wrapAll,
+      read: () => {
+        const out = {};
+        Object.keys(readers).forEach(k => { const val = readers[k](); if (extraFilled(val)) out[k] = val; });
+        return Object.keys(out).length ? out : null;
+      }
+    };
+  }
+
+  function baitExtraValueText(f, val) {
+    if (Array.isArray(val)) return val.join(', ');
+    if (f.type === 'datetime') return formatThaiDateTime(val);
+    if (f.type === 'date') {
+      const m = String(val || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      return m ? Number(m[3]) + '/' + Number(m[2]) + '/' + (Number(m[1]) + 543) : String(val);
+    }
+    return String(val);
+  }
+
+  // แสดงข้อมูลที่กรอกแล้วแบบอ่านอย่างเดียว แยกหมวด + บอกหมวดที่ยังไม่กรอก (ใช้กับชนิดที่มีหลายหมวด)
+  function baitExtraDetails(type, extra, scope) {
+    const def = BAIT_EXTRA[type];
+    if (!def || !def.sections) return null;
+    const x = extra || {};
+    const box = el('div', 'site-detail');
+    def.sections.filter(sec => !scope || scope.includes(sec.key)).forEach(sec => {
+      const filled = sec.fields.filter(f => extraFilled(x[f.key]));
+      const part = el('div', 'site-detail-sec');
+      const head = el('div', 'site-detail-head');
+      head.append(el('i', 'fas ' + sec.icon + ' me-1'), document.createTextNode(sec.title),
+        el('span', 'bait-extra-count ms-2' + (filled.length === sec.fields.length ? ' is-full' : !filled.length ? ' is-empty' : ''), filled.length + '/' + sec.fields.length));
+      part.append(head);
+      if (!filled.length) part.append(el('div', 'small text-secondary', 'ยังไม่กรอก'));
+      else {
+        const dl = el('dl', 'site-detail-list');
+        filled.forEach(f => {
+          dl.append(el('dt', '', f.label.replace(/\s*\(.*\)$/, '')), el('dd', 'text-pre text-break', baitExtraValueText(f, x[f.key])));
+        });
+        part.append(dl);
+      }
+      box.append(part);
+    });
+    return box;
+  }
+
+  // ข้อความสั้นแสดงในรายการ
+  function baitExtraSummary(type, extra) {
+    if (!extra) return '';
+    const parts = [];
+    if (type === 'ตรวจสอบเว็บไซต์') {
+      baitExtraSections(type).forEach(sec => sec.fields.forEach(f => {
+        if (extraFilled(extra[f.key]) && ['urls', 'siteContent', 'adminOther'].indexOf(f.key) === -1) parts.push(baitExtraValueText(f, extra[f.key]));
+      }));
+      return parts.join(' · ');
+    }
+    if (type === 'เล่นพนัน') {
+      if (extra.round) parts.push('ตาที่ ' + extra.round);
+      if (extra.side) parts.push('แทง ' + extra.side);
+      if (extra.result) parts.push(extra.result);
+      if (extra.balanceAfter !== undefined && extra.balanceAfter !== null) parts.push('คงเหลือ ' + formatBaht(extra.balanceAfter));
+      return parts.join(' · ');
+    }
+    if (type === 'ตรวจ IP / ISP') return [extra.isp, extra.connection, extra.area].filter(Boolean).join(' · ');
+    return '';
+  }
+</script>

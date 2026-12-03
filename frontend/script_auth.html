@@ -1,0 +1,236 @@
+<script>
+  /* ================= AUTH UI: Login / สมัคร / เปลี่ยนรหัสผ่าน ================= */
+  let currentUser = null;
+  // รหัสที่เพิ่ง Login ด้วยรหัสชั่วคราว (อยู่ในหน่วยความจำเท่านั้น) ใช้ตอนบังคับตั้งรหัสใหม่ทันที
+  let pendingCurrentPassword = '';
+
+  document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('loginForm').addEventListener('submit', handleLogin);
+    document.getElementById('registerForm').addEventListener('submit', handleRegister);
+    document.getElementById('changePasswordForm').addEventListener('submit', handleChangePassword);
+    document.querySelectorAll('.btn-toggle-pw').forEach(button => button.addEventListener('click', togglePasswordVisibility));
+    restoreSession();
+  });
+
+  async function restoreSession() {
+    const token = AppSession.token();
+    if (!token) {
+      showLoader(false);
+      showLogin();
+      return;
+    }
+    try {
+      // ขอรายการคดีมาพร้อมกัน (หน้าแรกใช้ต่อทันที ไม่ต้องเรียกเซิร์ฟเวอร์อีกรอบ)
+      const result = await callServer('apiRestoreSession', token, { withCases: true });
+      if (result && result.cases) Cases.prefetched = { at: Date.now(), result: result.cases };
+      showLoader(false);
+      if (!result || !result.success) {
+        AppSession.clear();
+        showLogin();
+        return;
+      }
+      currentUser = result.user;
+      if (result.mustChangePassword) showChangePassword(true);
+      else showApp();
+    } catch (error) {
+      AppSession.clear();
+      showLogin();
+      showError(error);
+    }
+  }
+
+  /* ================= สลับหน้า ================= */
+  function showSection(sectionId) {
+    ['loginSection', 'registerSection', 'changePasswordSection'].forEach(id => {
+      document.getElementById(id).classList.toggle('d-none', id !== sectionId);
+    });
+    document.getElementById('authContainer').classList.toggle('d-none', !sectionId);
+    document.getElementById('appContainer').classList.toggle('d-none', !!sectionId);
+    window.scrollTo(0, 0);
+  }
+
+  function showLogin() {
+    showSection('loginSection');
+  }
+
+  function showRegister() {
+    showSection('registerSection');
+  }
+
+  function showApp() {
+    showSection(null);
+    document.getElementById('currentUserName').textContent = currentUser.callName || currentUser.displayName;
+    document.getElementById('currentUserRole').textContent = currentUser.isAdmin
+      ? 'Admin'
+      : (currentUser.departments || []).join(', ') || currentUser.role;
+    document.querySelectorAll('.admin-only').forEach(node => node.classList.toggle('d-none', !currentUser.isAdmin));
+    renderWatermark();
+    showPage(AppNav.page || 'cases');
+  }
+
+  function showChangePassword(isForced) {
+    const form = document.getElementById('changePasswordForm');
+    form.reset();
+    form.dataset.forced = isForced ? '1' : '';
+    const knowsCurrent = isForced && !!pendingCurrentPassword;
+    document.getElementById('currentPasswordGroup').classList.toggle('d-none', knowsCurrent);
+    document.getElementById('cpCancelBtn').classList.toggle('d-none', isForced);
+    document.getElementById('cpLogoutBtn').classList.toggle('d-none', !isForced);
+    document.getElementById('changePasswordHint').textContent = isForced
+      ? 'บัญชีนี้ใช้รหัสผ่านชั่วคราว กรุณาตั้งรหัสผ่านของคุณเองก่อนใช้งาน'
+      : 'เปลี่ยนรหัสผ่านของ ' + (currentUser ? currentUser.username : '');
+    showSection('changePasswordSection');
+  }
+
+  function cancelChangePassword() {
+    showApp();
+  }
+
+  /* ================= Login ================= */
+  async function handleLogin(event) {
+    event.preventDefault();
+    const username = document.getElementById('loginUsername').value.trim();
+    const password = document.getElementById('loginPassword').value;
+    const remember = document.getElementById('loginRemember').checked;
+    if (!username || !password) {
+      Swal.fire({ icon: 'warning', title: 'กรุณากรอก Username และ Password' });
+      return;
+    }
+
+    showLoader(true);
+    try {
+      const result = await callServer('apiLogin', username, password, remember);
+      showLoader(false);
+      if (!result.success) {
+        const isInfo = result.code === 'NOT_VERIFIED' || result.code === 'NOT_ACTIVE';
+        Swal.fire({ icon: isInfo ? 'info' : 'error', title: 'เข้าสู่ระบบไม่สำเร็จ', text: result.message });
+        return;
+      }
+      AppSession.save(result.session);
+      currentUser = result.user;
+      document.getElementById('loginPassword').value = '';
+      if (result.mustChangePassword) {
+        pendingCurrentPassword = password;
+        showChangePassword(true);
+      } else {
+        showApp();
+      }
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= สมัครสมาชิก ================= */
+  async function handleRegister(event) {
+    event.preventDefault();
+    const value = id => document.getElementById(id).value;
+    const form = {
+      rank: value('regRank'),
+      firstName: value('regFirstName'),
+      lastName: value('regLastName'),
+      nickname: value('regNickname'),
+      departments: [...document.querySelectorAll('input[name="regDepartments"]:checked')].map(input => input.value),
+      position: value('regPosition'),
+      team: value('regTeam'),
+      email: value('regEmail'),
+      phone: value('regPhone'),
+      username: value('regUsername'),
+      password: value('regPassword')
+    };
+    if (!form.nickname.trim()) {
+      Swal.fire({ icon: 'warning', title: 'กรุณากรอกชื่อเล่น', text: 'ใช้แสดงตอนจ่ายงานให้ทีมเรียกง่าย' });
+      return;
+    }
+    if (!form.departments.length) {
+      Swal.fire({ icon: 'warning', title: 'กรุณาเลือกฝ่าย', text: 'เลือกได้มากกว่า 1 ฝ่าย' });
+      return;
+    }
+    if (form.password.length < 8) {
+      Swal.fire({ icon: 'warning', title: 'รหัสผ่านสั้นเกินไป', text: 'รหัสผ่านต้องยาวอย่างน้อย 8 ตัวอักษร' });
+      return;
+    }
+    if (form.password !== value('regPasswordConfirm')) {
+      Swal.fire({ icon: 'warning', title: 'รหัสผ่านไม่ตรงกัน', text: 'กรุณากรอกช่องยืนยัน Password ให้ตรงกัน' });
+      return;
+    }
+
+    showLoader(true);
+    try {
+      const result = await callServer('apiRegister', form);
+      showLoader(false);
+      if (!result.success) {
+        Swal.fire({ icon: 'warning', title: 'ลงทะเบียนไม่สำเร็จ', text: result.message });
+        return;
+      }
+      document.getElementById('registerForm').reset();
+      await Swal.fire({ icon: 'success', title: 'ลงทะเบียนสำเร็จ', text: result.message });
+      showLogin();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= เปลี่ยนรหัสผ่าน ================= */
+  async function handleChangePassword(event) {
+    event.preventDefault();
+    const isForced = !!event.target.dataset.forced;
+    const current = isForced && pendingCurrentPassword ? pendingCurrentPassword : document.getElementById('cpCurrent').value;
+    const next = document.getElementById('cpNew').value;
+    if (!current) {
+      Swal.fire({ icon: 'warning', title: 'กรุณากรอกรหัสผ่านปัจจุบัน' });
+      return;
+    }
+    if (next.length < 8) {
+      Swal.fire({ icon: 'warning', title: 'รหัสผ่านสั้นเกินไป', text: 'รหัสผ่านใหม่ต้องยาวอย่างน้อย 8 ตัวอักษร' });
+      return;
+    }
+    if (next !== document.getElementById('cpConfirm').value) {
+      Swal.fire({ icon: 'warning', title: 'รหัสผ่านใหม่ไม่ตรงกัน' });
+      return;
+    }
+
+    showLoader(true);
+    try {
+      const result = await callServer('apiChangePassword', AppSession.token(), current, next);
+      showLoader(false);
+      if (!result.success) {
+        if (result.code === 'SESSION') {
+          AppSession.clear();
+          pendingCurrentPassword = '';
+          showLogin();
+        }
+        Swal.fire({ icon: 'error', title: 'เปลี่ยนรหัสผ่านไม่สำเร็จ', text: result.message });
+        return;
+      }
+      pendingCurrentPassword = '';
+      AppSession.save(result.session);
+      currentUser = result.user;
+      await Swal.fire({ icon: 'success', title: 'เปลี่ยนรหัสผ่านเรียบร้อย', timer: 1800, showConfirmButton: false });
+      showApp();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= ออกจากระบบ ================= */
+  function logout() {
+    const token = AppSession.token();
+    AppSession.clear();
+    currentUser = null;
+    renderWatermark();
+    try { sessionStorage.removeItem('ccib1_bait_draft'); } catch (e) {}
+    pendingCurrentPassword = '';
+    resetDashboard();
+    resetCases();
+    if (token) callServer('apiLogout', token).catch(() => { /* ออกจากระบบในเครื่องแล้ว */ }); // รอบ 71: ใช้ได้ทั้งบน GAS และ GitHub Pages
+    showLogin();
+  }
+
+  function togglePasswordVisibility(event) {
+    const button = event.currentTarget;
+    const input = document.getElementById(button.dataset.target);
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    button.querySelector('i').className = show ? 'fas fa-eye-slash' : 'fas fa-eye';
+  }
+</script>

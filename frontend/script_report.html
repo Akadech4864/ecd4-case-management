@@ -1,0 +1,1367 @@
+<script>
+  /* ================= รายงาน: กล่องรายงานทุกประเภท -> เข้าไปทำทีละฉบับ ================= */
+  // - หน้าแรกของแท็บ = กล่องรายงานทุกประเภทที่คดีต้องทำ (สถานะ / ข้อมูลพร้อมกี่ข้อ / ทำแล้วกี่ฉบับ)
+  // - แตะกล่อง: ยังไม่มีรายงาน -> ดูข้อมูลที่ต้องใช้ + ให้ AI ร่าง หรือนำเข้าไฟล์ที่ทำนอกระบบ / มีแล้ว -> เปิดฉบับล่าสุด
+  // - พรีวิวแบบกระดาษ A4 จริง (ตราครุฑ ระยะขอบ ย่อหน้า ภาพหลักฐานใต้ย่อหน้าที่อ้าง) แตะหัวข้อเพื่อแก้
+  // - ทุกครั้งที่รายงานเปลี่ยน ระบบบันทึกร่าง Word ลง Drive ให้เอง
+  // AI ไม่เขียนทับเอง: ทุกคำตอบจาก AI เป็นข้อเสนอให้กด "ใช้" ก่อน ยกเว้น "ร่างใหม่ทั้งฉบับ" ที่คนสั่งพร้อมเหตุผล
+  const GARUDA_SRC = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHYAAACCAQMAAACpaq5dAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAGUExURf///wAAAFXC034AAAAJcEhZcwAAIdUAACHVAQSctJ0AAAUZSURBVEjHfdVvbBNlGADw53bbrki3Q42xCaVHkAQ+oBlbhIFdr81QY0Iw8Yt/gmEyw5ZYMhQiC3R9bxZTTEww8QOLCOWbH/jgCCTMqPSaarZmbCUSERhZbxboorB2Nlmv9HqP7+2uf0ail1x7v2vv3ud97nneA+iB2uYEYJQ6twKwcp05gCZppVvqCA0SrK4364W1T/jZFe6B7SusPOHRiteYbgNius30ITi6wp3wNoCNHm2m+yHgNsMNCYi0bE6Dpn64IzFIp9gPIKDh9+TeIrWfWhxp6Yd3vSRDr91NM5FUn6LuGbhGvYvuvROuedh7vs8Y6wTdd3x1eR52X95AM9jwC7V9zcN52LN3Pc0Ya4zZuCZxC/YH19NDFulHs0N9B3p3+ozDBfrRsOqTMehb66OXNu6SDe8fg8NfxAy/tnzDVzvh8DXDJKnRgFomOuHjR4YH8EtqfnYQ/EjNZDBJBxEeqhAguGw0Bu1XIdhFh2ai2RJNgH5dBZFHGZhwco4a/xwDzynDUfwRgMfxHIhxogBTxBR1KXkdnktfGgWG3CgCuMi5HAgFVIFxBBYBRPxZASGINLTLbMkIqqQAHyHNAGH8BxgJCzK0JH9iAfLZq8BCIUmd0RkJFrNvQTNgRIbVJR1k+AN/AzvziMjAHTxKH9z1Z4LgYM+UvNAUOS25oBwKMgqbXpKgYWpc5uQp/VNO5h8kJWD7uhVOmdXbRZm/20WnPpjPcRFNIygL7mM0VVpQ5Qp4T0x6uyaWqJPfaVz8dzwclsnMAnWmeJWL3YRuzovRc9S3VeFzX2w4w3Wr+hGjEggfjh/Qk+E45oxeeIHB8dhi6Uzozcfxk9Rb505l5E7dze4rpkapHaKEsj94hCMcnjceIulAeR+Z5VB3G73VKiLKr+P0Js3JGm6R2/BeU/n8JrWz1UvdrNr1QONGxYMl1eg1NozJQOMWIHM6a9Q4I5Hxh+CAPrydWS76NOo67Q/yrad12YNwyEO/1BFGW/bAxBDa4OksGjVjtApB2tTsxF97HGbT8/lUzs2hbDdbn1NIEZGcomGaTYUqGluoYHWlwvF4lp50WxYLGMYYYmXl4KIYMlxZOdgCyk4GsbJysMZPLC5U/u86KCjAqvfUyv3ur1McXC6rWR66L+SQV7LfWE5cfL4cjxanzphksD1CwytOWQOw+HiYOh55ZMW/rdhNUth9zm95w/vpUgp/bSeV+U1fdKU0nlTmS3Q/i4oLPzTdsBFfWo2K+47HcmAyZMuMFWeq+cETciGUx4zlA9n01tnI+ONdlfHfyGUSyH+tm/ExImqCTxMxZblEouDzlvVJa34zL+Kc7028WbJM6KMbJoi65S6M6MNYxkq+Wl8uHZMw+30lnyzqQQm3Y3UZFe4OAa7L1ZbVHAIJ1xZ2dg5ljNfZyF9P7UXAhalHc9argld4nvrWIGcG4Ai47DS6k26n3awvTtuSSuNOIWcWiBhT9UnEVChkTsCtMvEZzMZkl9O8vpGRA7dFRpFMu1noITFkAc0CEHXoQSyH2qx69oAQv4KFDzTrpWBj89MDiJE4jpjxIZfX8UpBEcz4BBBmhzAV1cCsdzt05EvZhfSSZRscx4ULl6Kl6nxTePajvViuOhlo/zsq7Kh6WpYnU4s/VO0XP0sUdE/V7gOtiXJ+fdXNfncCj9fMzt9K4IVavpn504mlk1DbVi34Xqm37YGvY6TO3IPerbk6Q8eGbfUE5zYnrDwB/2/bf/hf0d2YysCiOQAAAAAASUVORK5CYII=';
+  const Report = {
+    caseId: '', data: null, section: null, fromAi: false, loading: false,
+    view: 'slots', slotType: '', selectedId: '', readiness: null, drive: {}, figures: {}, images: {}, scope: 'main', tab: '', expanded: new Set()
+  };
+  // ชื่อแท็บย่อยหน้าออกรายงาน (สั้น อ่านง่าย)
+  const REPORT_TAB_LABEL = { investigation: 'รายงานสืบสวน', search: 'หมายค้น', arrest: 'หมายจับ', operation: 'บันทึกหลังตรวจค้น / จับกุม', other: 'อื่นๆ', request: 'หนังสือขอข้อมูล' };
+
+  document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('sectionEditor').addEventListener('input', () => { Report.fromAi = false; });
+    document.getElementById('reportImportFile').addEventListener('change', importReportFile);
+  });
+
+  // เรียกเมื่อเปิดแท็บรายงาน หรือเปลี่ยนคดี
+  async function loadReportPane(force) {
+    const detail = Cases.detail;
+    const pane = document.getElementById('reportPane');
+    if (!detail.canSeeBait) {
+      pane.replaceChildren(el('div', 'empty-state', 'รายงานมีข้อมูลสายลับ เห็นได้เฉพาะ Admin และทีมของคดีนี้'));
+      return;
+    }
+    if (!force && Report.data && Report.caseId === detail.caseData.caseId) return renderReportPane();
+    const caseId = detail.caseData.caseId;
+    if (Report.loading === caseId) return;
+    Report.loading = caseId;
+    if (Report.caseId !== caseId) Object.assign(Report, { view: Report.pendingSlot ? 'start' : 'slots', slotType: Report.pendingSlot || '', selectedId: '', figures: {}, images: {} });
+    if (!Report.data || Report.caseId !== caseId) pane.replaceChildren(el('div', 'empty-state', 'กำลังโหลดรายงาน...'));
+    const watchdog = setTimeout(() => {
+      if (Report.loading === caseId) showReportPaneError('โหลดช้ากว่าปกติ อาจเป็นเพราะเครือข่ายหรือ Google ตอบช้า');
+    }, 30000);
+    try {
+      const result = await callApi('apiGetReports', caseId);
+      if (Cases.detail.caseData.caseId !== caseId) return;
+      if (!result || !result.success) return showReportPaneError(result ? result.message : 'โหลดรายงานไม่สำเร็จ');
+      Report.caseId = caseId;
+      Report.data = result;
+      Report.detailRef = Cases.detail;
+      renderReportPane();
+    } catch (error) {
+      showReportPaneError(error && error.message ? error.message : String(error));
+    } finally {
+      clearTimeout(watchdog);
+      if (Report.loading === caseId) Report.loading = false;
+    }
+  }
+
+  function showReportPaneError(message) {
+    Report.loading = false;
+    const box = el('div', 'empty-state');
+    box.append(el('i', 'fas fa-triangle-exclamation fa-2x mb-2 d-block text-warning'), el('div', 'mb-3', message),
+      actionButton('btn-sm btn-outline-light', 'fa-rotate-right', 'ลองใหม่', () => loadReportPane(true)));
+    document.getElementById('reportPane').replaceChildren(box);
+  }
+
+  function currentReport() {
+    const reports = (Report.data && Report.data.reports) || [];
+    return reports.find(r => r.reportId === Report.selectedId) || null;
+  }
+
+  function currentSlot() {
+    return ((Report.data && Report.data.slots) || []).find(s => s.type === Report.slotType) || null;
+  }
+
+  function renderReportPane() {
+    if (Report.pendingSlot && Report.data) {
+      const type = Report.pendingSlot;
+      Report.pendingSlot = '';
+      if (Report.data.slots.some(s => s.type === type)) return openSlot(type);
+    }
+    renderDocsWorkTable();
+    if (Report.view === 'report' && currentReport()) return renderReportView();
+    if (Report.view === 'start' && currentSlot()) return renderSlotStart();
+    Report.view = 'slots';
+    renderReportSlots();
+  }
+
+  /* ================= หน้าออกรายงาน: ผังภารกิจของเอกสาร (เฟส 3) =================
+     แบ่งหมวด (รายงานสืบสวน / หมายค้น / หมายจับ / บันทึกหลังตรวจค้น-จับกุม / อื่นๆ) แต่ละเอกสารแสดงข้อมูลที่ต้องใช้เป็นภารกิจย่อย
+     ข้อมูลไหนยังขาด กดไปกรอกที่ด่าน/งานย่อยต้นทางได้ทันที · เอกสารพร้อม = สร้าง (AI ร่าง) หรือเปิดฉบับล่าสุด
+     คอลัมน์หมายค้นรวมหมายที่ศาลออก (ไฟล์หมวด "คำร้องขอหมาย" ในคลังเอกสาร) + ปุ่มอัปโหลด */
+  const COURT_WARRANT_CAT = 'คำร้องขอหมาย';
+
+  // หมายที่ศาลออก + งานในคู่มือที่ยังขาดหมาย -> กล่องย่อยในคอลัมน์หมายค้น
+  function courtWarrantItems() {
+    const docs = Hub.data && Hub.caseId === Cases.detail.caseData.caseId ? Hub.data.docs.filter(d => hubCategoryOf(d) === COURT_WARRANT_CAT) : [];
+    const tasks = (Cases.detail.tasks || []).filter(t => t.action === 'docs:' + COURT_WARRANT_CAT && t.status !== 'ยกเลิก' && t.status !== 'เสร็จสิ้น');
+    const items = tasks.map(t => ({
+      state: t.status === 'รอขั้นก่อนหน้า' ? 'locked' : 'missing', name: 'ยังขาด: ' + t.taskName, sub: stageShort(t.stageCode) + ' · ' + (t.assigneeName || 'ยังไม่มอบหมาย'),
+      onClick: () => goCase('stage', { stage: t.stageCode || '', task: t.taskId }), guide: () => taskGuide(t)
+    })).concat(docs.map(d => ({
+      state: d.textStatus === 'อ่านแล้ว' ? 'done' : d.textStatus === 'รออ่าน' ? 'active' : 'todo', icon: 'fa-gavel', name: 'หมายที่ศาลออก: ' + d.fileName,
+      sub: [d.uploadedBy, formatThaiStamp(d.uploadedAt), d.textStatus === 'อ่านแล้ว' ? 'AI อ่านแล้ว' : d.textStatus || ''].filter(Boolean).join(' · '), onClick: () => viewAttachment(d)
+    })));
+    return { items, missing: tasks.length, count: docs.length };
+  }
+
+  // อัปโหลดหมายที่ศาลออกจากหน้าออกรายงาน (เก็บในคลังเอกสาร หมวด "คำร้องขอหมาย" แล้วให้ AI อ่าน)
+  function uploadCourtWarrant() {
+    const input = Object.assign(document.createElement('input'), { type: 'file', multiple: true, accept: '.docx,application/pdf,image/*' });
+    input.addEventListener('change', async () => {
+      const items = [...input.files].map(f => ({ file: f, category: COURT_WARRANT_CAT }));
+      if (!items.length) return;
+      const picker = { items, tooBig: () => items.find(i => i.file.size > HUB_MAX_MB * 1024 * 1024), clear: () => {} };
+      await uploadHubFiles('CASE', picker);
+      if (Cases.tab === 'report' && Report.view === 'slots' && Report.data) renderReportSlots();
+    });
+    input.click();
+  }
+
+  function renderReportSlots() {
+    const pane = document.getElementById('reportPane');
+    // หน้า "หนังสือขอข้อมูล" = เฉพาะหมวด request · หน้ารายงาน = ทุกหมวดยกเว้น request
+    const isLetters = Report.scope === 'request';
+    const slots = Report.data.slots.filter(sl => ((sl.group || 'investigation') === 'request') === isLetters);
+    const groups = (Report.data.reportGroups || [{ key: 'investigation', label: 'รายงานสืบสวน', icon: 'fa-file-shield' }])
+      .filter(g => (g.key === 'request') === isLetters);
+    const head = el('div', 'page-head mb-2');
+    const icon = el('span', 'page-icon');
+    icon.append(el('i', 'fas ' + (isLetters ? 'fa-envelope-open-text' : 'fa-file-export')));
+    const title = el('div', 'me-auto');
+    const done = slots.filter(sl => sl.reports.length).length;
+    title.append(el('h1', 'page-title', isLetters ? 'หนังสือขอข้อมูล' : 'ออกรายงาน'),
+      el('div', 'page-sub', isLetters
+        ? 'หนังสือราชการขอข้อมูลจากธนาคาร / ISP / ค่ายมือถือ / กล้องวงจรปิด · ' + slots.length + ' ชนิด · ทำแล้ว ' + done
+        : 'เอกสาร ' + slots.length + ' ประเภท · ทำแล้ว ' + done + ' · ข้อมูลไม่ครบ = ภารกิจที่ยังขาด กดไปกรอกได้ทันที'));
+    head.append(icon, title);
+    if (!isLetters) {
+      const lessonLink = actionButton('btn-sm btn-outline-light', 'fa-graduation-cap', 'บทเรียนที่ AI จำไว้ (' + (Report.data.lessonCount || 0) + ')', showAiLessons);
+      head.append(lessonLink);
+    }
+    const parts = [head];
+    const shown = groups.filter(g => slots.some(sl => (sl.group || 'investigation') === g.key));
+    if (!shown.some(g => g.key === Report.tab)) Report.tab = (shown[0] || {}).key || '';
+    // ผังกล่องแบบเดียวกับผังภาพรวม: หน้ารายงาน = คอลัมน์ละหมวด · หน้าหนังสือขอข้อมูล = คอลัมน์ละชนิดหนังสือ
+    parts.push(isLetters ? letterBoxMap(slots) : reportBoxMap(shown, slots));
+    // รายละเอียดของเอกสารที่กดในผัง (ข้อมูลที่ยังขาด / สร้าง / เปิดฉบับล่าสุด / นำเข้า / ตัวอย่าง) — ไม่ทำรายการซ้ำผัง
+    const box = el('section', 'sheet rq-list');
+    box.id = 'rqList';
+    const picked = slots.find(sl => sl.type === Report.focus);
+    if (picked) {
+      Report.expanded = new Set([picked.type]);
+      box.append(renderSlotRow(picked));
+    } else {
+      box.append(el('div', 'small text-secondary', 'กดกล่องเอกสารในผังด้านบน เพื่อดูข้อมูลที่ยังขาด สร้างด้วย AI นำเข้าไฟล์ที่ทำนอกระบบ หรือแนบไฟล์ตัวอย่าง'));
+    }
+    parts.push(box);
+    // ตารางเอกสาร/หนังสือของหน้านี้: ที่ทำค้างไว้ และที่ผลิตเป็นเอกสารแล้ว
+    // ตารางเอกสารที่ทำแล้วหุบไว้ (หัวแถบบอกจำนวน) — ตารางรวมทุกฉบับของคดีอยู่หน้าเอกสารคดี
+    const issued = el('details', 'mt-3 issued-box');
+    issued.open = !!(Shell.openFieldTable && Shell.openFieldTable['issued:' + (isLetters ? 'l' : 'r')]);
+    issued.addEventListener('toggle', () => { Shell.openFieldTable = Shell.openFieldTable || {}; Shell.openFieldTable['issued:' + (isLetters ? 'l' : 'r')] = issued.open; });
+    const allRep = [].concat(...slots.map(sl => sl.reports));
+    const isum = el('summary', 'sheet-title');
+    isum.append(el('i', 'fas fa-table-list me-2 text-accent'), document.createTextNode((isLetters ? 'หนังสือ' : 'เอกสาร') + 'ที่กำลังทำ / ผลิตแล้ว (' + allRep.length + ')'),
+      recChip('fa-pen-to-square', 'ค้าง ' + allRep.filter(x => !x.exported).length, 'ยังไม่ส่งออก', ''), recChip('fa-file-circle-check', 'ผลิตแล้ว ' + allRep.filter(x => x.exported).length, 'ส่งออกแล้ว', 'ok'));
+    issued.append(isum, renderIssuedDocsTable(slots, isLetters));
+    parts.push(issued);
+    // คลังตัวอย่างทั่วไป (ใช้กับทุกชนิดเอกสาร)
+    const general = el('details', 'sheet mt-3');
+    const gsum = el('summary', 'small fw-bold');
+    gsum.append(el('i', 'fas fa-graduation-cap me-2 text-accent'), document.createTextNode('คลังตัวอย่างทั่วไปให้ AI (ใช้กับทุกชนิดเอกสาร) — กดเพื่อเปิด'));
+    general.append(gsum);
+    general.addEventListener('toggle', () => { if (general.open && general.childNodes.length === 1) general.append(renderTypeSamples('')); });
+    parts.push(general);
+    pane.replaceChildren(...parts);
+  }
+
+  // กล่องย่อยของเอกสาร 1 ชนิด (สถานะ · ข้อมูลพร้อม) คลิก = ขยายแถวรายละเอียดด้านล่าง
+  function slotBoxItem(slot) {
+    const st = slotState(slot);
+    const r = slot.readiness;
+    const lacking = (r.items || []).filter(i => !i.ok && i.level !== 'should').length;
+    return {
+      state: st.key === 'todo' && lacking ? 'missing' : st.key, icon: st.key === 'done' ? 'fa-circle-check' : slot.icon,
+      name: slot.type, sub: st.label + ' · ข้อมูล ' + r.ready + '/' + r.total + (lacking && !slot.reports.length ? ' · ขาด ' + lacking : ''),
+      recent: Report.focus === slot.type,
+      onClick: () => focusSlotRow(slot),
+      guide: () => ({ kind: 'เอกสาร', icon: slot.icon, title: slot.type, intro: slot.purpose || '',
+        sections: [{ title: 'สถานะ', text: st.label + (slot.reports.length ? ' · มี ' + slot.reports.length + ' ฉบับ' : '') },
+          { title: 'ข้อมูลที่ยังขาด', items: (r.items || []).filter(i => !i.ok).map(i => i.label + (i.level === 'should' ? ' (ควรมี)' : '')) }] })
+    };
+  }
+
+  function focusSlotRow(slot) {
+    Report.tab = slot.group || 'investigation';
+    Report.focus = slot.type;
+    renderReportSlots();
+    const rows = [...document.querySelectorAll('#rqList .rq-row')];
+    const row = rows.find(x => x.querySelector('.rq-doc-title') && x.querySelector('.rq-doc-title').textContent === slot.type);
+    if (row) scrollCenterTo(row);
+  }
+
+  // เลื่อนเฉพาะกล่องกลาง (ไม่ให้ทั้งหน้าเลื่อนจนแถบบนหลุด)
+  function scrollCenterTo(node) {
+    const center = document.getElementById('shellCenter');
+    if (center && center.scrollHeight > center.clientHeight) center.scrollTop += node.getBoundingClientRect().top - center.getBoundingClientRect().top - 12;
+    else window.scrollTo(0, node.getBoundingClientRect().top + window.scrollY - 70);
+  }
+
+  function reportBoxMap(groups, slots) {
+    const total = slots.length;
+    const made = slots.filter(sl => sl.reports.length).length;
+    const cfg = {
+      id: 'rep', rerender: renderReportSlots,
+      start: { icon: 'fa-file-export', title: 'เอกสารของคดี', sub: 'ทำแล้ว ' + made + '/' + total },
+      columns: groups.map((g, i) => {
+        const list = slots.filter(sl => (sl.group || 'investigation') === g.key);
+        const done = list.filter(sl => sl.reports.length).length;
+        const blocked = list.filter(sl => sl.readiness.blocked && !sl.reports.length).length;
+        const court = g.key === 'search' ? courtWarrantItems() : { items: [], missing: 0 };
+        return { key: g.key, lvl: 'หมวด ' + (i + 1), icon: g.icon, title: REPORT_TAB_LABEL[g.key] || g.label, done, total: list.length, unit: 'เอกสาร',
+          state: boxMapState(done, list.length, list.some(sl => sl.reports.length)), over: [blocked ? 'ล็อก ' + blocked : '', court.missing ? 'ขาดหมาย ' + court.missing : ''].filter(Boolean).join(' · '),
+          recent: g.key === Report.tab,
+          onClick: () => { Report.tab = g.key; renderReportSlots(); const l = document.getElementById('rqList'); if (l) scrollCenterTo(l); },
+          items: list.map(slotBoxItem).concat(court.items),
+          add: g.key === 'search' && Cases.detail.caseData.isMember ? { label: 'อัปโหลดหมายค้นที่ศาลออก', onClick: uploadCourtWarrant } : null };
+      })
+    };
+    return boxMapSection('ผังเอกสาร (แยกหมวด)', 'fa-sitemap', 'หมวด = กลุ่มเอกสาร · กล่องย่อย = เอกสารแต่ละชนิด (ขาด = ข้อมูลที่ต้องใช้ยังไม่ครบ) · คอลัมน์หมายค้นมีหมายที่ศาลออกด้วย · คลิกเพื่อดูรายละเอียดด้านล่าง', cfg);
+  }
+
+  // หนังสือขอข้อมูล: คอลัมน์ละชนิด · กล่องย่อย = หนังสือที่ทำแล้ว + ข้อมูลที่ยังขาด (กดไปกรอกได้)
+  function letterBoxMap(slots) {
+    const cfg = {
+      id: 'letters', rerender: renderReportSlots,
+      start: { icon: 'fa-envelope-open-text', title: 'หนังสือขอข้อมูล', sub: 'ทำแล้ว ' + slots.filter(sl => sl.reports.length).length + '/' + slots.length + ' ชนิด' },
+      columns: slots.map((slot, i) => {
+        const r = slot.readiness;
+        const st = slotState(slot);
+        const items = slot.reports.map(rep => ({
+          state: rep.exported ? 'done' : 'active', icon: rep.exported ? 'fa-circle-check' : 'fa-file-lines', name: rep.title, sub: rep.status + (rep.updatedAt ? ' · ' + formatThaiStamp(rep.updatedAt) : ''),
+          onClick: () => { Report.slotType = slot.type; Report.selectedId = rep.reportId; Report.view = 'report'; renderReportPane(); }
+        }));
+        (r.items || []).filter(it => !it.ok).forEach(it => {
+          const src = requirementSource(it.action, it.id);
+          items.push({ state: it.level === 'should' ? 'todo' : 'missing', name: 'ขาด: ' + it.label, sub: src ? 'ไปกรอกที่ ' + src.label : (it.how || ''),
+            onClick: src ? () => src.go() : null, guide: { kind: 'ข้อมูลที่ขาด', icon: 'fa-circle-exclamation', title: it.label, intro: it.why || '', sections: [{ title: 'วิธีหา', text: it.how || '' }] } });
+        });
+        return { key: slot.type, lvl: 'ชนิดที่ ' + (i + 1), icon: slot.icon, title: slot.type.replace(/^หนังสือ/, ''), done: r.ready, total: r.total, unit: 'ข้อมูลพร้อม',
+          state: slot.reports.length ? (st.key === 'done' ? 'done' : 'active') : r.blocked ? 'locked' : (r.items || []).some(it => !it.ok && it.level !== 'should') ? 'missing' : 'todo',
+          stateLabel: st.label, note: slot.need, recent: Report.focus === slot.type,
+          onClick: () => focusSlotRow(slot), items,
+          add: Cases.detail.caseData.isMember && !r.blocked ? { label: slot.reports.length ? 'ทำฉบับใหม่' : 'สร้างหนังสือ', onClick: () => { Report.slotType = slot.type; Report.view = 'start'; renderReportPane(); } } : null };
+      })
+    };
+    return boxMapSection('ผังหนังสือขอข้อมูล', 'fa-sitemap', 'คอลัมน์ = ชนิดหนังสือ · กล่องย่อย = หนังสือที่ทำแล้ว และข้อมูลที่ยังขาด (คลิกไปกรอกได้ทันที)', cfg);
+  }
+
+  function slotState(slot) {
+    const latest = slot.reports[slot.reports.length - 1];
+    if (latest && latest.exported) return { key: 'done', label: 'ส่งออกแล้ว' };
+    if (latest) return { key: 'active', label: latest.status };
+    if (slot.readiness.blocked) return { key: 'locked', label: 'ยังสร้างไม่ได้' };
+    if (slot.readiness.ready === slot.readiness.total) return { key: 'todo', label: 'พร้อมสร้าง' };
+    return { key: 'todo', label: 'ข้อมูลยังไม่ครบ' };
+  }
+
+  // ต้นทางของข้อมูลแต่ละข้อ: ด่าน/งานย่อยที่กรอกข้อมูลนั้น (กดแล้วไปกรอกทันที)
+  // ข้อมูลที่ใช้หมวดเอกสารร่วมกัน -> ชี้งานย่อยตามคู่มือที่เก็บข้อมูลนั้นโดยตรง
+  const REQ_TASK = { kyc: 'P01', company: 'M02', arrestWarrant: 'P04', searchWarrant: 'L04', locationPhoto: 'L02', locationMap: 'L02', photos: 'O01', atm: 'M01', statement: 'M01' };
+
+  function requirementSource(action, id) {
+    const tasks = (Cases.detail && Cases.detail.tasks) || [];
+    const byCode = id && REQ_TASK[id] ? tasks.find(t => t.playbookCode === REQ_TASK[id]) : null;
+    if (byCode) return { label: stageShort(byCode.stageCode) + ' · ' + truncate(byCode.taskName, 30), go: () => goCase('stage', { stage: byCode.stageCode || '', task: byCode.taskId }) };
+    const byAction = act => tasks.filter(t => t.action === act || (t.action || '').split('|')[0] === act)
+      .sort((x, y) => (x.isPending ? 0 : 1) - (y.isPending ? 0 : 1))[0];
+    if (!action) return null;
+    if (action === 'editCase') return { label: 'ข้อมูลคดี', go: () => openCaseForm(Cases.detail.caseData) };
+    if (action.indexOf('report:') === 0) {
+      const type = action.slice(7);
+      return { label: 'ออกรายงาน · ' + type, go: () => openSlot(type) };
+    }
+    if (action === 'accounts') return { label: stageShort('ST04'), go: () => goCase('accounts', { stage: 'ST04' }) };
+    if (action === 'persons') return { label: 'บุคคล / นิติบุคคล', go: () => goCase('persons') };
+    if (action === 'places') return { label: 'สถานที่ของคดี', go: () => goCase('places') };
+    const task = byAction(action);
+    if (task) return { label: stageShort(task.stageCode) + ' · ' + truncate(task.taskName, 30), go: () => goCase('stage', { stage: task.stageCode || '', task: task.taskId }) };
+    if (action === 'statement') return { label: stageShort('ST04'), go: () => runFixAction('statement') };
+    if (action.indexOf('bait:') === 0) return { label: stageShort('ST01'), go: () => runFixAction(action) };
+    if (action.indexOf('docs:') === 0) return { label: 'เอกสารคดี · ' + action.slice(5), go: () => runFixAction(action) };
+    return null;
+  }
+
+  // รายการข้อมูลที่ต้องใช้ของเอกสาร (มีแล้ว / ต้องมี / ควรมี / ต้องมีก่อนสร้าง) + ปุ่มไปกรอกที่ต้นทาง
+  function renderReqList(r) {
+    const reqs = el('ul', 'rq-reqs');
+    // คำอธิบายระดับ (บรรทัดเดียว) — อ่านรายการได้โดยไม่ต้องเปิดคู่มือ
+    const lg = el('li', 'rq-legend');
+    [['fa-circle-check', 'qs-done', 'มีแล้ว'], ['fa-circle-exclamation', 'qs-active', 'ต้องมี'], ['fa-circle-exclamation', 'qs-locked', 'ควรมี (มีแล้วดีขึ้น)'], ['fa-ban', 'qs-over', 'ต้องมีก่อนสร้าง']].forEach(([ic, cls, t]) => {
+      const x = el('span', cls);
+      x.append(el('i', 'fas ' + ic + ' me-1'), document.createTextNode(t));
+      lg.append(x);
+    });
+    if ((r.items || []).length) reqs.append(lg);
+    (r.items || []).forEach(item => {
+      const state = item.ok ? 'done' : item.level === 'block' ? 'over' : item.level === 'must' ? 'active' : 'locked';
+      const li = el('li', 'rq-req qs-' + state);
+      const src = requirementSource(item.action, item.id);
+      const icon = item.ok ? 'fa-circle-check' : item.level === 'block' ? 'fa-ban' : 'fa-circle-exclamation';
+      li.append(el('i', 'fas ' + icon + ' rq-req-icon'));
+      const txt = el('div', 'min-w-0 me-auto');
+      txt.append(el('div', 'rq-req-label', item.label + (item.ok ? '' : item.level === 'should' ? ' (ควรมี)' : item.level === 'block' ? ' (ต้องมีก่อนสร้าง)' : '')));
+      if (src) txt.append(el('div', 'rq-req-src', 'จาก: ' + src.label));
+      li.append(txt);
+      if (!item.ok && src) {
+        const go = actionButton('btn-sm btn-outline-primary rq-go', 'fa-arrow-right', 'ไปกรอก', () => src.go());
+        go.title = item.how || '';
+        li.append(go);
+      }
+      reqs.append(li);
+    });
+    if (!(r.items || []).length) reqs.append(el('li', 'small text-secondary', 'ไม่ต้องใช้ข้อมูลเฉพาะ — สร้างได้เลย'));
+    return reqs;
+  }
+
+  // เอกสาร 1 เรื่อง = 1 แถว: ชื่อ · ข้อมูลพร้อม X/Y · สถานะ · ปุ่มหลัก · ปุ่มขยาย (ดูข้อมูลที่ต้องใช้)
+  function renderSlotRow(slot) {
+    const st = slotState(slot);
+    const r = slot.readiness;
+    const open = Report.expanded.has(slot.type);
+    const row = el('article', 'rq-row qs-' + st.key + (open ? ' is-open' : ''));
+    const line = el('div', 'rq-row-line');
+    const ic = el('span', 'rq-doc-icon');
+    ic.append(el('i', 'fas ' + (st.key === 'done' ? 'fa-check' : slot.icon)));
+    const tt = el('div', 'rq-row-title');
+    tt.append(el('div', 'rq-doc-title', slot.type), el('div', 'small text-secondary', slot.need + (slot.when ? ' · ' + slot.when : '')));
+    const pct = r.total ? Math.round(r.ready / r.total * 100) : 100;
+    const ready = el('div', 'rq-row-ready');
+    const bar = el('div', 'rq-bar');
+    bar.setAttribute('aria-label', 'ข้อมูลพร้อม ' + r.ready + ' จาก ' + r.total);
+    const fill = el('span');
+    fill.style.width = pct + '%';
+    bar.append(fill);
+    ready.append(el('div', 'small fw-bold', 'ข้อมูลพร้อม ' + r.ready + '/' + r.total + (r.blocked ? ' 🔒' : '')), bar);
+    const latest = slot.reports[slot.reports.length - 1];
+    const main = latest
+      ? actionButton('btn-sm btn-accent fw-bold', 'fa-file-lines', 'เปิดฉบับล่าสุด' + (slot.reports.length > 1 ? ' (' + slot.reports.length + ')' : ''), () => openSlot(slot.type))
+      : actionButton('btn-sm btn-accent fw-bold', 'fa-wand-magic-sparkles', 'สร้าง', () => { Report.slotType = slot.type; Report.view = 'start'; renderReportPane(); });
+    if (!latest && r.blocked) main.disabled = true;
+    const toggle = el('button', 'btn btn-sm btn-outline-light rq-expand');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.setAttribute('aria-label', (open ? 'ซ่อน' : 'ดู') + 'ข้อมูลที่ต้องใช้ของ ' + slot.type);
+    toggle.append(el('i', 'fas ' + (open ? 'fa-chevron-up' : 'fa-chevron-down')));
+    const flip = () => { if (Report.expanded.has(slot.type)) { Report.expanded.delete(slot.type); Report.focus = ''; } else { Report.expanded.add(slot.type); Report.focus = slot.type; } renderReportSlots(); };
+    toggle.addEventListener('click', flip);
+    tt.addEventListener('click', flip);
+    line.append(ic, tt, ready, el('span', 'rq-state', st.label), main);
+    // แบบพิมพ์ ส.56 (บันทึกการจับกุม / การตรวจค้น): ปุ่มเปิดแถวไปที่ส่วนกรอกแบบฟอร์ม
+    if (Object.values(FORM_TYPES).some(t => t.reportType === slot.type)) {
+      const fb = actionButton('btn-sm btn-outline-primary', 'fa-file-signature', 'แบบพิมพ์', () => { Report.expanded.add(slot.type); Report.focus = slot.type; renderReportSlots(); });
+      fb.title = 'กรอกตามแบบพิมพ์ ส.56 (ข้อความตายตัว)';
+      line.append(fb);
+    }
+    line.append(toggle);
+    row.append(line);
+    if (open) {
+      const more = el('div', 'rq-row-more');
+      if (r.blocked) more.append(el('div', 'app-notice mb-2', '🔒 ' + r.blockReason));
+      more.append(renderReqList(r));
+      const foot = el('div', 'rq-foot');
+      if (latest) {
+        const again = actionButton('btn-sm btn-outline-light', 'fa-wand-magic-sparkles', 'ทำฉบับใหม่', () => { Report.slotType = slot.type; Report.view = 'start'; renderReportPane(); });
+        if (r.blocked) again.disabled = true;
+        foot.append(again);
+      }
+      foot.append(actionButton('btn-sm btn-outline-light', 'fa-file-import', 'นำเข้าเอกสารที่ทำนอกระบบ (Word/PDF)', () => chooseImportFile(slot.type)),
+        actionButton('btn-sm btn-link link-accent', 'fa-eye', 'ดูโครงเอกสาร', () => showSlotOutline(slot)));
+      more.append(foot);
+      const forms = formSlotTools(slot.type);
+      if (forms) more.append(forms);
+      more.append(renderTypeSamples(slot.type));
+      row.append(more);
+    }
+    return row;
+  }
+
+  // ดูโครงเอกสารก่อนสร้าง (แบบคลังแบบฟอร์ม): <ข้อมูลจากคดี> และ [ระบุ...] ที่ต้องกรอกเอง ไฮไลต์ไว้
+  function showSlotOutline(slot, onStart) {
+    const mark = text => escapeHtml(text)
+      .replace(/&lt;([^&]{1,40})&gt;/g, '<span class="tpl-var is-auto">$1</span>')
+      .replace(/\[ระบุ([^\]]{0,30})\]/g, '<span class="tpl-var">ระบุ$1</span>');
+    const html = '<div class="tpl-legend"><span class="tpl-var is-auto">ข้อมูลคดี</span> = ระบบเติมจากคดี · <span class="tpl-var">ระบุ...</span> = ต้องกรอก/ตรวจเอง</div>' +
+      '<div class="tpl-outline">' + (slot.outline || []).map(sec => '<div class="tpl-sec"><div class="tpl-sec-title">' + escapeHtml(sec.title) + '</div><ul>' +
+        sec.items.map(t => '<li>' + mark(t) + '</li>').join('') + '</ul></div>').join('') + '</div>';
+    Swal.fire({ title: slot.type, html, width: 820, showCancelButton: !slot.readiness.blocked && onStart !== null, confirmButtonText: 'ปิด', cancelButtonText: 'เริ่มสร้างเอกสารนี้ →',
+      customClass: { htmlContainer: 'text-start' } }).then(res => {
+      if (res.dismiss === Swal.DismissReason.cancel) {
+        if (onStart) return onStart();
+        Report.slotType = slot.type;
+        Report.view = 'start';
+        renderReportPane();
+      }
+    });
+  }
+
+  function openSlot(type) {
+    Report.slotType = type;
+    const slot = currentSlot();
+    const latest = slot.reports[slot.reports.length - 1];
+    // รายงานกำหนดเรื่องเอง: เปิดหน้าเริ่มฉบับใหม่ทุกครั้ง (ฉบับเดิมเลือกได้จากกล่องรายงาน)
+    if (latest && type !== 'รายงานสืบสวน (กำหนดเรื่องเอง)') {
+      Report.selectedId = latest.reportId;
+      Report.view = 'report';
+    } else {
+      Report.view = 'start';
+    }
+    renderReportPane();
+  }
+
+  function backToSlots() {
+    Object.assign(Report, { view: 'slots', selectedId: '' });
+    renderReportPane();
+  }
+
+  // มาจากหน้าหัวข้อย่อย = ปุ่มกลับไปหัวข้อนั้นด้วย (ทำรายงานเสร็จแล้วกลับไปทำภารกิจต่อ)
+  function backButton() {
+    const all = actionButton('btn-sm btn-link link-accent px-0', 'fa-arrow-left', 'เอกสารทั้งหมด (ผังภารกิจ)', backToSlots);
+    const ret = Report.returnTo;
+    if (!ret) return all;
+    const wrap = el('div', 'd-flex flex-wrap align-items-center gap-3');
+    wrap.append(actionButton('btn-sm btn-outline-primary fw-bold', 'fa-arrow-left', 'กลับไปหัวข้อ "' + truncate(ret.name || '', 40) + '"', returnToStep), all);
+    return wrap;
+  }
+
+  function returnToStep() {
+    const ret = Report.returnTo;
+    Report.returnTo = null;
+    if (ret) goCase('stage', { stage: ret.stage, task: ret.taskId });
+  }
+
+  // ข้อมูลรายงานของคดี (ใช้ร่วมกับหน้าหัวข้อย่อย) — ข้อมูลคดีโหลดใหม่ = ดึงใหม่ (ความพร้อมของข้อมูลเปลี่ยนตาม)
+  async function ensureReportData() {
+    const caseId = Cases.detail.caseData.caseId;
+    if (Report.data && Report.caseId === caseId && Report.detailRef === Cases.detail) return Report.data;
+    const result = await callApi('apiGetReports', caseId);
+    if (!result || !result.success) throw new Error(result ? result.message : 'โหลดข้อมูลเอกสารไม่สำเร็จ');
+    if (Cases.detail.caseData.caseId !== caseId) return result;
+    if (Report.caseId !== caseId) Object.assign(Report, { view: 'slots', slotType: '', selectedId: '', figures: {}, images: {} });
+    Report.caseId = caseId;
+    Report.data = result;
+    Report.detailRef = Cases.detail;
+    return result;
+  }
+
+  // เลือกประเภทรายงานใหม่ได้ทันที (ระบบเลือกให้ตามขั้นตอน แต่ถ้าไม่ตรงก็เปลี่ยนได้ หรือเลือก "กำหนดเรื่องเอง")
+  function reportTypeSwitcher(current) {
+    const wrap = el('div', 'd-flex flex-wrap gap-2 align-items-center mt-2');
+    const select = el('select', 'form-select form-select-sm w-auto');
+    select.setAttribute('aria-label', 'เปลี่ยนประเภทรายงาน');
+    (Report.data.slots || []).forEach(s => {
+      const o = new Option(s.type + (s.reports.length ? ' (มี ' + s.reports.length + ' ฉบับ)' : ''), s.type);
+      o.selected = s.type === current;
+      select.append(o);
+    });
+    select.addEventListener('change', () => openSlot(select.value));
+    wrap.append(el('span', 'small text-secondary', 'ไม่ตรงกับที่ต้องการ? เปลี่ยนประเภท:'), select);
+    return wrap;
+  }
+
+  /* ================= เริ่มรายงานประเภทนี้: ข้อมูลที่ต้องใช้ + ร่าง/นำเข้า ================= */
+  async function renderSlotStart() {
+    const slot = currentSlot();
+    const pane = document.getElementById('reportPane');
+    const head = el('div', 'mb-3');
+    head.append(backButton(), el('h5', 'fw-bold mb-1 mt-1', slot.type + (slot.reports.length ? ' (ครั้งที่ ' + (slot.reports.length + 1) + ')' : '')),
+      el('div', 'small text-secondary', slot.purpose), reportTypeSwitcher(slot.type));
+    const isCustom = slot.type === 'รายงานสืบสวน (กำหนดเรื่องเอง)';
+    const needsBrief = !!slot.needsBrief;
+    // เรื่อง/ประเด็นที่ต้องการ: บังคับสำหรับรายงานกำหนดเรื่องเอง / ประเภทอื่นใส่ประเด็นที่อยากเน้นเพิ่มได้
+    const briefBox = el('div', 'mf-howto mb-3');
+    const subject = el('input', 'form-control mb-2');
+    subject.id = 'reportBriefSubject';
+    subject.maxLength = 300;
+    subject.placeholder = 'เรื่องที่ต้องการรายงาน เช่น การถอนเงินสดผ่านตู้ ATM ในจังหวัดชลบุรี';
+    const points = el('textarea', 'form-control');
+    points.id = 'reportBriefPoints';
+    points.rows = 3;
+    points.maxLength = 3000;
+    points.placeholder = needsBrief
+      ? 'เล่าผลการปฏิบัติตามจริง เช่น วันที่ 10 ต.ค. 69 เวลา 06.00 น. ตรวจค้นบ้านเลขที่ ... พบนาย ... ยึดโทรศัพท์ 2 เครื่อง สมุดบัญชี 3 เล่ม ผู้ร่วมตรวจค้น ...'
+      : 'ประเด็นที่ต้องการ (บรรทัดละประเด็น) — ไม่ใส่ก็ได้ AI จะวางประเด็นจากข้อมูลในคดีเอง';
+    if (needsBrief) points.rows = 6;
+    const prefill = Report.prefill && Report.prefill.type === slot.type ? Report.prefill : null;
+    Report.prefill = null;
+    if (prefill && prefill.points) { points.value = prefill.points; points.rows = Math.min(10, Math.max(points.rows, prefill.points.split('\n').length + 1)); }
+    briefBox.append(el('div', 'small fw-bold mb-2', isCustom ? 'กำหนดเรื่องที่จะรายงาน แล้วให้ AI วางหัวข้อ/ประเด็นและร่างจากข้อมูลในคดี'
+      : needsBrief ? 'ผลการปฏิบัติ (จำเป็น) — AI ใช้เป็นข้อเท็จจริงของเอกสารนี้ จะไม่แต่งเหตุการณ์เพิ่ม' : 'ประเด็นที่อยากให้ AI เน้นเพิ่ม (ไม่บังคับ)'));
+    if (isCustom) briefBox.append(subject);
+    briefBox.append(points);
+    const actions = el('div', 'd-flex flex-wrap gap-2 mb-3');
+    const genBtn = actionButton('btn-accent fw-bold', 'fa-wand-magic-sparkles', isCustom ? 'ให้ AI วางประเด็นและร่าง' : 'ให้ AI ร่าง', () => {
+      const hasFieldLog = FieldOps.caseId === Report.caseId && FieldOps.data && FieldOps.data.logs.length;
+      if (needsBrief && points.value.trim().length < 20 && !hasFieldLog && !(Report.readiness && Report.readiness.fieldLogs)) {
+        Swal.fire({ icon: 'warning', title: 'กรุณาเล่าผลการปฏิบัติก่อน', text: 'วัน เวลา สถานที่ ผู้ร่วม สิ่งที่พบ/ยึด อย่างน้อย 1–2 บรรทัด — หรือบันทึกในหน้า "ปฏิบัติการภาคสนาม" แล้ว AI ใช้บันทึกนั้นแทน',
+          showCancelButton: true, confirmButtonText: 'พิมพ์เอง', cancelButtonText: 'ไปหน้าภาคสนาม' }).then(r => { if (r.dismiss === Swal.DismissReason.cancel) goCase('field'); });
+        return points.focus();
+      }
+      if (slot.place && !Report.placeId) return Swal.fire({ icon: 'warning', title: 'เลือกสถานที่เป้าหมายก่อน' });
+      if (Report.readiness && Report.readiness.ips && !(Report.ipPick || []).length) return Swal.fire({ icon: 'warning', title: 'เลือก IP ที่จะขอข้อมูลก่อน' });
+      generateReport(slot.type, { subject: isCustom ? subject.value.trim() : '', points: points.value.trim(), placeId: slot.place ? Report.placeId : '',
+        ipEventIds: Report.readiness && Report.readiness.ips ? Report.ipPick : [], figures: figurePickPayload() });
+    });
+    genBtn.id = 'slotGenerateBtn';
+    actions.append(genBtn,
+      actionButton('btn-outline-light', 'fa-file-import', 'นำเข้าเอกสารที่ทำนอกระบบ (Word/PDF)', () => chooseImportFile(slot.type)),
+      actionButton('btn-link link-accent', 'fa-eye', 'ดูโครงเอกสาร', () => showSlotOutline(slot)));
+    const body = el('div', '', '');
+    body.append(el('div', 'small text-secondary mb-2', 'ข้อมูลที่รายงานประเภทนี้ต้องใช้ (ขาดข้อไหน กด "ทำเลย" ได้ทันที)'), el('div', 'empty-state py-3', 'กำลังตรวจข้อมูลในคดี...'));
+    pane.replaceChildren(head, briefBox, renderFigurePicker(), actions, body, renderTypeSamples(slot.type));
+    try {
+      const result = await callApi('apiGetReportReadiness', Report.caseId, slot.type);
+      if (Report.view !== 'start' || Report.slotType !== slot.type) return;
+      if (!result || !result.success) return showApiError(result, 'ตรวจข้อมูลไม่สำเร็จ');
+      Report.readiness = result.readiness;
+      body.replaceChildren(body.firstChild, renderReadiness(result.readiness));
+      genBtn.disabled = result.readiness.blocked || result.readiness.exists;
+      // เอกสารรายสถานที่ (Module 5): เลือกสถานที่เป้าหมายก่อนจึงสร้างได้
+      if (result.readiness.places) {
+        body.insertBefore(renderPlacePicker(result.readiness, genBtn), body.firstChild);
+        // มาจากตารางสถานที่: เลือกสถานที่นั้นไว้ให้ (ถ้าพร้อม)
+        const r = prefill && prefill.placeId ? body.querySelector('input[name="placePick"][value="' + prefill.placeId + '"]') : null;
+        if (r && !r.disabled) { r.checked = true; r.dispatchEvent(new Event('change')); }
+      }
+      if (result.readiness.ips) body.insertBefore(renderIpPicker(result.readiness, genBtn), body.firstChild);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function renderReadiness(readiness) {
+    const box = el('div', 'readiness');
+    const pct = readiness.total ? Math.round(readiness.ready / readiness.total * 100) : 100;
+    const bar = el('div', 'progress mb-2');
+    bar.setAttribute('role', 'progressbar');
+    bar.setAttribute('aria-valuenow', String(pct));
+    bar.setAttribute('aria-valuemin', '0');
+    bar.setAttribute('aria-valuemax', '100');
+    bar.setAttribute('aria-label', 'ความพร้อมของข้อมูล');
+    const fill = el('div', 'progress-bar ' + (pct === 100 ? 'bg-success' : 'bg-warning'));
+    fill.style.width = pct + '%';
+    bar.append(fill);
+    box.append(el('div', 'small fw-bold mb-1', 'มีแล้ว ' + readiness.ready + ' จาก ' + readiness.total + ' รายการ'), bar);
+    if (readiness.exists) box.append(el('div', 'app-notice mb-2', 'คดีนี้มีรายงานเบื้องต้นแล้ว เปิดฉบับเดิมแล้วใช้ "ร่างใหม่ทั้งฉบับ" หรือทำ "รายงานสืบสวนเพิ่มเติม"'));
+    if (readiness.blocked) box.append(el('div', 'app-notice is-danger mb-2', readiness.blockReason));
+    const list = el('ul', 'readiness-list');
+    readiness.items.forEach(item => {
+      const li = el('li', item.ok ? 'is-ok' : item.level === 'block' ? 'is-block' : item.level === 'must' ? 'is-must' : 'is-should');
+      const icon = item.ok ? 'fa-circle-check' : item.level === 'block' ? 'fa-ban' : 'fa-circle-exclamation';
+      const head = el('div', 'd-flex gap-2 align-items-start');
+      head.append(el('i', 'fas ' + icon + ' mt-1'), el('span', '', item.label + (item.ok ? '' : item.level === 'should' ? ' (ควรมี)' : item.level === 'block' ? ' (ต้องมี)' : '')));
+      li.append(head);
+      if (!item.ok) {
+        li.append(el('div', 'small text-secondary ms-4', 'ทำไม: ' + item.why), el('div', 'small ms-4', 'วิธีหา: ' + item.how));
+        const fix = fixActionButton(item.action, 'btn-sm btn-outline-light ms-4 mt-1');
+        if (fix) li.append(fix);
+      }
+      list.append(li);
+    });
+    box.append(list);
+    return box;
+  }
+
+  async function generateReport(type, brief) {
+    if (type === 'รายงานสืบสวน (กำหนดเรื่องเอง)' && !(brief && brief.subject)) {
+      Swal.fire({ icon: 'warning', title: 'กรุณาระบุเรื่องที่ต้องการรายงาน' });
+      return;
+    }
+    const readiness = Report.readiness;
+    const lacking = readiness ? readiness.items.filter(i => !i.ok && i.level === 'must').length : 0;
+    if (lacking) {
+      const ok = await Swal.fire({
+        icon: 'question', title: 'ยังขาดข้อมูลสำคัญ ' + lacking + ' รายการ',
+        text: 'ร่างเลยก็ได้ AI จะเว้น [ระบุ...] ไว้ และบอกว่าต้องเติมอะไร หรือกลับไปเก็บข้อมูลก่อน',
+        showCancelButton: true, confirmButtonText: 'ร่างเลย', cancelButtonText: 'เก็บข้อมูลก่อน'
+      });
+      if (!ok.isConfirmed) return;
+    }
+    showLoader(true);
+    try {
+      const result = await callApi('apiGenerateReport', Report.caseId, type, brief || {});
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'AI ร่างรายงานไม่สำเร็จ');
+      Object.assign(Report, { selectedId: result.reportId, view: 'report', slotType: type });
+      Swal.fire({ icon: 'success', title: 'ร่างเสร็จแล้ว', text: result.message + (result.missing.length ? ' — AI แนะนำข้อมูลที่ยังขาด ' + result.missing.length + ' รายการ (ดูด้านบนรายงาน)' : ''), timer: 3500 });
+      await loadReportPane(true);
+      queueDriveSave(result.reportId);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= นำเข้ารายงานที่ทำนอกระบบ ================= */
+  function chooseImportFile(type) {
+    Report.importType = type;
+    const input = document.getElementById('reportImportFile');
+    input.value = '';
+    input.click();
+  }
+
+  // อัปโหลดเข้าคลังเอกสาร (หมวดรายงานสืบสวน) -> อ่านเป็นข้อความ -> AI แยกหัวข้อตามต้นฉบับ -> เป็นรายงานในระบบ
+  async function importReportFile(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) return Swal.fire({ icon: 'warning', title: 'ไฟล์ใหญ่เกิน 10 MB' });
+    showLoader(true);
+    try {
+      const up = await callApi('apiUploadHubDocument', {
+        kind: 'CASE', caseId: Report.caseId, category: 'รายงานสืบสวน',
+        fileName: file.name, mimeType: file.type || mimeFromName(file.name), base64: await readFileBase64(file)
+      });
+      if (!up || !up.success) return showApiError(up, 'อัปโหลดไม่สำเร็จ');
+      const read = await callApi('apiProcessDocument', up.attachmentId);
+      if (!read || !read.success) return showApiError(read, 'อ่านไฟล์ไม่สำเร็จ');
+      const result = await callApi('apiImportReport', Report.caseId, Report.importType, up.attachmentId);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'นำเข้ารายงานไม่สำเร็จ');
+      Object.assign(Report, { selectedId: result.reportId, view: 'report', slotType: Report.importType });
+      Swal.fire({ icon: 'success', title: 'นำเข้าแล้ว', text: result.message, timer: 3000 });
+      await loadReportPane(true);
+      queueDriveSave(result.reportId);
+      if (typeof loadHubPane === 'function') loadHubPane(true);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= บันทึกร่าง Word ลง Drive อัตโนมัติ ================= */
+  async function queueDriveSave(reportId) {
+    Report.drive[reportId] = { saving: true };
+    renderDriveStatus(reportId);
+    try {
+      const result = await callApi('apiSaveReportDrive', reportId);
+      Report.drive[reportId] = result && result.success ? { savedAt: result.savedAt } : { error: result ? result.message : 'ไม่สำเร็จ' };
+    } catch (error) {
+      Report.drive[reportId] = { error: error && error.message ? error.message : String(error) };
+    }
+    renderDriveStatus(reportId);
+  }
+
+  function renderDriveStatus(reportId) {
+    const box = document.getElementById('reportDriveStatus');
+    const report = currentReport();
+    if (!box || !report || report.reportId !== reportId) return;
+    const s = Report.drive[reportId] || {};
+    box.className = 'small ' + (s.error ? 'text-warning' : 'text-secondary');
+    box.replaceChildren(el('i', 'fab fa-google-drive me-1'), document.createTextNode(
+      s.saving ? 'กำลังบันทึกร่าง Word ลง Drive…'
+        : s.error ? 'บันทึกลง Drive ไม่สำเร็จ: ' + s.error
+          : 'บันทึกร่าง Word ลง Drive แล้ว ' + formatThaiStamp(String(s.savedAt || report.driveSavedAt || '').slice(0, 16))
+            + ' (โฟลเดอร์คดี 5_เอกสารที่ระบบสร้าง)'));
+    if (!s.saving && !s.savedAt && !report.driveSavedAt && !s.error) box.textContent = '';
+  }
+
+  async function downloadDraftWord() {
+    showLoader(true);
+    try {
+      const result = await callApi('apiDownloadReportDraft', currentReport().reportId);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'สร้างไฟล์ไม่สำเร็จ');
+      downloadBase64(result.base64, result.mimeType, result.fileName);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function downloadBase64(base64, mimeType, fileName) {
+    const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
+    link.download = fileName;
+    document.body.append(link);
+    link.click();
+    link.remove();
+  }
+
+  /* ================= หน้ารายงาน 1 ฉบับ ================= */
+  function renderReportView() {
+    const pane = document.getElementById('reportPane');
+    const report = currentReport();
+    Report.slotType = report.reportType;
+    const slot = currentSlot();
+
+    const nav = el('div', 'd-flex flex-wrap gap-2 align-items-center mb-2');
+    nav.append(backButton());
+    if (slot && slot.reports.length > 1) {
+      const picker = el('select', 'form-select form-select-sm report-picker');
+      picker.setAttribute('aria-label', 'เลือกฉบับ');
+      slot.reports.forEach((r, i) => {
+        const option = new Option('ฉบับที่ ' + (i + 1) + ' — ' + r.status, r.reportId);
+        option.selected = r.reportId === report.reportId;
+        picker.append(option);
+      });
+      picker.addEventListener('change', () => { Report.selectedId = picker.value; renderReportPane(); });
+      nav.append(picker);
+    }
+    if (report.reportType !== 'รายงานสืบสวนเบื้องต้น') {
+      nav.append(actionButton('btn-sm btn-outline-light', 'fa-plus', 'ทำฉบับถัดไป', () => { Report.view = 'start'; renderReportPane(); }));
+    }
+    nav.append(actionButton('btn-sm btn-outline-light', 'fa-pen-ruler', 'ทำรายงานกำหนดเรื่องเอง', () => openSlot('รายงานสืบสวน (กำหนดเรื่องเอง)')));
+
+    const head = el('div', 'd-flex flex-wrap gap-2 align-items-center mb-2');
+    const title = el('div', 'me-auto min-w-0');
+    title.append(el('h5', 'fw-bold mb-0 text-break', report.title),
+      el('div', 'small text-secondary', 'แตะหัวข้อในกระดาษเพื่อแก้ไข · แก้ล่าสุด ' + formatThaiStamp(report.updatedAt.slice(0, 16)) +
+        (report.regenCount ? ' · ร่างใหม่แล้ว ' + report.regenCount + ' ครั้ง' : '') + (report.importedFrom ? ' · นำเข้าจากไฟล์' : '')));
+    head.append(title);
+    // รอบ 71 ขั้น 3: Action Bar เดียว — ส่งออก ▾ (หนังสือราชการ · ร่าง Word · PDF · คัดลอก) · ⋯ ร่างใหม่ทั้งฉบับ (บันทึกอัตโนมัติเมื่อแก้หัวข้อ)
+    const tools = docBar({
+      exports: [['fa-file-export', 'หนังสือราชการ (Word ตามแบบ)', openExportDialog], ['fa-file-word', 'ร่าง Word (.docx)', downloadDraftWord],
+        ['fa-file-pdf', 'PDF (พิมพ์ / บันทึกเป็น PDF)', printReport], ['fa-copy', 'คัดลอกข้อความ', () => { const p = document.querySelector('#reportPane .report-paper, .app-page:not(.d-none) .report-paper'); docCopy(p ? p.innerText : ''); }]],
+      more: [['fa-rotate', 'ร่างใหม่ทั้งฉบับ', regenerateReport]] });
+    tools.classList.add('mb-2');
+    const drive = el('div', 'small text-secondary mb-3');
+    drive.id = 'reportDriveStatus';
+
+    const parts = [nav, head, tools, drive];
+    if (report.missing && report.missing.length) parts.push(renderMissingCard(report.missing));
+    parts.push(renderFigurePanel(report));
+    const sheet = el('div', 'a4-wrap');
+    sheet.append(renderA4Paper(report));
+    parts.push(sheet);
+    pane.replaceChildren(...parts);
+    renderDriveStatus(report.reportId);
+    loadFigures(report);
+  }
+
+  // AI บอกว่ายังขาดอะไร + หาได้อย่างไร (ภาษาง่าย) + ปุ่มทำเลย
+  function renderMissingCard(missing) {
+    const card = el('details', 'missing-card no-print mb-3');
+    card.open = true;
+    const summary = el('summary', 'fw-bold');
+    summary.append(el('i', 'fas fa-lightbulb me-2 text-warning'), document.createTextNode('AI แนะนำข้อมูลที่ยังขาด (' + missing.length + ') — เติมแล้วกด "ร่างใหม่ทั้งฉบับ"'));
+    const list = el('ol', 'mb-0 mt-2 ps-3');
+    missing.forEach(m => {
+      const li = el('li', 'mb-2');
+      li.append(el('div', 'fw-bold', m.item));
+      if (m.why) li.append(el('div', 'small text-secondary', 'ทำไม: ' + m.why));
+      if (m.howTo) li.append(el('div', 'small', 'วิธีหา: ' + m.howTo));
+      const fix = fixActionButton(m.action, 'btn-sm btn-outline-light mt-1');
+      if (fix) li.append(fix);
+      list.append(li);
+    });
+    card.append(summary, list);
+    return card;
+  }
+
+  /* ================= กระดาษ A4 (ระยะตามแบบฟอร์มจริง) ================= */
+  function renderA4Paper(report) {
+    Report.placedFigures = new Set();
+    // ภาพที่มีบรรทัด [ภาพที่ N] วางตรงบรรทัดนั้นเท่านั้น
+    Report.markerFigures = new Set();
+    report.sections.forEach(s => String(s.content || '').split(/\n\s*\n/).forEach(p => { const n = figureMarkerNo(p); if (n) Report.markerFigures.add(n); }));
+    const paper = el('div', 'report-paper a4');
+    const garuda = el('img', 'a4-garuda');
+    garuda.src = GARUDA_SRC;
+    garuda.alt = 'ตราครุฑ';
+    paper.append(garuda, el('div', 'a4-title', 'บันทึกข้อความ'));
+    report.sections.forEach(section => paper.append(renderPaperSection(section)));
+    return paper;
+  }
+
+  function renderPaperSection(section) {
+    const block = el('div', 'report-section a4-section');
+    block.tabIndex = 0;
+    block.setAttribute('role', 'button');
+    block.setAttribute('aria-label', 'แก้หัวข้อ ' + section.title);
+    block.addEventListener('click', () => openSectionEditor(section));
+    block.addEventListener('keydown', e => { if (e.key === 'Enter') openSectionEditor(section); });
+    const badge = el('span', 'report-badge no-print ' + (section.humanEdited ? 'is-human' : 'is-ai'),
+      section.humanEdited ? '✓ ' + section.source + (section.updatedBy ? ' · ' + section.updatedBy : '') : section.source + ' · ยังไม่ได้ตรวจ');
+    block.append(badge);
+    const content = String(section.content || '').replace(/^​/, '');
+    if (!content.trim()) {
+      block.append(el('p', 'a4-empty', '(ว่าง — แตะเพื่อเขียน ' + section.title + ')'));
+      return block;
+    }
+    if (section.key === 'header') {
+      content.split('\n').map(l => l.trim()).filter(Boolean).forEach(line => {
+        const m = line.match(/^(ส่วนราชการ|ที่|เรื่อง|เรียน|อ้างถึง|สิ่งที่ส่งมาด้วย)\s*(.*)$/);
+        const p = el('p', 'a4-head' + (m && m[1] === 'เรียน' ? ' is-rian' : ''));
+        if (m) {
+          const dm = m[1] === 'ที่' ? m[2].match(/^(.*?)\s*วันที่\s*(.*)$/) : null;
+          p.append(el('b', 'a4-key', m[1]), document.createTextNode('\u00a0\u00a0' + (dm ? dm[1] : m[2])));   // 2 เคาะหลังป้ายหัวบันทึก
+          if (dm) {
+            const date = el('span', 'a4-date');
+            date.append(el('b', 'a4-key', 'วันที่'), document.createTextNode('\u00a0\u00a0' + dm[2]));
+            p.append(date);
+          }
+        } else {
+          p.textContent = line;
+        }
+        block.append(p);
+      });
+      return block;
+    }
+    if (section.key === 'closing') {
+      let signing = false;
+      content.split('\n').map(l => l.trim()).filter(Boolean).forEach(line => {
+        if (!signing && /^\(|ลงชื่อ|^[ก-ฮ]{1,3}\.[ก-ฮ.]*\s*$|พิมพ์\/สืบสวน|ควบคุม\/สืบสวน/.test(line)) signing = true;
+        block.append(el('p', signing ? 'a4-sign' : 'a4-body', line));
+      });
+      return block;
+    }
+    const paragraphs = numberedParagraphs(content);
+    const startsWithTitle = !section.title || (/^\d+\./.test(paragraphs[0] || '') && paragraphs[0].indexOf(section.title.replace(/^\d+\.\s*/, '')) !== -1);
+    // ลำดับหัวข้อแบบงานวิชาการ: เลขหัวข้อย่อยตรงกับข้อความของหัวข้อแม่ (เหมือนไฟล์ Word — numberedLayout_ ใน docx.js)
+    const all = startsWithTitle ? paragraphs : [section.title].concat(paragraphs);
+    const layout = numberedLayout(all);
+    if (!startsWithTitle) block.append(numberedPara('a4-body a4-section-title', layout[0]));
+    paragraphs.forEach((text, i) => {
+      // บรรทัด [ภาพที่ N] = วางภาพตรงนี้ (ไม่พิมพ์ตัวบรรทัด) · ข้อความอื่น = ภาพใต้ย่อหน้าที่อ้าง "ภาพที่ N" ครั้งแรก
+      const markerNo = figureMarkerNo(text);
+      if (!markerNo || Report.placedFigures.has(markerNo)) block.append(numberedPara('a4-body', layout[startsWithTitle ? i : i + 1]));
+      [...text.matchAll(/ภาพ(?:ประกอบการสืบสวน)?ที่\s*([0-9]+)/g)].map(m => Number(m[1])).forEach(no => {
+        if (Report.placedFigures.has(no) || (Report.markerFigures.has(no) && no !== markerNo)) return;
+        Report.placedFigures.add(no);
+        const fig = el('figure', 'a4-figure');
+        fig.dataset.figure = String(no);
+        fig.append(el('div', 'a4-figure-img', 'ภาพที่ ' + no), el('figcaption', '', 'ภาพที่ ' + no));
+        block.append(fig);
+      });
+    });
+    return block;
+  }
+
+  /* ลำดับหัวข้อแบบงานวิชาการ: 1. → 1.1 → 1.1.1 → 1) — ต้องตรงกับ numberedLayout_ ใน backend/docx.js */
+  const NUMBER_LEVELS = [
+    { level: 6, re: /^([0-9๐-๙]{1,2}(?:\.[0-9๐-๙]{1,2}){3}\s*\([0-9๐-๙]{1,2}\.[0-9๐-๙]{1,2}\))[ \t]+(?=\S)/ },   // ๑.๑.๑.๑ (๑.๑)
+    { level: 5, re: /^([0-9๐-๙]{1,2}(?:\.[0-9๐-๙]{1,2}){3}\s*\([0-9๐-๙]{1,2}\))[ \t]+(?=\S)/ },            // ๑.๑.๑.๑ (๑)
+    { level: 4, re: /^([0-9๐-๙]{1,2}(?:\.[0-9๐-๙]{1,2}){3})\.?[ \t]+(?=\S)/ },                         // ๑.๑.๑.๑
+    { level: 3, re: /^([0-9๐-๙]{1,2}\.[0-9๐-๙]{1,2}\.[0-9๐-๙]{1,2})\.?[ \t]+(?=\S)/ },
+    { level: 2, re: /^([0-9๐-๙]{1,2}\.[0-9๐-๙]{1,2})\.?[ \t]+(?=\S)/ },
+    { level: 1, re: /^([0-9๐-๙]{1,2}\.)[ \t]+(?=\S)/ },
+    { level: 9, re: /^(\(?[0-9๐-๙]{1,2}\)|\([ก-ฮ]\)|[ก-ฮ]\.)[ \t]+(?=\S)/ }                    // 1) (1) ก. (ก) = รายการย่อยที่ไม่แบ่งต่อ
+  ];
+
+  const NUMBER_CONCLUSION_RE = /^(?:ข้าฯ\s*(?:กับพวก)?\s*)?(?:จึง|ดังนั้น|ทั้งนี้|สรุป|โดยสรุป|เห็นควร|อาศัยเหตุ)/;
+  const numberedHead = text => { const x = NUMBER_LEVELS.map(n => ({ level: n.level, m: String(text).match(n.re) })).find(n => n.m); return x ? { level: x.level, num: x.m[1], rest: String(text).slice(x.m[0].length) } : null; };
+
+  // แยกย่อหน้าที่บรรทัดว่าง + บรรทัดที่ขึ้นต้นด้วยเลขหัวข้อเป็นย่อหน้าของตัวเอง (ตรงกับ numberedParagraphs_)
+  function numberedParagraphs(content) {
+    const out = [];
+    String(content || '').split(/\n\s*\n/).map(p => p.trim()).filter(Boolean).forEach(p => {
+      let cur = [];
+      p.split('\n').forEach(line => { if (cur.length && numberedHead(line.trim())) { out.push(cur.join('\n').trim()); cur = []; } cur.push(line); });
+      if (cur.length) out.push(cur.join('\n').trim());
+    });
+    return out.filter(Boolean);
+  }
+
+  // หัวข้อย่อยเรื่องเดียว / ย่อหน้าสรุปท้ายชุด = ไม่ใส่เลข (ตรงกับ numberedLayout_)
+  function numberedLayout(paragraphs) {
+    const base = 2.54;
+    const widthCm = num => { const d = (num.match(/[0-9๐-๙]/g) || []).length, p = (num.match(/\./g) || []).length; return Math.round((d * 0.27 + p * 0.12 + (num.length - d - p) * 0.2 + 0.3) * 100) / 100; };
+    const list = paragraphs.map(String);
+    const heads = [], parentOf = [], resetAt = [];
+    let stack = [];
+    list.forEach((text, i) => {
+      resetAt[i] = /^\s*จึง(?:เรียน|ขอ)/.test(text);
+      if (resetAt[i]) stack = [];
+      const h = heads[i] = numberedHead(text);
+      parentOf[i] = -2;
+      if (!h) return;
+      while (stack.length && heads[stack[stack.length - 1]].level >= h.level) stack.pop();
+      parentOf[i] = stack.length ? stack[stack.length - 1] : -1;
+      stack.push(i);
+    });
+    const hasChild = {};
+    parentOf.forEach(p => { if (p >= 0) hasChild[p] = true; });
+    const groups = {};
+    heads.forEach((h, i) => { if (h && h.level > 1) (groups[parentOf[i] + ':' + h.level] = groups[parentOf[i] + ':' + h.level] || []).push(i); });
+    const drop = {};
+    Object.values(groups).forEach(g => {
+      const last = g[g.length - 1];
+      if (g.length > 1 && !hasChild[last] && NUMBER_CONCLUSION_RE.test(heads[last].rest)) drop[last] = true;
+      const left = g.filter(i => !drop[i]);
+      if (left.length === 1 && !hasChild[left[0]]) drop[left[0]] = true;
+    });
+    stack = [];
+    return list.map((text, i) => {
+      if (resetAt[i]) stack = [];
+      const h = heads[i];
+      if (h && !drop[i]) {
+        while (stack.length && stack[stack.length - 1].level >= h.level) stack.pop();
+        const parent = stack[stack.length - 1];
+        const numCm = h.level === 1 || !parent ? base : parent.textCm;
+        const item = { level: h.level, num: h.num, rest: h.rest, numCm: numCm, textCm: Math.round((numCm + widthCm(h.num)) * 100) / 100 };
+        stack.push(item);
+        return item;
+      }
+      if (h) while (stack.length && stack[stack.length - 1].level >= h.level) stack.pop();
+      const top = stack[stack.length - 1];
+      const at = top ? top.numCm : base;
+      return { num: '', orig: h ? h.num : '', rest: h ? h.rest : text, numCm: at, textCm: at };
+    });
+  }
+
+  function numberedPara(cls, l) {
+    const p = el('p', cls);
+    p.style.textIndent = l.numCm + 'cm';
+    if (!l.num) { p.textContent = l.rest; return p; }
+    p.classList.add('is-num');   // รอบ 69: ขึ้นบรรทัดตามปกติ (ไม่เว้น 6 pt)
+    const n = el('span', 'a4-num', l.num);
+    n.style.width = Math.max(0.3, l.textCm - l.numCm) + 'cm';
+    p.append(n, document.createTextNode(l.rest));
+    return p;
+  }
+
+  function figureMarkerNo(text) {
+    const m = String(text || '').trim().match(/^\[\s*ภาพที่\s*([0-9]+)\s*\]$/);
+    return m ? Number(m[1]) : 0;
+  }
+
+  // โหลดรายการภาพของรายงาน แล้วเติมรูปจริงลงตำแหน่งที่จองไว้ (โหลดทีละภาพ ใช้แคช)
+  async function loadFigures(report) {
+    const slots = [...document.querySelectorAll('.a4-figure')];
+    if (!slots.length) return;
+    try {
+      const list = await reportFigureList(report);
+      for (const slotEl of slots) {
+        const fig = list.find(f => f.no === Number(slotEl.dataset.figure));
+        const box = slotEl.querySelector('.a4-figure-img');
+        if (!fig || fig.missing) { box.textContent = 'ไม่พบภาพที่ ' + slotEl.dataset.figure + ' ในรายการภาพของรายงาน — เพิ่มที่กล่อง "ภาพประกอบ" ด้านบน'; box.classList.add('is-missing'); continue; }
+        slotEl.querySelector('figcaption').textContent = fig.caption;
+        if (!/^image\//.test(fig.mimeType)) { box.textContent = fig.fileName; continue; }
+        let src = Report.images[fig.attachmentId];
+        if (!src) {
+          const file = await callApi('apiGetAttachment', fig.attachmentId);
+          if (!file || !file.success) continue;
+          src = Report.images[fig.attachmentId] = 'data:' + file.mimeType + ';base64,' + file.base64;
+        }
+        const img = el('img');
+        img.src = src;
+        img.alt = fig.caption;
+        box.replaceChildren(img);
+      }
+    } catch (error) {
+      console.error(error);
+    }
+  }
+
+  /* ================= ร่างใหม่ทั้งฉบับ พร้อมเหตุผล -> AI จดเป็นบทเรียน ================= */
+  async function regenerateReport() {
+    const report = currentReport();
+    const hasHuman = report.sections.some(s => s.humanEdited);
+    const reason = el('textarea', 'swal2-textarea');
+    reason.rows = 4;
+    reason.placeholder = 'เช่น ไม่ได้อ้างภาพหลักฐานทุกขั้น / ลืมตรวจโดเมน / ข้อกฎหมายไม่ตรงเกมที่เล่น';
+    const keepBox = el('label', 'd-flex align-items-center justify-content-center gap-2 small mt-2');
+    const keep = el('input', 'form-check-input m-0');
+    keep.type = 'checkbox';
+    keep.checked = true;
+    keepBox.append(keep, el('span', '', 'คงหัวข้อที่คนแก้/ยืนยันแล้วไว้'));
+    const html = el('div');
+    html.append(el('div', 'small text-secondary', 'บอกเหตุผลสั้น ๆ — AI จะแก้ตามนี้ และจำเป็นบทเรียนไว้ใช้ทุกครั้งที่ร่างครั้งต่อไป'), reason);
+    if (hasHuman) html.append(keepBox);
+    html.append(el('div', 'small text-secondary mt-2', 'ข้อความเดิมทุกหัวข้อยังกู้คืนได้จาก "ประวัติ"'));
+
+    const answer = await Swal.fire({
+      title: 'ร่างใหม่ทั้งฉบับ', html: html, showCancelButton: true,
+      confirmButtonText: 'ให้ AI ร่างใหม่', cancelButtonText: 'ยกเลิก',
+      didOpen: () => reason.focus(),
+      preConfirm: () => {
+        if (reason.value.trim().length < 10) { Swal.showValidationMessage('บอกเหตุผลอย่างน้อย 10 ตัวอักษร'); return false; }
+        return { reason: reason.value.trim(), keep: keep.checked };
+      }
+    });
+    if (!answer.isConfirmed) return;
+    showLoader(true);
+    try {
+      const result = await callApi('apiRegenerateReport', report.reportId, answer.value.reason, answer.value.keep);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'AI ร่างใหม่ไม่สำเร็จ');
+      const done = el('div');
+      done.append(el('p', 'mb-2', result.message));
+      if (result.lesson) {
+        const lesson = el('div', 'proposal-text text-start small');
+        lesson.append(el('div', 'fw-bold mb-1', 'บทเรียนที่ AI จดไว้'), el('div', '', result.lesson));
+        done.append(lesson);
+      }
+      Swal.fire({ icon: 'success', title: 'ร่างใหม่เรียบร้อย', html: done });
+      Report.figures = {};
+      await loadReportPane(true);
+      queueDriveSave(report.reportId);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function showAiLessons() {
+    showLoader(true);
+    try {
+      const result = await callApi('apiListAiLessons');
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'โหลดบทเรียนไม่สำเร็จ');
+      document.getElementById('proposalTitle').textContent = 'บทเรียนที่ AI จำไว้';
+      const list = el('div', 'd-flex flex-column gap-2');
+      result.lessons.forEach(l => {
+        const item = el('div', 'history-item' + (l.active ? '' : ' is-muted'));
+        const top = el('div', 'd-flex justify-content-between align-items-center gap-2 mb-1');
+        top.append(el('div', 'small text-secondary', (l.reportType || 'ทุกประเภท') + ' · ' + l.createdBy + ' · ' + formatThaiStamp(l.createdAt.slice(0, 16)) + (l.active ? '' : ' · ปิดใช้แล้ว')));
+        if (l.canEdit) {
+          top.append(actionButton('btn-sm ' + (l.active ? 'btn-outline-secondary' : 'btn-outline-light'), l.active ? 'fa-pause' : 'fa-play', l.active ? 'ปิดใช้' : 'เปิดใช้', async () => {
+            const res = await callApi('apiSetAiLessonActive', l.lessonId, !l.active);
+            if (!res || !res.success) return showApiError(res, 'เปลี่ยนสถานะไม่สำเร็จ');
+            Report.data.lessonCount += l.active ? -1 : 1;
+            showAiLessons();
+            renderReportPane();
+          }));
+        }
+        item.append(top, el('div', '', l.lesson));
+        if (l.feedback) item.append(el('div', 'small text-secondary mt-1', 'เหตุผลเดิม: ' + l.feedback));
+        list.append(item);
+      });
+      document.getElementById('proposalBody').replaceChildren(result.lessons.length ? list
+        : el('div', 'empty-state', 'ยังไม่มีบทเรียน — เมื่อกด "ร่างใหม่ทั้งฉบับ" พร้อมเหตุผล AI จะจดไว้ที่นี่'));
+      document.getElementById('proposalFooter').replaceChildren(
+        actionButton('btn-outline-secondary', 'fa-xmark', 'ปิด', () => bootstrap.Modal.getInstance(document.getElementById('proposalModal')).hide()));
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('proposalModal')).show();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= แก้หัวข้อ ================= */
+  function openSectionEditor(section) {
+    Report.section = section;
+    Report.fromAi = false;
+    document.getElementById('sectionModalTitle').textContent = section.title;
+    document.getElementById('sectionModalInfo').textContent = section.humanEdited
+      ? section.source + ' · ' + section.updatedBy + ' · ' + formatThaiStamp(section.updatedAt.slice(0, 16))
+      : 'AI ร่าง — ตรวจทานข้อเท็จจริงก่อนบันทึก';
+    document.getElementById('sectionEditor').value = section.content;
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('sectionModal')).show();
+  }
+
+  async function saveCurrentSection() {
+    const report = currentReport();
+    const section = Report.section;
+    const content = document.getElementById('sectionEditor').value;
+    showLoader(true);
+    try {
+      const result = await callApi('apiSaveReportSection', report.reportId, section.key, content, Report.fromAi, section.updatedAt);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'บันทึกไม่สำเร็จ');
+      bootstrap.Modal.getInstance(document.getElementById('sectionModal')).hide();
+      await loadReportPane(true);
+      queueDriveSave(report.reportId);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // revise = ให้ AI ปรับทั้งหัวข้อ / insert = แทรกย่อหน้าใหม่ ข้อความเดิมไม่ถูกแก้
+  async function askAiForSection(mode) {
+    const isInsert = mode === 'insert';
+    const ask = await Swal.fire({
+      title: isInsert ? 'แทรกข้อมูลใหม่' : 'ให้ AI ปรับหัวข้อนี้',
+      input: 'textarea',
+      inputLabel: isInsert ? 'พิมพ์ข้อมูลใหม่ เช่น บัญชีเส้นเงินที่เพิ่งได้ข้อมูล (AI จะเขียนเป็นย่อหน้าใหม่ ย่อหน้าเดิมไม่ถูกแก้)' : 'ต้องการให้ปรับอย่างไร เช่น เขียนให้กระชับขึ้น / เพิ่มการอ้างอิงภาพหลักฐาน',
+      inputAttributes: { rows: 5 },
+      showCancelButton: true, confirmButtonText: 'ส่งให้ AI', cancelButtonText: 'ยกเลิก',
+      inputValidator: value => (!value || !value.trim() ? 'กรุณาพิมพ์ข้อความ' : undefined)
+    });
+    if (!ask.isConfirmed) return;
+    const report = currentReport();
+    showLoader(true);
+    try {
+      const result = await callApi('apiAiProposeSection', report.reportId, Report.section.key, mode, ask.value);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'AI ทำงานไม่สำเร็จ');
+      showProposal(result);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function showProposal(result) {
+    const current = document.getElementById('sectionEditor').value;
+    document.getElementById('proposalTitle').textContent = result.mode === 'insert' ? 'AI เสนอย่อหน้าใหม่' : 'AI เสนอข้อความใหม่';
+    const body = document.getElementById('proposalBody');
+    if (result.mode === 'insert') {
+      const paragraphs = result.proposal.split(/\n\s*\n/);
+      const preview = el('div', 'proposal-text');
+      paragraphs.forEach(p => preview.append(el('p', p.trim() === result.insertedText.trim() ? 'is-inserted' : '', p)));
+      body.replaceChildren(el('p', 'small text-secondary', 'ย่อหน้าที่ไฮไลต์คือข้อความใหม่ ย่อหน้าอื่นคงเดิมทุกตัวอักษร'), preview);
+    } else {
+      const grid = el('div', 'row g-3');
+      const before = el('div', 'col-12 col-lg-6');
+      before.append(el('div', 'small text-secondary mb-1', 'ข้อความเดิม'), el('div', 'proposal-text is-old', current));
+      const after = el('div', 'col-12 col-lg-6');
+      after.append(el('div', 'small text-secondary mb-1', 'ข้อเสนอจาก AI'), el('div', 'proposal-text', result.proposal));
+      grid.append(before, after);
+      body.replaceChildren(grid);
+    }
+    const footer = document.getElementById('proposalFooter');
+    footer.replaceChildren(
+      actionButton('btn-outline-secondary', 'fa-xmark', 'ไม่ใช้', () => bootstrap.Modal.getInstance(document.getElementById('proposalModal')).hide()),
+      actionButton('btn-accent fw-bold', 'fa-check', 'ใช้ข้อความนี้', () => {
+        document.getElementById('sectionEditor').value = result.proposal;
+        Report.fromAi = true;
+        bootstrap.Modal.getInstance(document.getElementById('proposalModal')).hide();
+        Swal.fire({ icon: 'info', title: 'ใส่ในช่องแก้ไขแล้ว', text: 'ตรวจทาน แล้วกด "บันทึก" เพื่อยืนยัน', timer: 2200, showConfirmButton: false });
+      }));
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('proposalModal')).show();
+  }
+
+  async function showSectionHistory() {
+    const report = currentReport();
+    showLoader(true);
+    try {
+      const result = await callApi('apiGetSectionHistory', report.reportId, Report.section.key);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'โหลดประวัติไม่สำเร็จ');
+      document.getElementById('proposalTitle').textContent = 'ประวัติ: ' + Report.section.title;
+      const list = el('div', 'd-flex flex-column gap-3');
+      result.history.forEach((h, i) => {
+        const item = el('div', 'history-item');
+        const top = el('div', 'd-flex justify-content-between align-items-center gap-2 mb-2');
+        top.append(el('div', 'small text-secondary', (i === 0 ? 'ฉบับล่าสุด · ' : '') + h.source + ' · ' + h.savedBy + ' · ' + formatThaiStamp(h.savedAt.slice(0, 16))));
+        if (i > 0) {
+          top.append(actionButton('btn-sm btn-outline-light', 'fa-rotate-left', 'ใช้ฉบับนี้', () => {
+            document.getElementById('sectionEditor').value = h.content;
+            Report.fromAi = false;
+            bootstrap.Modal.getInstance(document.getElementById('proposalModal')).hide();
+          }));
+        }
+        item.append(top, el('div', 'proposal-text', h.content));
+        list.append(item);
+      });
+      document.getElementById('proposalBody').replaceChildren(result.history.length ? list : el('div', 'empty-state', 'ยังไม่มีประวัติ'));
+      document.getElementById('proposalFooter').replaceChildren(
+        actionButton('btn-outline-secondary', 'fa-xmark', 'ปิด', () => bootstrap.Modal.getInstance(document.getElementById('proposalModal')).hide()));
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('proposalModal')).show();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= ส่งออกหนังสือราชการ (บริการจัดรูปแบบเดิม) ================= */
+  const EXPORT_FIELDS = ['Department', 'Phone', 'DocNumber', 'Date', 'Subject', 'To', 'Rank', 'Name', 'Position'];
+  // ช่องที่อยู่ในแบบหัว/ท้ายหนังสือ: id ช่องในฟอร์ม -> ชื่อค่าในแบบ
+  const DOC_PRESET_PARTS = {
+    head: { kind: 'หัวหนังสือ', fields: { Department: 'department', Phone: 'phone', DocNumber: 'docNumber', To: 'to' } },
+    foot: { kind: 'ท้ายหนังสือ', fields: { Rank: 'rank', Name: 'signerName', Position: 'position' } }
+  };
+  const ExportState = { last: {}, presets: { head: [], foot: [] }, signers: [] };
+
+  const exInput = key => document.getElementById('ex' + key);
+  const fieldKey = key => key.charAt(0).toLowerCase() + key.slice(1);
+
+  async function openExportDialog() {
+    const report = currentReport();
+    showLoader(true);
+    try {
+      const result = await callApi('apiGetExportDefaults', report.reportId);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'โหลดข้อมูลส่งออกไม่สำเร็จ');
+      ExportState.last = result.fields;
+      ExportState.presets = result.presets || { head: [], foot: [] };
+      ExportState.signers = (result.suggestions && result.suggestions.signers) || [];
+      EXPORT_FIELDS.forEach(key => { exInput(key).value = result.fields[fieldKey(key)] || ''; });
+      fillExportSuggestions(result.suggestions || {});
+      renderPresetSelect('head', (result.defaults || {}).head || '');
+      renderPresetSelect('foot', (result.defaults || {}).foot || '');
+      // แบบที่เลือกค้างไว้ใส่ทับค่าที่ใช้ล่าสุด
+      applyDocPreset('head', false);
+      applyDocPreset('foot', false);
+      document.getElementById('exSavedNote').classList.toggle('d-none', !result.saved);
+      document.getElementById('exportNotConfigured').classList.toggle('d-none', result.configured);
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('exportModal')).show();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function setDatalist(id, values, labelOf) {
+    document.getElementById(id).replaceChildren(...values.map(value => {
+      const option = el('option');
+      option.value = typeof value === 'string' ? value : value.name;
+      if (labelOf) option.label = labelOf(value);
+      return option;
+    }));
+  }
+
+  function fillExportSuggestions(suggestions) {
+    setDatalist('exToList', suggestions.to || []);
+    setDatalist('exDepartmentList', suggestions.department || []);
+    setDatalist('exPhoneList', suggestions.phone || []);
+    setDatalist('exDocNumberList', suggestions.docNumber || []);
+    // ผู้ลงนาม: แสดงยศ ชื่อเล่น และตำแหน่งช่วยเลือก — เลือกแล้วเติมยศ/ตำแหน่งให้
+    setDatalist('exSignerList', ExportState.signers,
+      s => [s.rank + s.name + (s.nickname ? ' (' + s.nickname + ')' : ''), s.position].filter(Boolean).join(' — '));
+    setDatalist('exPositionList', [...new Set(ExportState.signers.map(s => s.position).filter(Boolean))]);
+  }
+
+  function presetSelect(part) {
+    return document.getElementById(part === 'head' ? 'exHeadPreset' : 'exFootPreset');
+  }
+
+  function renderPresetSelect(part, selectedId) {
+    const options = [new Option('ค่าที่ใช้ล่าสุด', '')];
+    ExportState.presets[part].forEach(p => {
+      options.push(new Option((p.shared ? '👥 ' : '') + p.name + (p.mine ? '' : ' (ของทีม)'), p.presetId));
+    });
+    const select = presetSelect(part);
+    select.replaceChildren(...options);
+    select.value = ExportState.presets[part].some(p => p.presetId === selectedId) ? selectedId : '';
+    updatePresetDeleteButton(part);
+  }
+
+  function selectedPreset(part) {
+    const id = presetSelect(part).value;
+    return ExportState.presets[part].find(p => p.presetId === id) || null;
+  }
+
+  function updatePresetDeleteButton(part) {
+    const preset = selectedPreset(part);
+    document.getElementById(part === 'head' ? 'exHeadDelete' : 'exFootDelete').classList.toggle('d-none', !(preset && preset.canEdit));
+  }
+
+  // เลือกแบบ -> ใส่ค่าลงฟอร์ม และจำไว้ว่าให้ใส่แบบนี้ค้างไว้ครั้งต่อไป
+  function applyDocPreset(part, remember) {
+    const preset = selectedPreset(part);
+    const fields = DOC_PRESET_PARTS[part].fields;
+    Object.keys(fields).forEach(key => {
+      exInput(key).value = preset ? preset[fields[key]] || '' : ExportState.last[fieldKey(key)] || '';
+    });
+    updatePresetDeleteButton(part);
+    if (remember) {
+      callApi('apiSetDocPresetDefault', DOC_PRESET_PARTS[part].kind, preset ? preset.presetId : '').catch(() => {});
+    }
+  }
+
+  // พิมพ์/เลือกชื่อผู้ลงนามที่ตรงกับในรายการ -> เติมยศและตำแหน่งให้
+  function fillSignerFromName() {
+    const name = exInput('Name').value.replace(/\s+/g, '');
+    if (!name) return;
+    const signer = ExportState.signers.find(s => s.name.replace(/\s+/g, '') === name);
+    if (!signer) return;
+    exInput('Rank').value = signer.rank;
+    if (signer.position) exInput('Position').value = signer.position;
+  }
+
+  async function saveDocPreset(part) {
+    const current = selectedPreset(part);
+    const fields = DOC_PRESET_PARTS[part].fields;
+    const data = { kind: DOC_PRESET_PARTS[part].kind };
+    Object.keys(fields).forEach(key => { data[fields[key]] = exInput(key).value; });
+    const summary = Object.keys(fields).map(key => exInput(key).value.trim()).filter(Boolean).join(' · ');
+    if (!summary) return Swal.fire({ icon: 'info', title: 'กรอกข้อมูลก่อน แล้วค่อยบันทึกเป็นแบบ' });
+
+    const nameInput = el('input', 'swal2-input');
+    nameInput.maxLength = 60;
+    nameInput.placeholder = part === 'head' ? 'ชื่อแบบ เช่น เสนอ ผกก.2' : 'ชื่อแบบ เช่น ผกก.2 ลงนาม';
+    nameInput.value = current && current.mine ? current.name : '';
+    const shareBox = el('label', 'd-flex align-items-center justify-content-center gap-2 small mt-2');
+    const share = el('input', 'form-check-input m-0');
+    share.type = 'checkbox';
+    share.checked = current ? current.shared : false;
+    shareBox.append(share, el('span', '', 'แชร์ให้ทุกคนในทีมใช้ได้'));
+    const html = el('div');
+    html.append(el('div', 'small text-secondary text-break', summary), nameInput, shareBox,
+      el('div', 'small text-secondary mt-2', 'ใช้ชื่อเดิม = บันทึกทับแบบเดิม'));
+
+    // แสดงในกล่องส่งออก ไม่ให้ focus trap ของ Bootstrap แย่งช่องพิมพ์ชื่อแบบ
+    const answer = await Swal.fire({
+      target: document.getElementById('exportModal'),
+      title: part === 'head' ? 'บันทึกแบบหัวหนังสือ' : 'บันทึกแบบผู้ลงนาม',
+      html: html,
+      showCancelButton: true,
+      confirmButtonText: 'บันทึก',
+      cancelButtonText: 'ยกเลิก',
+      didOpen: () => nameInput.focus(),
+      preConfirm: () => {
+        if (!nameInput.value.trim()) { Swal.showValidationMessage('กรุณาตั้งชื่อแบบ'); return false; }
+        return { name: nameInput.value.trim(), shared: share.checked };
+      }
+    });
+    if (!answer.isConfirmed) return;
+    data.name = answer.value.name;
+    data.shared = answer.value.shared;
+    showLoader(true);
+    try {
+      const result = await callApi('apiSaveDocPreset', data);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'บันทึกแบบไม่สำเร็จ');
+      ExportState.presets = result.presets;
+      renderPresetSelect(part, result.presetId);
+      Swal.fire({ icon: 'success', title: 'บันทึกแบบแล้ว', text: 'ครั้งหน้าจะใส่แบบนี้ให้อัตโนมัติ', timer: 1800, showConfirmButton: false });
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function deleteDocPreset(part) {
+    const preset = selectedPreset(part);
+    if (!preset) return;
+    const answer = await Swal.fire({
+      icon: 'warning',
+      title: 'ลบแบบ "' + preset.name + '"?',
+      text: preset.shared ? 'แบบนี้แชร์ให้ทีมอยู่ ทุกคนจะไม่เห็นแบบนี้อีก' : '',
+      showCancelButton: true,
+      confirmButtonText: 'ลบ',
+      cancelButtonText: 'ยกเลิก',
+      confirmButtonColor: '#d03b3b'
+    });
+    if (!answer.isConfirmed) return;
+    showLoader(true);
+    try {
+      const result = await callApi('apiDeleteDocPreset', preset.presetId);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'ลบแบบไม่สำเร็จ');
+      ExportState.presets = result.presets;
+      renderPresetSelect(part, '');
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function exportReport(format) {
+    const form = {};
+    EXPORT_FIELDS.forEach(key => { form[fieldKey(key)] = exInput(key).value; });
+    if (!form.subject.trim() || !form.to.trim()) {
+      Swal.fire({ icon: 'warning', title: 'กรุณากรอก "เรื่อง" และ "เรียน"' });
+      return;
+    }
+    form.presetIds = { head: presetSelect('head').value, foot: presetSelect('foot').value };
+    showLoader(true);
+    try {
+      const result = await callApi('apiExportReport', currentReport().reportId, form, format);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'สร้างไฟล์ไม่สำเร็จ');
+      const bytes = Uint8Array.from(atob(result.base64), c => c.charCodeAt(0));
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([bytes], { type: result.mimeType }));
+      link.download = result.fileName;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      bootstrap.Modal.getInstance(document.getElementById('exportModal')).hide();
+      Swal.fire({ icon: 'success', title: 'สร้างไฟล์แล้ว', text: result.message, timer: 2500, showConfirmButton: false });
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    exInput('Name').addEventListener('input', fillSignerFromName);
+    exInput('Name').addEventListener('change', fillSignerFromName);
+  });
+
+  function printReport() {
+    document.body.classList.add('printing-report');
+    window.print();
+    setTimeout(() => document.body.classList.remove('printing-report'), 500);
+  }
+</script>

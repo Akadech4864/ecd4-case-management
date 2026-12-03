@@ -1,0 +1,195 @@
+<script>
+  /* ================= SRS Module 5: ล็อกบังคับราย "สถานที่เป้าหมาย" (ฝั่งหน้าจอ) =================
+     - หน้ารายละเอียดสถานที่: 4 กลุ่มข้อมูลพิสูจน์สถานที่ + ไฟล์ของสถานที่ (ติ๊ก ภาพสถานที่ค้น / แผนที่สังเขป ได้ทั้งคู่)
+     - หน้าเริ่มสร้างเอกสารรายสถานที่ (รายงานพิสูจน์สถานที่ / ขอหมายค้น / คำร้องขอหมายค้น): เลือกสถานที่เป้าหมาย เห็นว่าขาดอะไร
+     server ตรวจซ้ำทุกครั้ง (backend/module5.js) */
+  const PLACE_GROUPS = [
+    { title: '1) การ Casing (ตรวจสอบสถานที่อย่างละเอียด)', fields: [['fdCasing', 'casingNote', 'ผลการ Casing: ลักษณะอาคาร ทางเข้า-ออก จุดสังเกต พฤติการณ์ที่เห็น วันเวลาที่ไปตรวจ', 3]] },
+    { title: '2) ยานพาหนะ', fields: [['fdVehicle', 'vehicle', 'ยี่ห้อ สี ทะเบียน ที่พบบ่อย', 2]] },
+    { title: '3) ผู้เช่า', fields: [['fdTenant', 'tenant', 'ชื่อผู้เช่า/ผู้ครอบครอง ระยะเวลาเช่า แหล่งข้อมูล (เจ้าของ / นิติบุคคลอาคาร)', 2]] },
+    { title: '4) ประวัติส่วนบุคคล', fields: [['fdOccAddr', 'occupantAddress', 'ที่อยู่จริง', 1], ['fdOccPhone', 'occupantPhone', 'เบอร์โทร', 0], ['fdClue', 'clue', 'เบาะแส', 2]] }
+  ];
+
+  function module5Of(placeId) {
+    return ((Field.data && Field.data.module5) || []).find(m => m.placeId === placeId) || null;
+  }
+
+  // ช่องกรอก 4 กลุ่ม (กรอบสีแยกกลุ่ม) + ภาพสถานที่ค้น / แผนที่สังเขป แบบกล่อง "+ เพิ่มรูป"
+  const PlaceForm = { photoGrid: null, mapGrid: null };
+  const PLACE_GROUP_ICONS = ['fa-binoculars', 'fa-car', 'fa-key', 'fa-id-card'];
+
+  function placeModule5Section(v, isNew) {
+    const col = el('div', 'col-12');
+    col.append(el('div', 'fd-sec is-amber', 'ข้อมูลพิสูจน์สถานที่ — มีอย่างน้อย 1 ใน 4 กลุ่ม จึงทำรายงานพิสูจน์สถานที่ได้'));
+    const grid = el('div', 'row g-2');
+    PLACE_GROUPS.forEach((g, i) => {
+      const c = el('div', 'col-12 col-lg-6');
+      const sec = formSection({ key: 'pg' + i, title: g.title.replace(/^\d\)\s*/, ''), icon: PLACE_GROUP_ICONS[i] }, i);
+      sec.node.classList.add('h-100', 'mt-0');
+      const inputs = g.fields.map(([id, key, label, rows]) => {
+        const l = el('label', 'form-label small mb-1 mt-1', label);
+        l.htmlFor = id;
+        const input = rows
+          ? Object.assign(el('textarea', 'form-control form-control-sm'), { id, value: v[key] || '', rows })
+          : Object.assign(el('input', 'form-control form-control-sm'), { id, value: v[key] || '', type: 'text', inputMode: 'tel', maxLength: 60 });
+        sec.body.append(l, input);
+        return input;
+      });
+      const mark = () => { const ok = inputs.some(n => n.value.trim()); sec.setCount(ok ? 'กรอกแล้ว' : 'ยังไม่กรอก', ok ? 'done' : 'todo'); };
+      mark();
+      sec.node.addEventListener('input', mark);
+      c.append(sec.node);
+      grid.append(c);
+    });
+    col.append(grid, placeFilesBlock(v, isNew));
+    return [col];
+  }
+
+  // ไฟล์ของสถานที่ + สถานะความพร้อม: 2 หัวข้อกรอบสี (ภาพสถานที่ค้น / แผนที่สังเขป) แบบกล่อง "+ เพิ่มรูป"
+  function placeFilesBlock(v, isNew) {
+    const col = el('div', 'mt-2');
+    col.append(el('div', 'fd-sec is-green', 'ภาพสถานที่ค้น / แผนที่สังเขป ของสถานที่นี้'));
+    if (isNew) {
+      col.append(el('div', 'small text-secondary', 'บันทึกสถานที่ก่อน แล้วเปิดอีกครั้งเพื่อแนบภาพ/แผนที่'));
+      return col;
+    }
+    const m5 = module5Of(v.placeId);
+    const files = m5 ? m5.files : [];
+    if (m5) {
+      const st = m5.status;
+      const chips = el('div', 'd-flex flex-wrap gap-2 mb-2');
+      const chip = (ok, text) => { const c = el('span', 'mf-tag fd-tag qs-' + (ok ? 'done' : 'todo')); c.append(el('i', 'fas ' + (ok ? 'fa-circle-check' : 'fa-circle-exclamation') + ' me-1'), document.createTextNode(text)); return c; };
+      chips.append(chip(st.locationReady, st.locationReady ? 'ทำรายงานพิสูจน์สถานที่ได้' : 'ยังทำรายงานพิสูจน์สถานที่ไม่ได้'),
+        chip(st.photoCount > 0, 'ภาพสถานที่ค้น ' + st.photoCount), chip(st.mapCount > 0, 'แผนที่สังเขป ' + st.mapCount),
+        chip(!!(st.locationReport && st.locationReport.done), st.locationReport ? (st.locationReport.done ? 'รายงานพิสูจน์สถานที่เสร็จแล้ว' : 'รายงานพิสูจน์สถานที่ยังไม่เสร็จ') : 'ยังไม่มีรายงานพิสูจน์สถานที่'),
+        chip(st.warrantReady, st.warrantReady ? 'พร้อมขอหมายค้น' : 'ยังขอหมายค้นไม่ได้'));
+      col.append(chips);
+      if (!st.warrantReady) col.append(el('div', 'small text-secondary mb-2', 'ขอหมายค้นสถานที่นี้ยังขาด: ' + st.warrantMissing.join(' · ')));
+    }
+    const del = att => deletePlaceFile(v, att);
+    const photoKeys = ['front', 'gate', 'wide', 'car'];
+    const photoSec = formSection({ key: 'pphoto', title: 'ภาพสถานที่ค้น', icon: 'fa-camera', tone: 'green' }, 0);
+    PlaceForm.photoGrid = photoSlotGrid({ slots: [['front', 'ด้านหน้า (เห็นเลขที่บ้าน)'], ['gate', 'ทางเข้า-ออก'], ['wide', 'มุมกว้างรอบบริเวณ'], ['car', 'ยานพาหนะ / จุดสังเกต']],
+      existing: files.filter(f => f.photo).map((f, i) => Object.assign({}, f, { slot: i < photoKeys.length ? 'p.' + photoKeys[i] : '' })),
+      accept: 'image/*,application/pdf', onDelete: del });
+    photoSec.body.append(PlaceForm.photoGrid.node);
+    const mapKeys = ['sketch', 'gmap'];
+    const mapSec = formSection({ key: 'pmap', title: 'แผนที่สังเขป', icon: 'fa-map', tone: 'blue' }, 1);
+    PlaceForm.mapGrid = photoSlotGrid({ slots: [['sketch', 'แผนที่สังเขป'], ['gmap', 'Google Maps + พิกัด']],
+      existing: files.filter(f => f.map && !f.photo).map((f, i) => Object.assign({}, f, { slot: i < mapKeys.length ? 'm.' + mapKeys[i] : '' })),
+      accept: 'image/*,application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document', onDelete: del });
+    mapSec.body.append(PlaceForm.mapGrid.node);
+    const both = files.filter(f => f.map && f.photo).length;
+    if (both) mapSec.body.append(el('div', 'small text-secondary mt-1', 'มีไฟล์ที่เป็นทั้งภาพและแผนที่ ' + both + ' ไฟล์ (แสดงในหัวข้อภาพสถานที่ค้น)'));
+    const up = actionButton('btn-sm btn-accent fw-bold mt-2', 'fa-cloud-arrow-up', 'แนบภาพที่เลือก', () => uploadPlaceFiles(v));
+    col.append(photoSec.node, mapSec.node, up, el('div', 'small text-secondary mt-1', 'กดกล่องเพื่อเลือก/ถ่ายรูป (ภาพ / PDF / Word ไม่เกิน 10 MB) แล้วกด "แนบภาพที่เลือก"'));
+    return col;
+  }
+
+  function readPlaceModule5() {
+    const val = id => { const n = document.getElementById(id); return n ? n.value : ''; };
+    return { casingNote: val('fdCasing'), vehicle: val('fdVehicle'), tenant: val('fdTenant'), occupantAddress: val('fdOccAddr'), occupantPhone: val('fdOccPhone'), clue: val('fdClue') };
+  }
+
+  // ค่าที่พิมพ์ค้างในฟอร์มสถานที่ (เก็บไว้ตอนวาดฟอร์มใหม่หลังแนบ/ลบไฟล์)
+  function currentPlaceInputs(v) {
+    const val = id => { const n = document.getElementById(id); return n ? n.value : undefined; };
+    const picked = id => [...document.querySelectorAll('#' + id + ' input:checked')].map(i => i.value);
+    const keep = { name: val('fdName'), type: val('fdType'), address: val('fdAddress'), lat: val('fdLat'), lng: val('fdLng'), mapUrl: val('fdMap'),
+      status: val('fdStatus'), detail: val('fdDetail'), personIds: picked('fdPersons'), accountIds: picked('fdAccounts') };
+    Object.assign(keep, readPlaceModule5());
+    Object.keys(keep).forEach(k => { if (keep[k] === undefined) delete keep[k]; });
+    return Object.assign({}, v, keep);
+  }
+
+  async function refreshPlaceForm(v) {
+    const typed = currentPlaceInputs(v);
+    if (Field.inline && Field.inline.isConnected) {
+      Field.keepTyped = { key: 'place:' + v.placeId, typed };
+      const bar = Field.inline.closest('details.rec-bar');
+      if (bar) StepView.rec[bar.dataset.recKey] = true;
+      Field.inline = null;
+      Field.data = null;
+      await ensureFieldData();
+      return loadCaseDetail();
+    }
+    Field.data = null;
+    await ensureFieldData();
+    const fresh = Field.data.places.find(p => p.placeId === v.placeId);
+    if (fresh) openFieldForm('place', Object.assign({}, fresh, typed, { placeId: fresh.placeId }));
+    loadCaseDetail();
+  }
+
+  async function uploadPlaceFiles(v) {
+    const items = (PlaceForm.photoGrid ? PlaceForm.photoGrid.items().map(i => Object.assign(i, { flags: ['photo'] })) : [])
+      .concat(PlaceForm.mapGrid ? PlaceForm.mapGrid.items().map(i => Object.assign(i, { flags: ['map'] })) : []);
+    if (!items.length) return Swal.fire({ icon: 'info', title: 'กดกล่อง "+ เพิ่มรูป" เพื่อเลือกภาพก่อน' });
+    const big = items.find(i => i.file.size > 10 * 1024 * 1024);
+    if (big) return Swal.fire({ icon: 'warning', title: 'ไฟล์ใหญ่เกิน 10 MB', text: big.file.name });
+    showLoader(true);
+    const failed = [];
+    try {
+      for (const it of items) {
+        const f = it.file;
+        const res = await callApi('apiUploadAttachment', { caseId: Field.caseId, refType: 'PLACE', refId: v.placeId, fileName: f.name,
+          mimeType: f.type || (/\.docx$/i.test(f.name) ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : ''), base64: await readFileBase64(f), flags: it.flags });
+        if (!res || !res.success) failed.push(f.name + ': ' + (res ? res.message : 'ไม่สำเร็จ'));
+      }
+      showLoader(false);
+      if (failed.length) Swal.fire({ icon: 'warning', title: 'แนบไม่สำเร็จบางไฟล์', text: failed.join('\n') });
+      else Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1600, showConfirmButton: false, title: 'แนบแล้ว ' + items.length + ' ไฟล์' });
+      await refreshPlaceForm(v);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function deletePlaceFile(v, f) {
+    const ok = await Swal.fire({ icon: 'warning', title: 'ลบไฟล์นี้?', text: f.fileName + ' (ไฟล์จริงยังเก็บใน Drive กู้คืนได้)',
+      showCancelButton: true, confirmButtonText: 'ลบไฟล์', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b' });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiDeleteAttachment', f.attachmentId);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'ลบไฟล์ไม่สำเร็จ');
+      await refreshPlaceForm(v);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // หน้าเริ่มสร้างเอกสารรายสถานที่: เลือกสถานที่เป้าหมาย (ไม่พร้อม = เลือกไม่ได้ + บอกสิ่งที่ขาด)
+  function renderPlacePicker(readiness, genBtn) {
+    const box = el('div', 'place-picker mb-3');
+    box.append(el('div', 'fw-bold mb-1', 'เลือกสถานที่เป้าหมาย (ตรวจความพร้อมแยกรายสถานที่)'));
+    const places = readiness.places || [];
+    Report.placeId = '';
+    const sync = () => { genBtn.disabled = !Report.placeId || readiness.blocked || readiness.exists; };
+    if (!places.length) {
+      box.append(el('div', 'small text-secondary', 'ยังไม่มีสถานที่ในคดี — เพิ่มที่ด่าน 5 บุคคล/สถานที่'), actionButton('btn-sm btn-outline-light mt-1', 'fa-map-location-dot', 'ไปตารางสถานที่', () => goCase('places')));
+      sync();
+      return box;
+    }
+    places.forEach((p, i) => {
+      const row = el('label', 'place-pick-row' + (p.ready ? '' : ' is-blocked'));
+      const radio = Object.assign(el('input', 'form-check-input mt-1'), { type: 'radio', name: 'placePick', value: p.placeId, disabled: !p.ready });
+      radio.addEventListener('change', () => { Report.placeId = p.placeId; sync(); });
+      const text = el('div', 'min-w-0 flex-grow-1');
+      text.append(el('div', 'fw-bold', p.name + ' · ' + p.type));
+      if (p.address) text.append(el('div', 'small text-secondary', p.address));
+      text.append(el('div', 'small ' + (p.ready ? 'text-success' : 'text-danger'), p.ready ? 'พร้อม' : 'ขาด: ' + p.missing.join(' · ')));
+      row.append(radio, text);
+      if (!p.ready) row.append(actionButton('btn-sm btn-outline-light flex-shrink-0', 'fa-pen', 'เติมข้อมูลสถานที่', async ev => {
+        ev.preventDefault();
+        try { await ensureFieldData(); } catch (e) { return showError(e); }
+        const place = Field.data.places.find(x => x.placeId === p.placeId);
+        if (place) openFieldForm('place', place);
+      }));
+      box.append(row);
+      if (p.ready && places.filter(x => x.ready).length === 1) { radio.checked = true; Report.placeId = p.placeId; }
+    });
+    sync();
+    return box;
+  }
+</script>

@@ -1,0 +1,259 @@
+<script>
+  /* ================= รอบ 66: นำเข้าข้อมูลคดี — backend/intake.js =================
+     แหล่งข้อมูลหลายรูปแบบในครั้งเดียว: ข้อความ (คำร้องทุกข์ / บันทึกประจำวัน / แชต) · ภาพ/PDF (สแกน ถ่ายภาพ สลิป หนังสือรับรอง) · คำให้การในระบบ (เมนูสอบปากคำ)
+     → AI อ่านแล้วเติม "ร่างคดี" (หมวด ประเภท ชื่อคดี เหตุโดยย่อ ปจว. บุคคล บัญชี เบอร์ URL) → ผู้ใช้ตรวจ/แก้ → สร้างคดี (อาญาทั่วไป/เว็บพนัน) หรือนิติบุคคลที่ตรวจสอบ (นอมินี)
+     เปิดจาก: หน้าแรก → เพิ่มคดีใหม่ → นำเข้าข้อมูลคดี · เมนูสอบปากคำ → "ตั้งต้นคดีจากคำให้การนี้" */
+  const Intake = { step: 'source', text: '', files: [], testimonyId: '', category: '', draft: null, lookups: null, testimonies: null, method: '', notes: [], busy: false };
+  const INTAKE_CATS = [['', 'ให้ AI เลือกหมวดจากเนื้อหา'], ['general', 'คดีอาญาทั่วไป'], ['gambling', 'คดีเว็บพนัน'], ['nominee', 'คดีนอมินี · คนต่างด้าวประกอบธุรกิจ']];
+
+  // preset = { testimonyId, category, auto: true = อ่านทันที }
+  function openCaseIntake(preset) {
+    const p = preset || {};
+    Object.assign(Intake, { step: 'source', text: '', files: [], testimonyId: p.testimonyId || '', category: p.category || '', draft: null, method: '', notes: [] });
+    showPage('intake');
+    if (p.auto && p.testimonyId) setTimeout(intakeRead, 50);
+  }
+
+  async function loadIntakePage() {
+    if (!Intake.testimonies) {
+      try {
+        const res = await callApi('apiListTestimonies', {});
+        Intake.testimonies = res && res.success ? res.testimonies : [];
+      } catch (e) { Intake.testimonies = []; }
+    }
+    intakeRender();
+  }
+
+  function intakeRender() {
+    const host = document.getElementById('intakeBody');
+    if (!host) return;
+    host.replaceChildren(Intake.step === 'review' && Intake.draft ? intakeReviewView() : intakeSourceView());
+  }
+
+  /* ---------- 1) แหล่งข้อมูล ---------- */
+  function intakeSourceView() {
+    const box = el('div', 'intake');
+    const cat = el('select', 'form-select form-select-sm w-auto');
+    cat.setAttribute('aria-label', 'หมวดคดี');
+    INTAKE_CATS.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; cat.append(o); });
+    cat.value = Intake.category;
+    cat.addEventListener('change', () => { Intake.category = cat.value; });
+    const head = el('div', 'd-flex flex-wrap gap-2 align-items-center mb-3');
+    head.append(el('span', 'small fw-bold', 'หมวดคดี'), cat, el('span', 'small text-secondary', 'ใส่ข้อมูลได้หลายแบบพร้อมกัน (ข้อความ + ภาพ + คำให้การ) — ทุกช่องไม่บังคับ'));
+    box.append(head);
+    // ข้อความ
+    const s1 = el('section', 'intake-src');
+    s1.append(el('div', 'intake-src-t', '1. ข้อความ'), el('div', 'small text-secondary mb-1', 'วางคำร้องทุกข์ / บันทึกประจำวัน / ข้อความแชต / อีเมล / สรุปเหตุ ที่ได้รับ'));
+    const ta = el('textarea', 'form-control intake-text');
+    ta.rows = 8;
+    ta.placeholder = 'เช่น ผู้เสียหายแจ้งว่า เมื่อวันที่ ... ถูกชักชวนให้ลงทุนผ่านแอปพลิเคชัน ... โอนเงินเข้าบัญชี ... ลง ปจว. ข้อ ... เวลา ...';
+    ta.value = Intake.text;
+    ta.addEventListener('input', () => { Intake.text = ta.value; });
+    s1.append(ta);
+    // ภาพ / PDF
+    const s2 = el('section', 'intake-src');
+    s2.append(el('div', 'intake-src-t', '2. ภาพ / PDF'), el('div', 'small text-secondary mb-1', 'สแกนหรือถ่ายภาพหนังสือร้องเรียน สำเนาประจำวัน สลิปโอนเงิน ภาพแชต หนังสือรับรองบริษัท (ไม่เกิน 6 ไฟล์ · ภาพย่อให้อัตโนมัติ · ไม่เก็บไฟล์ในระบบ)'));
+    const input = el('input', 'd-none');
+    input.type = 'file';
+    input.multiple = true;
+    input.accept = '.pdf,image/*,application/pdf';
+    const drop = el('label', 'conv-drop intake-drop');
+    drop.append(el('i', 'fas fa-cloud-arrow-up fa-lg mb-1'), el('span', 'fw-bold', 'เลือกไฟล์ หรือลากมาวาง'));
+    drop.addEventListener('click', e => { e.preventDefault(); input.click(); });
+    drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('is-over'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('is-over'));
+    drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('is-over'); intakeAddFiles(e.dataTransfer.files); });
+    input.addEventListener('change', () => { intakeAddFiles(input.files); input.value = ''; });
+    const list = el('div', 'intake-files');
+    Intake.files.forEach((f, i) => {
+      const r = el('div', 'intake-file');
+      r.append(el('i', 'fas ' + (/pdf/.test(f.mimeType) ? 'fa-file-pdf' : 'fa-file-image')), el('span', '', f.name + ' · ' + Math.round(f.base64.length * 0.75 / 1024) + ' KB'));
+      const x = actionButton('btn-sm btn-outline-danger ms-auto', 'fa-xmark', '', () => { Intake.files.splice(i, 1); intakeRender(); });
+      x.title = 'เอาไฟล์นี้ออก';
+      x.setAttribute('aria-label', x.title);
+      r.append(x);
+      list.append(r);
+    });
+    s2.append(drop, input, list);
+    // คำให้การในระบบ
+    const s3 = el('section', 'intake-src');
+    s3.append(el('div', 'intake-src-t', '3. คำให้การในระบบ (เมนูสอบปากคำ)'), el('div', 'small text-secondary mb-1', 'เลือกคำให้การผู้มาแจ้ง/ผู้เสียหาย เพื่อตั้งต้นคดี — ระบบผูกคำให้การกับคดีที่สร้างให้'));
+    const sel = el('select', 'form-select form-select-sm');
+    sel.setAttribute('aria-label', 'คำให้การ');
+    const kinds = { accuser: 'ผู้กล่าวหา/ผู้เสียหาย', witness: 'พยาน', suspect: 'ผู้ต้องหา' };
+    const o0 = el('option', '', '— ไม่ใช้คำให้การ —');
+    o0.value = '';
+    sel.append(o0);
+    (Intake.testimonies || []).forEach(t => {
+      const o = el('option', '', (kinds[t.kind] || t.kind) + ': ' + (t.personName || t.title || t.id) + (t.caseId ? ' (ผูกคดี ' + t.caseId + ' แล้ว)' : t.companyId ? ' (ผูกบริษัทแล้ว)' : '') + ' · ' + String(t.updatedAt || '').replace('T', ' '));
+      o.value = t.id;
+      sel.append(o);
+    });
+    sel.value = Intake.testimonyId;
+    sel.addEventListener('change', () => { Intake.testimonyId = sel.value; });
+    s3.append(sel);
+    box.append(s1, s2, s3);
+    const go = actionButton('btn-accent fw-bold mt-3', 'fa-wand-magic-sparkles', 'ให้ AI อ่านและเติมข้อมูลคดี', intakeRead);
+    const manual = actionButton('btn-sm btn-outline-light mt-3', 'fa-keyboard', 'กรอกเองโดยไม่ใช้ AI', () => {
+      Intake.draft = { category: Intake.category || 'general', caseType: '', caseName: '', summary: Intake.text, charges: [], source: '', sourceDetail: '', occurredAt: '', place: '', damage: '',
+        dailyLog: { no: '', at: '', detail: '' }, persons: [], accounts: [], phones: [], urls: [], company: { name: '', regNo: '', address: '' }, testimonyId: Intake.testimonyId, notes: [] };
+      Intake.method = 'manual';
+      Intake.notes = [];
+      Intake.step = 'review';
+      intakeRender();
+    });
+    const row = el('div', 'd-flex flex-wrap gap-2 align-items-center');
+    row.append(go, manual);
+    box.append(row);
+    return box;
+  }
+
+  // ไฟล์: ภาพย่อด้านยาว ≤ 1800 px (JPEG) · PDF ส่งตามเดิม (≤ 8 MB)
+  async function intakeAddFiles(fileList) {
+    const files = [...(fileList || [])].slice(0, 6 - Intake.files.length);
+    for (const file of files) {
+      const mime = file.type || (typeof mimeFromName === 'function' ? mimeFromName(file.name) : '');
+      if (!/pdf|^image\//.test(mime)) { Swal.fire({ icon: 'warning', title: 'รองรับ PDF และภาพ', text: file.name }); continue; }
+      if (/pdf/.test(mime) && file.size > 8 * 1024 * 1024) { Swal.fire({ icon: 'warning', title: 'PDF ใหญ่เกิน 8 MB', text: file.name }); continue; }
+      try {
+        const b64 = /pdf/.test(mime) ? await readFileBase64(file) : await intakeShrinkImage(file);
+        Intake.files.push({ name: file.name, mimeType: /pdf/.test(mime) ? 'application/pdf' : 'image/jpeg', base64: b64 });
+      } catch (e) {
+        Swal.fire({ icon: 'warning', title: 'อ่านไฟล์ไม่ได้', text: file.name });
+      }
+    }
+    intakeRender();
+  }
+  function intakeShrinkImage(file) {
+    return new Promise((res, rej) => {
+      const url = URL.createObjectURL(file);
+      const im = new Image();
+      im.onload = () => {
+        const s = Math.min(1, 1800 / Math.max(im.naturalWidth, im.naturalHeight));
+        const c = document.createElement('canvas');
+        c.width = Math.round(im.naturalWidth * s);
+        c.height = Math.round(im.naturalHeight * s);
+        const g = c.getContext('2d');
+        g.fillStyle = '#fff';
+        g.fillRect(0, 0, c.width, c.height);
+        g.drawImage(im, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        res(c.toDataURL('image/jpeg', 0.85).split(',')[1]);
+      };
+      im.onerror = () => { URL.revokeObjectURL(url); rej(new Error('เปิดภาพไม่ได้')); };
+      im.src = url;
+    });
+  }
+
+  async function intakeRead() {
+    if (!Intake.text.trim() && !Intake.files.length && !Intake.testimonyId) return Swal.fire({ icon: 'warning', title: 'ใส่ข้อความ ไฟล์ หรือเลือกคำให้การก่อน' });
+    showLoader(true);
+    try {
+      const res = await callApi('apiCaseIntakeRead', { text: Intake.text, files: Intake.files.map(f => ({ mimeType: f.mimeType, base64: f.base64 })), testimonyId: Intake.testimonyId, category: Intake.category });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'อ่านข้อมูลไม่สำเร็จ');
+      Object.assign(Intake, { draft: res.draft, lookups: res.lookups, method: res.method, notes: res.draft.notes || [], step: 'review' });
+      intakeRender();
+      Swal.fire({ toast: true, position: 'top', icon: res.method === 'AI' ? 'success' : 'info', timer: 2600, showConfirmButton: false, title: res.message });
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ---------- 2) ตรวจ/แก้ร่างคดี ---------- */
+  const INTAKE_ROLES = ['ผู้เสียหาย / ผู้กล่าวหา', 'ผู้ต้องหา / ผู้ถูกกล่าวหา', 'พยาน', 'เจ้าของบัญชี', 'เจ้าของบัญชีม้า', 'ผู้รับผลประโยชน์', 'แอดมิน / ผู้ดูแลเว็บ', 'กรรมการบริษัท', 'อื่นๆ'];
+  function intakeReviewView() {
+    const D = Intake.draft;
+    const L = Intake.lookups || { caseTypes: ((Cases.lookups || {}).caseCategories || []).reduce((a, c) => a.concat(c.types.map(t => ({ type: t, category: c.key }))), []), sources: (Cases.lookups || {}).sources || [], roles: INTAKE_ROLES };
+    const box = el('div', 'intake');
+    const note = el('div', 'app-notice mb-2');
+    note.append(document.createTextNode(Intake.method === 'AI' ? 'AI อ่านข้อมูลแล้ว — ตรวจและแก้ทุกช่องก่อนสร้างคดี (AI อาจอ่านชื่อ/ตัวเลขผิด)' : Intake.method === 'manual' ? 'กรอกข้อมูลคดีเอง' : 'ดึงข้อมูลด้วยกฎของระบบ (ไม่ใช้ AI) — ตรวจและเติมข้อมูล'));
+    if ((Intake.notes || []).length) { const ul = el('ul', 'mb-0 mt-1 small'); Intake.notes.forEach(n => ul.append(el('li', '', n))); note.append(ul); }
+    box.append(note);
+    const field = (label, inp, wide) => { const l = el('label', 'intake-field' + (wide ? ' is-wide' : '')); l.append(el('span', 'small text-secondary', label), inp); return l; };
+    const input = (key, obj, ph, type) => { const i = el('input', 'form-control form-control-sm'); if (type) i.type = type; i.value = (obj || D)[key] || ''; i.placeholder = ph || ''; i.addEventListener('input', () => { (obj || D)[key] = i.value; }); return i; };
+    const area = (key, obj, rows) => { const t = el('textarea', 'form-control form-control-sm'); t.rows = rows || 3; t.value = (obj || D)[key] || ''; t.addEventListener('input', () => { (obj || D)[key] = t.value; }); return t; };
+    const select = (opts, value, on) => { const s = el('select', 'form-select form-select-sm'); opts.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o); }); s.value = value; s.addEventListener('change', () => on(s.value)); return s; };
+    // หมวด / ประเภท
+    const g1 = el('div', 'intake-grid');
+    const typeSel = select(L.caseTypes.filter(t => t.category === D.category).map(t => [t.type, t.type]), D.caseType, v => { D.caseType = v; });
+    if (!D.caseType || !L.caseTypes.some(t => t.type === D.caseType && t.category === D.category)) { D.caseType = (L.caseTypes.find(t => t.category === D.category) || {}).type || ''; typeSel.value = D.caseType; }
+    g1.append(field('หมวดคดี', select(INTAKE_CATS.slice(1), D.category, v => { D.category = v; D.caseType = ''; intakeRender(); })), field('ประเภทคดี', typeSel));
+    const sec = (title, ...nodes) => { const s = el('section', 'intake-sec'); s.append(el('div', 'intake-src-t', title), ...nodes); return s; };
+    if (D.category === 'nominee') {
+      const g = el('div', 'intake-grid');
+      g.append(field('ชื่อนิติบุคคลที่ตรวจสอบ *', input('name', D.company, 'บริษัท ... จำกัด'), true), field('เลขทะเบียนนิติบุคคล (13 หลัก)', input('regNo', D.company)), field('ที่ตั้ง', input('address', D.company), true),
+        field('เลขหนังสือ/เลขเรื่อง', input('sourceDetail')), field('เหตุโดยย่อ (บันทึกเป็นหมายเหตุของบริษัท)', area('summary', null, 4), true));
+      box.append(sec('ข้อมูลคดี', g1), sec('นิติบุคคลที่ตรวจสอบ (คดีนอมินีเริ่มจากตรวจนิติบุคคล แล้วเปิดคดีจากหน้าบริษัท)', g));
+    } else {
+      const g2 = el('div', 'intake-grid');
+      g2.append(field('ชื่อคดี / เรื่อง *', input('caseName', null, 'เช่น ฉ้อโกงขายสินค้าออนไลน์ ผู้เสียหาย นาย ก.'), true), field('เหตุโดยย่อ', area('summary', null, 5), true),
+        field('ที่มาของเรื่อง', select([['', '— ไม่ระบุ —']].concat(L.sources.map(s => [s, s])), D.source, v => { D.source = v; })), field('เลขรับเรื่อง / หนังสือ', input('sourceDetail')),
+        field('วันเวลาเกิดเหตุ', input('occurredAt')), field('สถานที่เกิดเหตุ', input('place')), field('ความเสียหาย', input('damage')),
+        field('ฐานความผิดที่น่าจะเป็น (คั่นด้วย ,)', (() => { const i = el('input', 'form-control form-control-sm'); i.value = (D.charges || []).join(', '); i.addEventListener('input', () => { D.charges = i.value.split(',').map(s => s.trim()).filter(Boolean); }); return i; })(), true));
+      const g3 = el('div', 'intake-grid');
+      g3.append(field('เลข ปจว. / ข้อ', input('no', D.dailyLog, 'เช่น ข้อ 12')), field('วันเวลาที่ลง ปจว.', input('at', D.dailyLog, '', 'datetime-local')), field('รายละเอียด ปจว.', area('detail', D.dailyLog, 2), true));
+      const g4 = el('div', 'intake-grid');
+      const lines = (key, ph) => { const t = el('textarea', 'form-control form-control-sm font-monospace'); t.rows = 2; t.placeholder = ph; t.value = (D[key] || []).join('\n'); t.addEventListener('input', () => { D[key] = t.value.split('\n').map(s => s.trim()).filter(Boolean); }); return t; };
+      g4.append(field('URL / เพจ / บัญชีโซเชียล (บรรทัดละ 1)', lines('urls', 'https://...'), true), field('เบอร์โทรที่เกี่ยวข้อง (บรรทัดละ 1)', lines('phones', '08x-xxx-xxxx'), true));
+      box.append(sec('ข้อมูลคดี', g1, g2), sec('บันทึกประจำวันรับแจ้ง (ถ้ามี — ระบบลง ปจว. ในคดีให้)', g3), sec('ช่องทางที่เกี่ยวข้อง', g4));
+    }
+    // บุคคล
+    const persons = el('div', 'intake-rows');
+    (D.persons || []).forEach((p, i) => {
+      const r = el('div', 'intake-row');
+      r.append(input('fullName', p, 'ชื่อ-สกุล'), select(INTAKE_ROLES.map(x => [x, x]), p.role || 'อื่นๆ', v => { p.role = v; }), input('idCard', p, 'เลขประจำตัวประชาชน'), input('phone', p, 'โทร'),
+        input('address', p, 'ที่อยู่'), input('detail', p, 'พฤติการณ์ / ความเกี่ยวข้อง'));
+      const x = actionButton('btn-sm btn-outline-danger', 'fa-xmark', '', () => { D.persons.splice(i, 1); intakeRender(); });
+      x.title = 'ลบบุคคลนี้';
+      x.setAttribute('aria-label', x.title);
+      r.append(x);
+      persons.append(r);
+    });
+    const addP = actionButton('btn-sm btn-outline-primary', 'fa-user-plus', 'เพิ่มบุคคล', () => { D.persons.push({ fullName: '', role: 'ผู้เสียหาย / ผู้กล่าวหา', idCard: '', phone: '', address: '', detail: '' }); intakeRender(); });
+    box.append(sec('บุคคลในคดี (' + (D.persons || []).length + ')', persons, addP));
+    // บัญชี
+    if (D.category !== 'nominee') {
+      const accs = el('div', 'intake-rows');
+      (D.accounts || []).forEach((a, i) => {
+        const r = el('div', 'intake-row is-acc');
+        r.append(input('bank', a, 'ธนาคาร (KBANK)'), input('accountNo', a, 'เลขบัญชี'), input('accountName', a, 'ชื่อบัญชี'), input('note', a, 'หมายเหตุ เช่น บัญชีที่ผู้เสียหายโอนเข้า'));
+        const x = actionButton('btn-sm btn-outline-danger', 'fa-xmark', '', () => { D.accounts.splice(i, 1); intakeRender(); });
+        x.title = 'ลบบัญชีนี้';
+        x.setAttribute('aria-label', x.title);
+        r.append(x);
+        accs.append(r);
+      });
+      const addA = actionButton('btn-sm btn-outline-primary', 'fa-plus', 'เพิ่มบัญชี', () => { D.accounts.push({ bank: '', accountNo: '', accountName: '', note: '' }); intakeRender(); });
+      box.append(sec('บัญชีธนาคารที่เกี่ยวข้อง (' + (D.accounts || []).length + ') — เข้าทะเบียนบัญชีของคดี', accs, addA));
+    }
+    const bar = el('div', 'd-flex flex-wrap gap-2 align-items-center mt-3');
+    bar.append(actionButton('btn-sm btn-outline-light', 'fa-arrow-left', 'กลับไปแหล่งข้อมูล', () => { Intake.step = 'source'; intakeRender(); }),
+      actionButton('btn-accent fw-bold ms-auto', 'fa-folder-plus', D.category === 'nominee' ? 'เพิ่มนิติบุคคลที่ตรวจสอบ' : 'สร้างคดี', intakeCreate));
+    if (D.testimonyId) bar.append(el('div', 'small text-secondary w-100', 'คำให้การ ' + D.testimonyId + ' จะผูกกับคดีที่สร้าง (ถ้ายังไม่ได้ผูก)'));
+    box.append(bar);
+    return box;
+  }
+
+  async function intakeCreate() {
+    const D = Intake.draft;
+    if (D.category === 'nominee' ? !String(D.company.name || '').trim() : !String(D.caseName || '').trim()) return Swal.fire({ icon: 'warning', title: D.category === 'nominee' ? 'ใส่ชื่อนิติบุคคล' : 'ใส่ชื่อคดี' });
+    showLoader(true);
+    try {
+      const res = await callApi('apiCaseIntakeCreate', D);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'สร้างคดีไม่สำเร็จ');
+      Cases.list = [];
+      if (res.errors && res.errors.length) await Swal.fire({ icon: 'warning', title: res.message, html: el('div', 'small text-start', res.errors.join('\n')) });
+      else Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 3200, showConfirmButton: false, title: res.message });
+      Intake.draft = null;
+      Intake.step = 'source';
+      Intake.testimonies = null;
+      if (Iv && Array.isArray(Iv.list)) Iv.list = [];
+      if (res.companyId) openCompany(res.companyId);
+      else openCase(res.caseId);
+    } catch (error) {
+      showError(error);
+    }
+  }
+</script>

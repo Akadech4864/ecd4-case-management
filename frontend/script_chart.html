@@ -1,0 +1,953 @@
+<script>
+  /* ================= ผังเส้นทางการเงิน (SVG) — SRS Module 2 Interactive Link Chart + Module 4 ================= */
+  // แบบเดียวกับผังคดีต้นแบบ (ผังเส้นทางเงินคดีฉ้อโกงลงทุนอสังหาฯ): ตัวเลขสรุปด้านบน → ผังคอลัมน์
+  //   ต้นทาง (สายลับ) → บัญชีแถวที่ 1 → แถวถัดไป / ปลายทาง (ถอนเงินสด · ยังไม่ทราบปลายทาง · เงินคืนสายลับ)
+  //   เส้นหักมุมผ่านเส้นรวม (bus) + ยอดเงินและจำนวนครั้งบนทุกเส้น ความหนาตามยอดเงิน → แตะบัญชีเพื่อเจาะดู (script_flow)
+  // สี (ผ่าน dataviz validator ทุกคู่ทั้งพื้นมืดและพื้นขาว): น้ำเงิน = เส้นเงินที่ระบุบัญชีได้, ชมพูแดง = ถอนเงินสด,
+  //   อำพัน (เส้นประ) = ยังไม่ทราบปลายทาง — ชนิดอื่นแยกด้วยรูปแบบเส้น (ประ = เงินคืนสายลับ, จุด = เงินวนกลับ) + ข้อความกำกับ
+  const MF_THEMES = {
+    dark: { canvas: '#141E27', surface: '#1A2530', ink: '#DFE8EF', ink2: '#B4C3CF', muted: '#8598A7', hair: '#2E3F4D', soft: '#243340',
+      blue: '#3987e5', red: '#d55181', amber: '#c98500', good: '#0ca30c' },
+    light: { canvas: '#FAFBFC', surface: '#FFFFFF', ink: '#13202B', ink2: '#3C4C5A', muted: '#61717F', hair: '#C3CDD6', soft: '#DCE3E9',
+      blue: '#2a78d6', red: '#c2185b', amber: '#b07800', good: '#0a7d0a' }
+  };
+  const MF_GEOM = { pad: 20, top: 52, colW: 300, gap: 230, busOff: 36, vgap: 18, rootGap: 34, line: 19 };
+  const MF_FONT = "'Sarabun','Noto Sans Thai',system-ui,sans-serif";
+  const MF_MONO = "ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace";
+  const MF_KIND_LABEL = {
+    receive: 'บัญชีรับเงินของเว็บ', payout: 'บัญชีจ่ายเงินของเว็บ', holding: 'บัญชีพัก', mule: 'บัญชีม้า', beneficiary: 'ผู้รับผลประโยชน์', other: 'บัญชีอื่น'
+  };
+  const MF_KIND_ORDER = ['receive', 'payout', 'holding', 'mule', 'beneficiary', 'other'];
+  const MF_STATUS = {
+    'ยังไม่ขอ': { text: 'ยังไม่ขอข้อมูล', cls: 'muted' },
+    'ขอแล้ว รอผล': { text: '⏳ ขอข้อมูลแล้ว', cls: 'ink2' },
+    'ได้รับข้อมูลแล้ว': { text: '✓ ได้ข้อมูลแล้ว', cls: 'good' }
+  };
+  const MoneyChart = { data: {}, filter: {}, selected: {}, editing: null, dashCase: '', zoom: {} };
+  // ตัวกรองผัง (รวมการซ่อนไว้ที่เดียว): สถานะขอข้อมูล / บทบาท / มี Statement / แสดงบัญชีที่ซ่อน / บัญชีที่ไม่ตรง = จาง หรือ เอาออก
+  const MF_STATUS_KEYS = ['ยังไม่ขอ', 'ขอแล้ว รอผล', 'ได้รับข้อมูลแล้ว'];
+  const MF_STMT_OPTIONS = [['all', 'ทั้งหมด'], ['yes', 'มี Statement แล้ว'], ['no', 'ยังไม่มี Statement']];
+  function chartFilter(hostId) {
+    if (!MoneyChart.filter[hostId]) {
+      MoneyChart.filter[hostId] = { status: new Set(MF_STATUS_KEYS), kinds: new Set(MF_KIND_ORDER), stmt: 'all', showHidden: false, mode: 'fade' };
+    }
+    return MoneyChart.filter[hostId];
+  }
+  // ตัวกรองถูกปรับจากค่าเริ่มต้นกี่ข้อ (แสดงบนปุ่ม)
+  function chartFilterCount(f) {
+    return (f.status.size < MF_STATUS_KEYS.length ? 1 : 0) + (f.kinds.size < MF_KIND_ORDER.length ? 1 : 0) + (f.stmt !== 'all' ? 1 : 0) + (f.showHidden ? 1 : 0);
+  }
+  function chartMatch(f, n) {
+    if (n.kind === 'informant') return true;
+    const status = MF_STATUS_KEYS.indexOf(n.requestStatus) !== -1 ? n.requestStatus : 'ยังไม่ขอ';
+    if (!f.status.has(status) || !f.kinds.has(n.kind)) return false;
+    if (f.stmt === 'yes' && !n.stats) return false;
+    if (f.stmt === 'no' && n.stats) return false;
+    return true;
+  }
+
+  /* ================= เครื่องมือวาด ================= */
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  function svgEl(tag, attrs, text) {
+    const node = document.createElementNS(SVG_NS, tag);
+    Object.keys(attrs || {}).forEach(k => node.setAttribute(k, attrs[k]));
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function mfMoney(n) {
+    return Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+  }
+
+  // ตัดข้อความให้พอดีความกว้าง (วัดด้วยฟอนต์จริง)
+  const mfMeasureCtx = document.createElement('canvas').getContext('2d');
+  function mfFit(text, maxWidth, font) {
+    const value = String(text || '');
+    mfMeasureCtx.font = font;
+    if (mfMeasureCtx.measureText(value).width <= maxWidth) return value;
+    let lo = 0, hi = value.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (mfMeasureCtx.measureText(value.slice(0, mid) + '…').width <= maxWidth) lo = mid; else hi = mid - 1;
+    }
+    return value.slice(0, lo) + '…';
+  }
+
+  // สไตล์ฝังในทุกภาพ (ดาวน์โหลดแล้วสีไม่เพี้ยน)
+  function mfStyle(t) {
+    return [
+      '.mf text{font-family:' + MF_FONT + '}',
+      '.mf .bg{fill:' + t.canvas + '}',
+      '.mf .nd{fill:' + t.surface + ';stroke:' + t.hair + ';stroke-width:1.4}',
+      '.mf .nd.inf{stroke:' + t.blue + ';stroke-width:1.7}',
+      '.mf .nd.hub{stroke:' + t.ink + ';stroke-width:1.8}',
+      '.mf .nd.ben{stroke:' + t.ink2 + ';stroke-width:2}',
+      '.mf .nd.cash{stroke:' + t.red + ';stroke-width:1.6}',
+      '.mf .nd.unk{stroke:' + t.amber + ';stroke-width:1.6;stroke-dasharray:6 4}',
+      '.mf .nd.back{stroke:' + t.blue + ';stroke-width:1.5;stroke-dasharray:6 4}',
+      '.mf .nd.known{stroke:' + t.blue + '}',
+      '.mf .nd.pick{stroke:' + t.amber + ';stroke-width:2.6;stroke-dasharray:none}',
+      '.mf .nd.sel{stroke:' + t.ink + ';stroke-width:2.8}',
+      '.mf .tt{font-size:13px;font-weight:600;fill:' + t.ink + '}',
+      '.mf .ts{font-size:11.5px;fill:' + t.muted + '}',
+      '.mf .tm{font-family:' + MF_MONO + ';font-size:11.5px;fill:' + t.ink2 + '}',
+      '.mf .rg{font-size:11.5px;font-weight:600;fill:' + t.muted + ';letter-spacing:.04em}',
+      '.mf .c-blue{fill:' + t.blue + '} .mf .c-red{fill:' + t.red + '} .mf .c-amber{fill:' + t.amber + '} .mf .c-good{fill:' + t.good + '}',
+      '.mf .c-muted{fill:' + t.muted + '} .mf .c-ink2{fill:' + t.ink2 + '} .mf .c-ink{fill:' + t.ink + '}',
+      '.mf .lk{fill:none;stroke-width:1.9;stroke-linejoin:round}',
+      '.mf .lk.known{stroke:' + t.blue + '} .mf .lk.cash{stroke:' + t.red + '}',
+      '.mf .lk.unk{stroke:' + t.amber + ';stroke-dasharray:7 5} .mf .lk.back{stroke:' + t.blue + ';stroke-dasharray:6 4}',
+      '.mf .lk.cyc{stroke:' + t.muted + ';stroke-dasharray:2 4} .mf .lk.other{stroke:' + t.muted + '}',
+      '.mf .lk.bus{stroke:' + t.hair + ';stroke-width:2}',
+      '.mf .jn{fill:' + t.ink2 + '}',
+      '.mf .lb{font-family:' + MF_MONO + ';font-size:12px;font-weight:600}',
+      '.mf .lbs{font-size:10.5px;fill:' + t.muted + '}',
+      '.mf .ic{fill:' + t.muted + '} .mf .ic .hole{fill:' + t.surface + '}',
+      '.mf .ic.blue{fill:' + t.blue + '} .mf .ic.red{fill:' + t.red + '} .mf .ic.amber{fill:' + t.amber + '} .mf .ic.ink{fill:' + t.ink + '}',
+      '.mf .ar-known{fill:' + t.blue + '} .mf .ar-cash{fill:' + t.red + '} .mf .ar-unk{fill:' + t.amber + '} .mf .ar-other{fill:' + t.muted + '}',
+      '.mf .hit{cursor:pointer} .mf .hit:hover .nd{stroke-width:2.6}',
+      '.mf .faded{opacity:.5} .mf .ghost{opacity:.16}',
+      '.mf .selring{fill:none;stroke:' + t.ink + ';stroke-width:2;stroke-dasharray:6 4}',
+      '.mf .seltag{font-size:11px;font-weight:700;fill:' + t.ink + '}',
+      '.mf .nd.oth{stroke:' + t.muted + ';stroke-width:1.5;stroke-dasharray:4 3}'
+    ].join('\n');
+  }
+
+  // หัวลูกศร 1 ชุดต่อภาพ (id ไม่ซ้ำกันระหว่างภาพในหน้าเดียวกัน)
+  function mfDefs(svg, prefix) {
+    const defs = svgEl('defs');
+    ['known', 'cash', 'unk', 'other'].forEach(k => {
+      const marker = svgEl('marker', { id: prefix + k, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 8, markerHeight: 8, markerUnits: 'userSpaceOnUse', orient: 'auto' });
+      marker.append(svgEl('path', { d: 'M0,0 L10,5 L0,10 z', class: 'ar-' + k }));
+      defs.append(marker);
+    });
+    svg.append(defs);
+  }
+  const mfArrow = (prefix, cls) => 'url(#' + prefix + (cls === 'back' ? 'known' : cls === 'cyc' ? 'other' : cls) + ')';
+
+  // ไอคอน 20x20 (วาดตรง ไม่ใช้ <use> เพื่อให้ดาวน์โหลดเป็นไฟล์เดี่ยวได้)
+  function mfIcon(kind, x, y, cls) {
+    const g = svgEl('g', { class: 'ic ' + (cls || ''), transform: 'translate(' + x + ',' + y + ')' });
+    const add = (tag, attrs) => g.append(svgEl(tag, attrs));
+    if (kind === 'person') {
+      add('circle', { cx: 10, cy: 6.4, r: 4.3 });
+      add('path', { d: 'M1.6,20 a8.4,8.8 0 0 1 16.8,0 z' });
+    } else if (kind === 'company') {
+      add('rect', { x: 1.5, y: 4, width: 11, height: 16 });
+      add('rect', { x: 13.5, y: 9, width: 5, height: 11 });
+      [[3.6, 6.4], [8, 6.4], [3.6, 10.8], [8, 10.8], [3.6, 15.2], [8, 15.2], [14.8, 11.4], [14.8, 15.4]].forEach(p =>
+        add('rect', { x: p[0], y: p[1], width: 2.4, height: 2.4, class: 'hole' }));
+    } else if (kind === 'bank') {
+      add('path', { d: 'M10,1 L19.4,7 L0.6,7 z' });
+      add('rect', { x: 0.6, y: 8.4, width: 18.8, height: 1.9 });
+      [2.6, 8.8, 15].forEach(px => add('rect', { x: px, y: 11.4, width: 2.5, height: 6 }));
+      add('rect', { x: 0.2, y: 18.4, width: 19.6, height: 2.1 });
+    } else if (kind === 'atm') {
+      add('rect', { x: 2.2, y: 1.4, width: 15.6, height: 17.4, rx: 1.6 });
+      add('rect', { x: 4.4, y: 3.6, width: 11.2, height: 6.4, class: 'hole' });
+      add('rect', { x: 5.6, y: 12, width: 8.8, height: 1.7, class: 'hole' });
+      add('rect', { x: 5.6, y: 15, width: 5.4, height: 1.5, class: 'hole' });
+    } else if (kind === 'cash') {
+      add('rect', { x: 0.8, y: 4.6, width: 18.4, height: 11.6, rx: 1.4 });
+      add('circle', { cx: 10, cy: 10.4, r: 3.1, class: 'hole' });
+    } else if (kind === 'secret') {
+      add('path', { d: 'M3,7.2 L5,2 L15,2 L17,7.2 z' });
+      add('rect', { x: 0.8, y: 7, width: 18.4, height: 1.8 });
+      add('circle', { cx: 10, cy: 11.6, r: 3.6 });
+      add('path', { d: 'M2.4,20 a7.6,6.6 0 0 1 15.2,0 z' });
+    } else {
+      add('circle', { cx: 10, cy: 10, r: 8.8 });
+      add('path', { d: 'M7.2,7.6 a2.9,2.9 0 1 1 4.4,2.4 c-0.9,0.6 -1.3,1 -1.3,2.2 v0.6 h-1.9 v-0.8 c0,-1.7 0.7,-2.4 1.6,-3 a1.1,1.1 0 1 0 -1.7,-0.9 z', class: 'hole' });
+      add('rect', { x: 8.6, y: 14, width: 2.2, height: 2.2, class: 'hole' });
+    }
+    return g;
+  }
+
+  const mfIsCompany = name => /บจก|บริษัท|หจก|ห้างหุ้นส่วน|จำกัด|CO\.|LTD|COMPANY|CORP/i.test(String(name || ''));
+
+  /* ================= โหลด / วาด ================= */
+  // hostId = กล่องที่จะวาด (caseChart ในหน้าคดี, dashChart ในหน้าภาพรวม)
+  async function loadMoneyChart(hostId, caseId) {
+    const host = document.getElementById(hostId);
+    if (!host || !caseId) return;
+    if (!MoneyChart.data[hostId] || MoneyChart.data[hostId].caseId !== caseId) {
+      host.replaceChildren(el('div', 'empty-state', 'กำลังโหลดผังเส้นทางการเงิน...'));
+      if (hostId === 'caseChart') { closeAccountFlow(); MoneyChart.selected.caseChart = ''; }
+    }
+    try {
+      // ผังที่มากับข้อมูลคดี (apiGetCase) ใช้ได้ทันที ไม่ต้องเรียกเซิร์ฟเวอร์ซ้ำ
+      const pre = hostId === 'caseChart' && Cases.detail && Cases.detail.moneyChart && Cases.detail.moneyChart.caseId === caseId ? Cases.detail.moneyChart : null;
+      if (pre) Cases.detail.moneyChart = null;
+      const result = pre || await callApi('apiGetMoneyChart', caseId);
+      if (!result || !result.success) {
+        host.replaceChildren(el('div', 'empty-state', result ? result.message : 'โหลดผังไม่สำเร็จ'));
+        return;
+      }
+      MoneyChart.data[hostId] = result;
+      renderMoneyChart(hostId);
+      // เปิดรายละเอียดบัญชีค้างไว้ -> โหลดใหม่ให้ตรงข้อมูลล่าสุด
+      if (hostId === 'caseChart' && Flow.accountId && result.nodes.some(n => n.id === Flow.accountId)) openAccountFlow(hostId, Flow.accountId, '', true);
+      else if (hostId === 'caseChart' && Flow.accountId) closeAccountFlow();
+    } catch (error) {
+      host.replaceChildren(el('div', 'empty-state', error && error.message ? error.message : String(error)));
+    }
+  }
+
+  function renderMoneyChart(hostId) {
+    const data = MoneyChart.data[hostId];
+    const host = document.getElementById(hostId);
+    const inCase = hostId === 'caseChart';
+    const accounts = data.nodes.filter(n => n.kind !== 'informant');
+    const f = chartFilter(hostId);
+
+    // แถบเครื่องมือ: ปุ่มหลักปุ่มเดียว (นำเข้า Statement) + ตัวกรอง + ดาวน์โหลด
+    const bar = el('div', 'd-flex flex-wrap gap-2 align-items-center mb-3');
+    if (inCase && data.canEdit) {
+      bar.append(actionButton('btn-sm btn-accent fw-bold', 'fa-file-import', 'เพิ่มไฟล์ Statement จากธนาคาร', openStatementImport));
+      bar.append(actionButton('btn-sm btn-outline-light', 'fa-plus', 'เพิ่มบัญชีเอง', () => openChartAccountForm(hostId, null, [])));
+    }
+    if (accounts.length) bar.append(renderChartFilter(hostId, accounts));
+    if (accounts.length) {
+      const dl = el('div', 'dropdown ms-auto');
+      const toggle = actionButton('btn-sm btn-outline-light dropdown-toggle', 'fa-download', 'ดาวน์โหลดผัง', () => {});
+      toggle.setAttribute('data-bs-toggle', 'dropdown');
+      const menu = el('ul', 'dropdown-menu dropdown-menu-end');
+      [['png', 'ภาพ PNG พื้นขาว (แนบรายงาน)'], ['svg', 'ไฟล์ SVG พื้นขาว (ขยายได้ไม่แตก)'], ['png-dark', 'ภาพ PNG พื้นมืด (เหมือนบนจอ)']].forEach(([fmt, label]) => {
+        const li = el('li');
+        const a = el('button', 'dropdown-item', label);
+        a.type = 'button';
+        a.addEventListener('click', () => downloadMoneyChart(hostId, fmt));
+        li.append(a);
+        menu.append(li);
+      });
+      // ส่งออกให้ i2 Analyst's Notebook (script_i2export)
+      const sep = el('li');
+      sep.append(el('hr', 'dropdown-divider'));
+      menu.append(sep);
+      [['anx', 'i2 Analyst\'s Notebook (.anx)'], ['csv', 'ตารางเส้นเงินสำหรับ i2 / Excel (.csv)']].forEach(([fmt, label]) => {
+        const li = el('li');
+        const a = el('button', 'dropdown-item', label);
+        a.type = 'button';
+        a.addEventListener('click', () => exportChartI2(hostId, fmt));
+        li.append(a);
+        menu.append(li);
+      });
+      dl.append(toggle, menu);
+      bar.append(dl);
+    }
+
+    if (!accounts.length) {
+      const empty = el('div', 'empty-state');
+      empty.append(el('div', '', 'ยังไม่มีบัญชีในคดีนี้'),
+        el('div', 'small mt-1', 'บันทึกฝาก/ถอนของสายลับ (ระบบเพิ่มบัญชีเว็บลงผังให้เอง) หรือกด "เพิ่มไฟล์ Statement จากธนาคาร" เมื่อได้ไฟล์ Excel จากธนาคาร'));
+      host.replaceChildren(bar, inCase ? renderImportHowTo(true) : el('span'), empty);
+      return;
+    }
+
+    const opts = { showHidden: f.showHidden, match: n => chartMatch(f, n), mode: f.mode, selected: MoneyChart.selected[hostId] || '', theme: uiTheme(), prefix: hostId + '-' };
+    const svg = buildMoneyFlowSvg(data, opts, (id, focus) => onChartPick(hostId, id, focus));
+    const canvas = el('div', 'mf-canvas');
+    canvas.append(svg);
+    const zoomWrap = withZoom(canvas, svg, hostId + ':' + data.caseId);
+    // คำอธิบายวิธีอ่านผัง/สัญลักษณ์ ย้ายไปแถบคำแนะนำด้านขวา (กล่องกลางให้สะอาด)
+    host.replaceChildren(bar, renderMoneyKpis(data, opts), zoomWrap);
+    zoomWrap.mfApply();
+  }
+
+  // เมนูตัวกรองเดียว: ติ๊กหลายข้อได้ นับจำนวนบัญชีแต่ละกลุ่ม เมนูไม่ปิดระหว่างเลือก
+  function renderChartFilter(hostId, accounts) {
+    const f = chartFilter(hostId);
+    const wrap = el('div', 'dropdown');
+    const n = chartFilterCount(f);
+    const toggle = actionButton('btn-sm dropdown-toggle ' + (n ? 'btn-accent' : 'btn-outline-light'), 'fa-filter', 'ตัวกรอง' + (n ? ' (' + n + ')' : ''), () => {});
+    toggle.setAttribute('data-bs-toggle', 'dropdown');
+    toggle.setAttribute('data-bs-auto-close', 'outside');
+    const menu = el('div', 'dropdown-menu p-3 mf-filter-menu');
+    const visible = accounts.filter(a => f.showHidden || !a.hidden);
+    const rerender = () => { renderMoneyChart(hostId); const t = document.querySelector('#' + hostId + ' .mf-filter-menu'); if (t) bootstrap.Dropdown.getOrCreateInstance(t.previousElementSibling).show(); };
+    const group = (title, items) => {
+      const box = el('div', 'mb-2');
+      box.append(el('div', 'small fw-bold text-secondary mb-1', title));
+      items.forEach(it => box.append(it));
+      menu.append(box);
+    };
+    const check = (label, count, checked, onChange, type, name) => {
+      const lab = el('label', 'd-flex align-items-center gap-2 small py-1 mf-filter-item');
+      const input = el('input', 'form-check-input m-0');
+      input.type = type || 'checkbox';
+      if (name) input.name = name;
+      input.checked = checked;
+      input.addEventListener('change', () => { onChange(input.checked); rerender(); });
+      lab.append(input, el('span', 'flex-grow-1', label));
+      if (count !== null && count !== undefined) lab.append(el('span', 'text-secondary', String(count)));
+      return lab;
+    };
+    const toggleSet = (set, key) => on => { if (on) set.add(key); else set.delete(key); };
+    group('สถานะขอข้อมูล', MF_STATUS_KEYS.map(k => check(MF_STATUS[k].text, visible.filter(a => (a.requestStatus || 'ยังไม่ขอ') === k).length, f.status.has(k), toggleSet(f.status, k))));
+    group('บทบาทบัญชี', MF_KIND_ORDER.filter(k => visible.some(a => a.kind === k)).map(k => check(MF_KIND_LABEL[k], visible.filter(a => a.kind === k).length, f.kinds.has(k), toggleSet(f.kinds, k))));
+    group('Statement', MF_STMT_OPTIONS.map(([k, label]) => check(label, k === 'all' ? visible.length : visible.filter(a => k === 'yes' ? a.stats : !a.stats).length, f.stmt === k, on => { if (on) f.stmt = k; }, 'radio', hostId + '-stmt')));
+    const hiddenCount = accounts.filter(a => a.hidden).length;
+    group('บัญชีที่ซ่อนไว้ (กด "ซ่อนจากผัง" หรือตัดเส้นออก)', [check('แสดงบัญชีที่ซ่อนไว้', hiddenCount, f.showHidden, on => { f.showHidden = on; })]);
+    group('บัญชีที่ไม่ตรงตัวกรอง', [
+      check('แสดงจางๆ (เห็นเส้นเงินต่อเนื่อง)', null, f.mode === 'fade', on => { if (on) f.mode = 'fade'; }, 'radio', hostId + '-mode'),
+      check('เอาออกจากผัง', null, f.mode === 'hide', on => { if (on) f.mode = 'hide'; }, 'radio', hostId + '-mode')
+    ]);
+    const reset = actionButton('btn-sm btn-outline-secondary w-100 mt-1', 'fa-rotate-left', 'ล้างตัวกรอง', () => { delete MoneyChart.filter[hostId]; renderMoneyChart(hostId); });
+    menu.append(reset);
+    wrap.append(toggle, menu);
+    return wrap;
+  }
+
+  // ตัวเลขสรุปบนสุด (แบบผังต้นแบบ)
+  function renderMoneyKpis(data, opts) {
+    const accounts = data.nodes.filter(n => n.kind !== 'informant' && (opts.showHidden || !n.hidden) && (!opts.match || opts.match(n)));
+    const withStats = accounts.filter(n => n.stats);
+    const sum = (list, f) => list.reduce((s, x) => s + (Number(f(x)) || 0), 0);
+    const deposits = data.edges.filter(e => e.kind === 'deposit');
+    const withdraws = data.edges.filter(e => e.kind === 'withdraw');
+    const webIn = sum(withStats.filter(n => n.kind === 'receive'), n => n.stats.totalIn);
+    const cash = sum(withStats, n => n.stats.atmAmount + n.stats.branchAmount) + accounts.reduce((s, n) => s + (n.otherDest || []).filter(d => d.type === 'cash').reduce((t, d) => t + (Number(d.amount) || 0), 0), 0);
+    const cashCount = sum(withStats, n => n.stats.atmCount + n.stats.branchCount) + accounts.reduce((s, n) => s + (n.otherDest || []).filter(d => d.type === 'cash').reduce((t, d) => t + (Number(d.count) || 0), 0), 0);
+    const unknown = sum(withStats, n => n.stats.unknownOut.amount);
+    const unknownAcc = sum(withStats, n => n.stats.unknownOut.accounts);
+    const balance = sum(withStats, n => n.stats.lastBalance);
+    const tiles = [
+      ['บัญชีในผัง', String(accounts.length), 'บัญชี · ได้ Statement ' + withStats.length, ''],
+      ['เงินเข้าบัญชีรับของเว็บ', webIn ? mfMoney(webIn) : '—', webIn ? 'บาท' : 'รอ Statement บัญชีรับ', ''],
+      ['ถอนเงินสด ATM / สาขา', cash ? mfMoney(cash) : '—', cash ? 'บาท · ' + cashCount + ' ครั้ง' : '', 'is-red'],
+      ['ยังไม่ทราบปลายทาง', unknown ? mfMoney(unknown) : '—', unknown ? 'บาท · ' + unknownAcc + ' บัญชี' : '', 'is-amber'],
+      ['คงเหลือในบัญชี (อายัดได้)', withStats.length ? mfMoney(balance) : '—', withStats.length ? 'บาท' : '', 'is-good'],
+      ['สายลับฝาก / ได้คืน', mfMoney(sum(deposits, e => e.amount)) + ' / ' + mfMoney(sum(withdraws, e => e.amount)), 'บาท', '']
+    ];
+    const dl = el('dl', 'mf-stats mb-3');
+    tiles.forEach(([label, value, unit, cls]) => {
+      const box = el('div', 'mf-stat ' + cls);
+      const dd = el('dd', '', value);
+      if (unit) dd.append(el('span', 'unit', unit));
+      box.append(el('dt', '', label), dd);
+      dl.append(box);
+    });
+    return dl;
+  }
+
+  // วิธีนำเข้าไฟล์ Excel ดิบ (พับได้ เปิดไว้เมื่อยังไม่มีบัญชี)
+  function renderImportHowTo(open) {
+    const box = el('details', 'mf-howto mb-3');
+    if (open) box.open = true;
+    box.append(el('summary', 'small fw-bold', 'ได้ไฟล์ Statement จากธนาคารแล้ว ทำอย่างไร? (4 ขั้น)'));
+    const ol = el('ol', 'small mb-0 mt-2');
+    ['กด "' + 'เพิ่มไฟล์ Statement จากธนาคาร' + '" แล้วเลือกไฟล์ Excel ที่ธนาคารส่งมา ใช้ไฟล์ตามที่ได้รับ ไม่ต้องแก้ไข — เลือกหลายไฟล์พร้อมกันได้ ยิ่งหลายไฟล์ ระบบยิ่งเติมชื่อคู่โอนได้ครบ',
+     'ระบบอ่านไฟล์และสรุปให้ทันที: ใครโอนเข้า โอนออกไปไหน กี่ครั้ง ยอดเท่าไร และถอนเงินสดที่ตู้/สาขาไหน (ยังไม่บันทึกจนกว่าจะกดยืนยัน)',
+     'ตรวจชื่อบัญชี ช่วงวันที่ และยอดเงิน แล้วกด "บันทึกเข้าคดี" — บัญชีนั้นเปลี่ยนเป็น "ได้รับข้อมูลแล้ว" และงานขอข้อมูลปิดให้เอง',
+     'ผังด้านล่างวาดให้เอง → แตะบัญชีเพื่อดูรายละเอียด ติ๊กบัญชีที่ควรขอข้อมูลต่อ (ระบบเรียงความสำคัญให้) กด "เพิ่มลงผัง" แล้วทำซ้ำจนถึงผู้รับเงินปลายทาง'
+    ].forEach(t => ol.append(el('li', 'mb-1', t)));
+    box.append(ol);
+    return box;
+  }
+
+  function renderMoneyLegend() {
+    const legend = el('div', 'mf-legend mt-2');
+    const t = MF_THEMES[uiTheme()];
+    const line = (color, dash, label) => {
+      const item = el('span', 'lg');
+      const svg = svgEl('svg', { width: 32, height: 10, 'aria-hidden': 'true' });
+      svg.append(svgEl('line', { x1: 1, y1: 5, x2: 31, y2: 5, stroke: color, 'stroke-width': 2, 'stroke-dasharray': dash || 'none' }));
+      item.append(svg, document.createTextNode(label));
+      legend.append(item);
+    };
+    const box = (stroke, dash, label) => {
+      const item = el('span', 'lg');
+      const svg = svgEl('svg', { width: 14, height: 14, 'aria-hidden': 'true' });
+      svg.append(svgEl('rect', { x: 1, y: 1, width: 12, height: 12, rx: 2, fill: t.surface, stroke: stroke, 'stroke-width': 1.6, 'stroke-dasharray': dash || 'none' }));
+      item.append(svg, document.createTextNode(label));
+      legend.append(item);
+    };
+    line(t.blue, '', 'เส้นเงินที่ระบุบัญชีได้ (ฝากเข้าเว็บ / โอนต่อ)');
+    line(t.red, '', 'ถอนเงินสด ATM / สาขา');
+    line(t.amber, '7 5', 'โอนต่อไปบัญชีที่ยังไม่อยู่ในผัง');
+    line(t.blue, '6 4', 'เงินคืนสายลับ (ถอนจากเว็บ)');
+    line(t.muted, '2 4', 'เงินวนกลับบัญชีเดิม');
+    box(t.blue, '', 'สายลับ');
+    box(t.hair, '', 'บัญชีธนาคาร');
+    box(t.ink2, '', 'ผู้รับผลประโยชน์');
+    box(t.amber, '6 4', 'ยังไม่ทราบ');
+    return legend;
+  }
+
+  const OTHER_DEST_ICON = { cash: '💵 ', crypto: '🪙 ', gold: '🥇 ', other: '' };
+  const OTHER_DEST_LABEL = { cash: 'ถอนเงินสด', crypto: 'แลกคริปโต', gold: 'ซื้อทองคำ', other: 'อื่นๆ' };
+
+  // รหัสจุดเปลี่ยนสภาพเงิน (ใช้กันสั่งการซ้ำ และนับว่าสั่งแล้วกี่จุด) — ตรงกับรหัสงาน CNV:<บัญชี>:<รหัส>
+  function convertKey(kind, a, b) {
+    let h = 5381;
+    const text = String(a || '') + '|' + String(b || '');
+    for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
+    return String(kind).replace(/[^0-9A-Za-z]/g, '') + '-' + h.toString(36);
+  }
+  function convertTaskCount(accountId) {
+    const tasks = (Cases.detail && Cases.detail.tasks) || [];
+    const prefix = 'CNV:' + accountId + ':';
+    const keys = tasks.filter(t => t.playbookCode && t.playbookCode.indexOf(prefix) === 0 && t.status !== 'ยกเลิก').map(t => t.playbookCode.slice(prefix.length));
+    return (leafKind, dest) => dest ? keys.filter(k => k === convertKey('M', dest.type, dest.label + '|' + (dest.place || ''))).length
+      : keys.filter(k => leafKind === 'atm' ? /^(ATM|ADM|CDM)-/.test(k) : leafKind === 'branch' ? /^BRANCH-/.test(k) : false).length;
+  }
+
+  /* ================= จัดวางผัง ================= */
+  // ต้นไม้จากซ้ายไปขวา: บัญชีแต่ละบัญชีมีพ่อหลัก 1 บัญชี (ที่เจอก่อน) เส้นอื่นวาดเป็นเส้นเสริม
+  // ลูกของบัญชี = บัญชีที่รับเงินต่อ (เรียงยอดมากก่อน) แล้วตามด้วยปลายทาง: ถอน ATM · ถอนที่สาขา · ยังไม่ทราบปลายทาง · เงินคืนสายลับ
+  function layoutMoneyFlow(data, opts) {
+    const G = MF_GEOM;
+    const nodes = data.nodes.filter(n => n.kind === 'informant' || ((opts.showHidden || !n.hidden) && (opts.mode !== 'hide' || !opts.match || opts.match(n))));
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    const edges = data.edges.filter(e => byId.has(e.from) && byId.has(e.to));
+    const byAmount = (a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0);
+    const outMap = new Map();
+    const inMap = new Map();
+    const push = (map, key, value) => { if (!map.has(key)) map.set(key, []); map.get(key).push(value); };
+    edges.filter(e => e.kind === 'transfer').forEach(e => { push(outMap, e.from, e); push(inMap, e.to, e); });
+    const deposits = edges.filter(e => e.kind === 'deposit').sort(byAmount);
+    const withdraws = new Map(edges.filter(e => e.kind === 'withdraw').map(e => [e.from, e]));
+    const placed = new Map();
+    const extra = [];
+    const roots = [];
+    const queue = [];
+    const accountBox = (node, col, edge) => {
+      const box = { id: node.id, type: 'account', node: node, col: col, edge: edge, children: [] };
+      placed.set(node.id, box);
+      queue.push(box);
+      return box;
+    };
+    const expand = () => {
+      while (queue.length) {
+        const box = queue.shift();
+        (outMap.get(box.id) || []).slice().sort(byAmount).forEach(e => {
+          if (placed.has(e.to)) { extra.push(e); return; }
+          box.children.push(accountBox(byId.get(e.to), box.col + 1, e));
+        });
+      }
+    };
+    const informant = byId.get('INFORMANT');
+    if (informant && (deposits.length || withdraws.size)) {
+      const root = { id: 'INFORMANT', type: 'informant', node: informant, col: 0, children: [] };
+      placed.set(root.id, root);
+      roots.push(root);
+      deposits.forEach(e => {
+        if (placed.has(e.to)) { extra.push(e); return; }
+        root.children.push(accountBox(byId.get(e.to), 1, e));
+      });
+      expand();
+    }
+    const rootRank = n => [(inMap.get(n.id) || []).length ? 1 : 0, MF_KIND_ORDER.indexOf(n.kind), n.level || 1, n.id];
+    const compare = (a, b) => { const x = rootRank(a), y = rootRank(b); for (let i = 0; i < x.length; i++) { if (x[i] < y[i]) return -1; if (x[i] > y[i]) return 1; } return 0; };
+    let rest = nodes.filter(n => n.kind !== 'informant' && !placed.has(n.id));
+    while (rest.length) {
+      const next = rest.slice().sort(compare)[0];
+      roots.push(accountBox(next, 1, null));
+      expand();
+      rest = rest.filter(n => !placed.has(n.id));
+    }
+    // ปลายทางของแต่ละบัญชี (จาก Statement) + เงินคืนสายลับ
+    placed.forEach(box => {
+      if (box.type !== 'account') return;
+      const s = box.node.stats;
+      const dispatched = convertTaskCount(box.id);
+      const leaf = (kind, edge, lines) => {
+        const n = dispatched(kind, edge.dest);
+        box.children.push({ id: box.id + ':' + kind, type: 'leaf', kind: kind, parentId: box.id, col: box.col + 1, edge: edge,
+          lines: n ? lines.concat(['📋 สั่งการเก็บข้อมูลแล้ว ' + n + ' จุด']) : lines, children: [] });
+      };
+      if (s && s.atmAmount > 0) leaf('atm', { amount: s.atmAmount, count: s.atmCount, cls: 'cash' }, ['ถอนเงินสดตู้ ATM / ADM', s.atmCount + ' ครั้ง · ' + mfMoney(s.atmAmount) + ' บาท']);
+      if (s && s.branchAmount > 0) leaf('branch', { amount: s.branchAmount, count: s.branchCount, cls: 'cash' }, ['ถอน / โอนที่สาขา', s.branchCount + ' ครั้ง · ' + mfMoney(s.branchAmount) + ' บาท']);
+      if (s && s.unknownOut.amount > 0) {
+        leaf('unknown', { amount: s.unknownOut.amount, count: s.unknownOut.count, cls: 'unk' }, ['ยังไม่ทราบปลายทาง',
+          'โอนต่อ ' + s.unknownOut.accounts + ' บัญชีที่ยังไม่อยู่ในผัง' + (s.unknownOut.network ? ' (ยอดสูง ' + s.unknownOut.network + ')' : ''),
+          'แตะเพื่อเลือกบัญชีที่ควรขอข้อมูลต่อ']);
+      }
+      (box.node.otherDest || []).forEach((d, k) => {
+        const cash = d.type === 'cash';
+        leaf('manual' + k, { amount: d.amount, count: d.count, cls: cash ? 'cash' : 'other', evidence: 'บันทึกเอง' + (d.note ? ' — ' + d.note : ''), dest: d },
+          [(OTHER_DEST_ICON[d.type] || '') + (d.label || (cash ? 'ถอนเงินสด' : 'ปลายทางอื่น')), (d.count ? d.count + ' ครั้ง · ' : '') + mfMoney(d.amount) + ' บาท' + (d.place ? ' · ' + d.place : '')]);
+      });
+      const back = withdraws.get(box.id);
+      if (back) leaf('back', { amount: back.amount, count: back.count, cls: 'back' }, ['เงินคืนสายลับ (ถอนจากเว็บ)', back.count + ' ครั้ง · ' + mfMoney(back.amount) + ' บาท']);
+    });
+
+    // ความสูงการ์ด + ความสูงกลุ่ม แล้ววางจากบนลงล่าง (บัญชีอยู่แนวเดียวกับลูกตัวแรก)
+    const cardLines = box => {
+      if (box.type === 'leaf') return box.lines.length;
+      if (box.type === 'informant') return 3;
+      return accountCardLines(box.node).length + 1;
+    };
+    const measure = box => {
+      box.h = 16 + cardLines(box) * G.line + 4;
+      box.children.forEach(measure);
+      const kids = box.children.reduce((s, c) => s + c.blockH, 0) + Math.max(0, box.children.length - 1) * G.vgap;
+      box.blockH = Math.max(box.h, kids);
+    };
+    const place = (box, top) => {
+      box.x = G.pad + box.col * (G.colW + G.gap);
+      box.y = top;
+      box.cy = top + Math.min(box.h / 2, 30);
+      let t = top;
+      box.children.forEach(c => { place(c, t); t += c.blockH + G.vgap; });
+    };
+    let top = G.top;
+    roots.forEach(r => { measure(r); place(r, top); top += r.blockH + G.rootGap; });
+    let maxCol = 0;
+    const all = [];
+    const walk = box => { all.push(box); maxCol = Math.max(maxCol, box.col); box.children.forEach(walk); };
+    roots.forEach(walk);
+    const maxAmount = Math.max(1, ...all.filter(b => b.edge).map(b => Number(b.edge.amount) || 0), ...extra.map(e => Number(e.amount) || 0));
+    return {
+      roots: roots, all: all, extra: extra, placed: placed, maxAmount: maxAmount,
+      width: G.pad * 2 + (maxCol + 1) * G.colW + maxCol * G.gap,
+      height: top - G.rootGap + G.pad,
+      cols: maxCol + 1
+    };
+  }
+
+  // บรรทัดในการ์ดบัญชี (ไม่รวมบรรทัดชื่อ)
+  function accountCardLines(n) {
+    const lines = [{ text: n.label + (n.bankLabel ? ' · ' + n.bankLabel.replace(/^ธนาคาร/, '') : ''), cls: 'tm' }];
+    const status = MF_STATUS[n.requestStatus] || MF_STATUS['ยังไม่ขอ'];
+    lines.push({ text: (n.roles.length ? n.roles.join(', ') : MF_KIND_LABEL[n.kind]) + ' · แถว ' + n.level, cls: 'ts', right: status.text, rightCls: 'c-' + status.cls });
+    const s = n.stats;
+    if (s) {
+      lines.push({ text: 'เข้า ' + mfMoney(s.totalIn) + '   ออก ' + mfMoney(s.totalOut), cls: 'tm' });
+      lines.push({ text: 'คงเหลือ ' + mfMoney(s.lastBalance) + ' บาท · ' + s.dateFrom + '–' + s.dateTo, cls: 'ts' });
+      if (s.otherIn.amount > 0) {
+        lines.push({ text: 'รับจากต้นทางอื่น ' + s.otherIn.accounts + ' บัญชี' + (s.otherIn.players ? ' (ผู้เล่น ' + s.otherIn.players + ')' : '') + ' · ' + mfMoney(s.otherIn.amount), cls: 'ts c-blue' });
+      }
+    } else {
+      lines.push({ text: 'ยังไม่มี Statement — แตะเพื่อนำเข้า / ดูรายละเอียด', cls: 'ts c-amber' });
+    }
+    if (n.hidden) lines.push({ text: '(ซ่อนอยู่)', cls: 'ts' });
+    return lines;
+  }
+
+  // ข้อความเมื่อชี้ที่เส้น: ยอด จำนวนครั้ง และที่มาของตัวเลข
+  function edgeTip(e) {
+    const parts = [];
+    if (Number(e.amount)) parts.push(mfMoney(e.amount) + ' บาท');
+    if (e.count) parts.push(e.count + ' ครั้ง');
+    return parts.join(' · ') + (e.evidence ? '\nที่มา: ' + e.evidence : e.cls === 'cash' ? '\nที่มา: Statement ของบัญชีต้นทาง (ช่องทาง ATM/สาขา)' : e.cls === 'unk' ? '\nที่มา: Statement ของบัญชีต้นทาง (คู่โอนที่ยังไม่อยู่ในผัง)' : '');
+  }
+
+  /* ================= ซูม / เลื่อนผัง ================= */
+  // เริ่มต้นย่อให้พอดีกรอบ (เห็นทุกเส้น) · ปุ่ม − / + / 100% / พอดีจอ · Ctrl + ล้อเมาส์ = ซูมตรงตำแหน่งเมาส์ · ลากพื้นผังเพื่อเลื่อน
+  // จำระดับซูมต่อผัง (key) ไว้จนกว่าจะกด "พอดีจอ"
+  function withZoom(canvas, svg, key) {
+    const W = Number(svg.getAttribute('width'));
+    const H = Number(svg.getAttribute('height'));
+    const state = MoneyChart.zoom[key] || (MoneyChart.zoom[key] = { mode: 'fit', z: 1 });
+    const wrap = el('div', 'mf-zoomwrap');
+    const bar = el('div', 'mf-zoombar');
+    const label = el('button', 'btn btn-sm btn-dark mf-zoomlabel');
+    label.type = 'button';
+    label.title = 'ขนาดจริง 100%';
+    const fitZoom = () => {
+      const cw = Math.max(200, canvas.clientWidth - 10);
+      const ch = Math.max(260, Math.min(window.innerHeight * 0.78, 2000) - 10);
+      return Math.min(1, cw / W, ch / H);
+    };
+    const apply = (z, anchor) => {
+      const zoom = Math.max(0.15, Math.min(3, z));
+      const before = state.z || 1;
+      // จุดอ้างอิง (ตำแหน่งเมาส์ หรือกลางกรอบ) ให้อยู่ที่เดิมหลังซูม
+      const ax = anchor ? anchor.x : canvas.clientWidth / 2;
+      const ay = anchor ? anchor.y : canvas.clientHeight / 2;
+      const cx = (canvas.scrollLeft + ax) / before;
+      const cy = (canvas.scrollTop + ay) / before;
+      svg.style.width = Math.round(W * zoom) + 'px';
+      svg.style.height = Math.round(H * zoom) + 'px';
+      state.z = zoom;
+      canvas.scrollLeft = cx * zoom - ax;
+      canvas.scrollTop = cy * zoom - ay;
+      label.textContent = Math.round(zoom * 100) + '%';
+    };
+    const btn = (icon, title, fn) => {
+      const b = el('button', 'btn btn-sm btn-dark');
+      b.type = 'button';
+      b.title = title;
+      b.setAttribute('aria-label', title);
+      b.append(el('i', 'fas ' + icon));
+      b.addEventListener('click', fn);
+      return b;
+    };
+    bar.append(
+      btn('fa-magnifying-glass-minus', 'ย่อ', () => { state.mode = 'manual'; apply(state.z / 1.25); }),
+      label,
+      btn('fa-magnifying-glass-plus', 'ขยาย', () => { state.mode = 'manual'; apply(state.z * 1.25); }),
+      btn('fa-expand', 'พอดีจอ (เห็นทุกเส้น)', () => { state.mode = 'fit'; apply(fitZoom()); canvas.scrollLeft = 0; canvas.scrollTop = 0; }));
+    label.addEventListener('click', () => { state.mode = 'manual'; apply(1); });
+    canvas.addEventListener('wheel', ev => {
+      if (!ev.ctrlKey && !ev.metaKey) return;
+      ev.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      state.mode = 'manual';
+      apply(state.z * Math.pow(1.0015, -ev.deltaY), { x: ev.clientX - rect.left, y: ev.clientY - rect.top });
+    }, { passive: false });
+    // ลากเพื่อเลื่อน (ลากเกิน 4px ไม่นับเป็นการแตะบัญชี)
+    let drag = null;
+    canvas.addEventListener('pointerdown', ev => {
+      if (ev.button !== 0) return;
+      drag = { x: ev.clientX, y: ev.clientY, sl: canvas.scrollLeft, st: canvas.scrollTop, moved: false };
+    });
+    canvas.addEventListener('pointermove', ev => {
+      if (!drag) return;
+      const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
+      if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 5) return;
+      drag.moved = true;
+      canvas.classList.add('is-dragging');
+      canvas.scrollLeft = drag.sl - dx;
+      canvas.scrollTop = drag.st - dy;
+    });
+    const end = () => { setTimeout(() => { drag = null; }, 0); canvas.classList.remove('is-dragging'); };
+    canvas.addEventListener('pointerup', end);
+    canvas.addEventListener('pointerleave', end);
+    canvas.addEventListener('click', ev => { if (drag && drag.moved) { ev.stopPropagation(); ev.preventDefault(); } }, true);
+    wrap.append(bar, canvas);
+    wrap.mfApply = () => requestAnimationFrame(() => apply(state.mode === 'fit' ? fitZoom() : state.z));
+    if (!withZoom.resizeBound) {
+      withZoom.resizeBound = true;
+      let timer = 0;
+      window.addEventListener('resize', () => { clearTimeout(timer); timer = setTimeout(() => document.querySelectorAll('.mf-zoomwrap').forEach(w => { if (w.mfApply) w.mfApply(); }), 200); });
+    }
+    return wrap;
+  }
+
+  /* ================= วาด SVG ================= */
+  function buildMoneyFlowSvg(data, opts, onPick) {
+    const G = MF_GEOM;
+    const L = layoutMoneyFlow(data, opts);
+    const theme = MF_THEMES[opts.theme || 'dark'];
+    const svg = svgEl('svg', { class: 'mf', viewBox: '0 0 ' + L.width + ' ' + L.height, width: L.width, height: L.height, role: 'img',
+      'aria-label': 'ผังเส้นทางการเงินคดี ' + data.caseName + ' ' + (L.all.length) + ' จุด — รายละเอียดอยู่ในทะเบียนบัญชีและหน้ารายละเอียดบัญชี' });
+    svg.append(svgEl('style', {}, mfStyle(theme)));
+    mfDefs(svg, opts.prefix);
+    svg.append(svgEl('rect', { class: 'bg', x: 0, y: 0, width: L.width, height: L.height }));
+
+    // หัวคอลัมน์
+    for (let c = 0; c < L.cols; c++) {
+      const inCol = L.all.filter(b => b.col === c);
+      const hasLeaf = inCol.some(b => b.type === 'leaf');
+      const hasAcc = inCol.some(b => b.type === 'account');
+      const title = c === 0 && inCol.some(b => b.type === 'informant') ? 'ต้นทาง · สายลับล่อซื้อ'
+        : (hasAcc ? 'บัญชีแถวที่ ' + c + (c === 1 ? ' · บัญชีของเว็บ' : '') : '') + (hasAcc && hasLeaf ? ' / ' : '') + (hasLeaf ? 'ปลายทางของเงิน' : '');
+      svg.append(svgEl('text', { class: 'rg', x: G.pad + c * (G.colW + G.gap), y: 30 }, title));
+    }
+
+    // ไม่ตรงตัวกรอง = จางมาก / ยังไม่ขอข้อมูล = จางเล็กน้อย
+    const fade = box => {
+      const n = box.type === 'leaf' ? L.placed.get(box.parentId).node : box.node;
+      if (box.type === 'informant') return '';
+      if (opts.match && !opts.match(n)) return 'ghost';
+      return n.requestStatus === 'ยังไม่ขอ' ? 'faded' : '';
+    };
+    const width = amount => (1.6 + 3.6 * Math.sqrt(Math.max(0, Number(amount) || 0) / L.maxAmount)).toFixed(1);
+    const linkLayer = svgEl('g');
+    const labelLayer = svgEl('g');
+    const cardLayer = svgEl('g');
+    svg.append(linkLayer, cardLayer, labelLayer);
+
+    const label = (x, y, edge, cls, anchor) => {
+      if (!edge || !(Number(edge.amount) || edge.count)) return;
+      const colorCls = cls === 'unk' ? 'c-amber' : cls === 'cash' ? 'c-red' : cls === 'cyc' || cls === 'other' ? 'c-muted' : 'c-blue';
+      const parts = [];
+      if (Number(edge.amount)) parts.push(mfMoney(edge.amount));
+      if (edge.count) parts.push(edge.count + ' ครั้ง');
+      labelLayer.append(svgEl('text', { class: 'lb ' + colorCls, x: x, y: y, 'text-anchor': anchor || 'end' }, parts.join(' · ')));
+    };
+
+    // ป้ายบนเส้นแนวนอน (ชิดซ้าย) พร้อมพื้นหลังสีเดียวกับผัง
+    const labelOn = (x, y, edge, cls, anchor) => {
+      if (!edge || !(Number(edge.amount) || edge.count)) return;
+      const parts = [];
+      if (Number(edge.amount)) parts.push(mfMoney(edge.amount));
+      if (edge.count) parts.push(edge.count + ' ครั้ง');
+      const text = parts.join(' · ');
+      mfMeasureCtx.font = '600 12px ' + MF_MONO;
+      const w = mfMeasureCtx.measureText(text).width;
+      // ใต้เส้น (เหนือเส้นมักเป็นเส้นหลักของบัญชีเดียวกัน)
+      const left = anchor === 'end' ? x - w : x;
+      labelLayer.append(svgEl('rect', { class: 'bg', x: left - 3, y: y + 3, width: w + 6, height: 14, rx: 2 }));
+      labelLayer.append(svgEl('text', { class: 'lb ' + (cls === 'cyc' ? 'c-muted' : 'c-blue'), x: left, y: y + 14 }, text));
+    };
+
+    // เส้นจากพ่อ -> เส้นรวม -> ลูก
+    L.all.forEach(box => {
+      if (!box.children.length) return;
+      const x1 = box.x + G.colW;
+      const busX = x1 + G.busOff;
+      const ys = box.children.map(c => c.cy);
+      const isInformant = box.type === 'informant';
+      const trunkCls = isInformant ? 'known' : 'bus';
+      const group = svgEl('g', { class: fade(box) });
+      group.append(svgEl('path', { class: 'lk ' + trunkCls, d: 'M' + x1 + ',' + box.cy + ' H' + busX }));
+      const yMin = Math.min(box.cy, ...ys), yMax = Math.max(box.cy, ...ys);
+      if (yMax > yMin) group.append(svgEl('path', { class: 'lk ' + trunkCls, d: 'M' + busX + ',' + yMin + ' V' + yMax }));
+      box.children.forEach(c => {
+        const cls = c.type === 'leaf' ? c.edge.cls : 'known';
+        const path = svgEl('path', { class: 'lk ' + cls, d: 'M' + busX + ',' + c.cy + ' H' + (c.x - 2), 'marker-end': mfArrow(opts.prefix, cls) });
+        path.style.strokeWidth = width(c.edge && c.edge.amount);
+        if (c.edge) path.append(svgEl('title', {}, edgeTip(c.edge)));
+        const childGroup = svgEl('g', { class: fade(c) });
+        childGroup.append(path, svgEl('circle', { class: 'jn', cx: busX, cy: c.cy, r: 3.2 }));
+        group.append(childGroup);
+        label(c.x - 10, c.cy - 7, c.edge, cls);
+      });
+      linkLayer.append(group);
+    });
+
+    // เส้นเสริม: บัญชีรับเงินจากหลายต้นทาง / เงินวนกลับ
+    // แต่ละเส้นมีจุดออก จุดเข้า และช่องทางแนวตั้งของตัวเอง ไม่ทับเส้นหลัก ป้ายยอดเงินอยู่บนช่วงแนวนอนของเส้นนั้นเอง
+    const outPort = new Map(), inPort = new Map(), laneUse = new Map();
+    const nextOf = (map, key) => { const n = map.get(key) || 0; map.set(key, n + 1); return n; };
+    L.extra.forEach(e => {
+      const a = L.placed.get(e.from);
+      const b = L.placed.get(e.to);
+      if (!a || !b) return;
+      const forward = b.col > a.col;
+      const cls = forward ? 'known' : 'cyc';
+      const exitY = Math.min(a.y + a.h - 6, a.cy + 14 + nextOf(outPort, a.id) * 11);
+      const enterY = Math.max(b.cy + 14, b.y + b.h - 10 - nextOf(inPort, b.id + (forward ? 'L' : 'R')) * 11);
+      const x1 = a.x + G.colW;
+      let d, laneX;
+      if (forward) {
+        // ช่องแนวตั้งอยู่ถัดจากเส้นรวมของบัญชีต้นทาง (ไกลจากการ์ดและป้ายของคอลัมน์ปลายทาง)
+        laneX = x1 + G.busOff + 18 + (nextOf(laneUse, 'L' + a.col) % 6) * 10;
+        d = 'M' + x1 + ',' + exitY + ' H' + laneX + ' V' + enterY + ' H' + (b.x - 2);
+      } else {
+        laneX = Math.max(a.x, b.x) + G.colW + 14 + (nextOf(laneUse, 'R' + Math.max(a.col, b.col)) % 3) * 7;
+        d = 'M' + x1 + ',' + exitY + ' H' + laneX + ' V' + enterY + ' H' + (b.x + G.colW + 2);
+      }
+      const path = svgEl('path', { class: 'lk ' + cls, d: d, 'marker-end': mfArrow(opts.prefix, cls) });
+      path.style.strokeWidth = width(e.amount);
+      path.append(svgEl('title', {}, edgeTip(e)));
+      linkLayer.append(path);
+      // ป้าย: ช่วงแนวนอนสุดท้ายก่อนเข้าการ์ด (ชิดขวา ใต้เส้น) / เงินวนกลับ: ช่วงแรก
+      if (forward) labelOn(b.x - 10, enterY, e, cls, 'end');
+      else labelOn(x1 + 10, exitY, e, cls);
+    });
+    // การ์ด
+    L.all.forEach(box => cardLayer.append(drawFlowCard(box, opts, fade(box), onPick)));
+    return svg;
+  }
+
+  function drawFlowCard(box, opts, fadeCls, onPick) {
+    const G = MF_GEOM;
+    const g = svgEl('g', { class: 'hit ' + fadeCls });
+    const x = box.x, y = box.y;
+    const textX = x + 14;
+    const titleFont = '600 13px ' + MF_FONT;
+    const smallFont = '11.5px ' + MF_FONT;
+    let cls = '';
+    let icon = 'bank', iconCls = '';
+    let title = '';
+    let lines = [];
+    let tip = '';
+    if (box.type === 'informant') {
+      cls = 'inf'; icon = 'secret'; iconCls = 'blue';
+      title = 'สายลับ (ขอปกปิด)';
+      const d = box.children.reduce((s, c) => s + (Number(c.edge && c.edge.amount) || 0), 0);
+      const n = box.children.reduce((s, c) => s + (Number(c.edge && c.edge.count) || 0), 0);
+      lines = [{ text: 'ฝากเข้าบัญชีเว็บ ' + n + ' ครั้ง', cls: 'ts' }, { text: mfMoney(d) + ' บาท', cls: 'tm c-blue' }];
+      tip = 'จุดเริ่มเส้นเงินจากการล่อซื้อ (ข้อมูลสายลับปกปิด)';
+    } else if (box.type === 'leaf') {
+      cls = box.edge.cls === 'cash' ? 'cash' : box.edge.cls === 'unk' ? 'unk' : box.edge.cls === 'other' ? 'oth' : 'back';
+      icon = box.kind === 'atm' ? 'atm' : box.kind === 'branch' ? 'cash' : box.kind === 'back' ? 'secret' : box.edge.cls === 'cash' ? 'cash' : 'question';
+      iconCls = box.edge.cls === 'cash' ? 'red' : box.edge.cls === 'unk' ? 'amber' : box.edge.cls === 'other' ? '' : 'blue';
+      title = box.lines[0];
+      lines = box.lines.slice(1).map((t, i) => ({ text: t, cls: i === 0 ? 'tm' : 'ts' }));
+      tip = box.lines.join(' · ');
+    } else {
+      const n = box.node;
+      cls = n.kind === 'beneficiary' ? 'ben' : '';
+      icon = mfIsCompany(n.accountName) ? 'company' : n.accountName ? 'person' : 'bank';
+      iconCls = n.kind === 'beneficiary' ? 'ink' : '';
+      title = n.accountName || 'ไม่ทราบชื่อบัญชี';
+      lines = accountCardLines(n);
+      tip = [n.label, n.accountName, (n.roles.join(', ') || MF_KIND_LABEL[n.kind]), n.requestStatus].filter(Boolean).join(' · ');
+    }
+    const isSel = opts.selected && opts.selected === box.id;
+    if (isSel) cls += ' sel';
+    g.append(svgEl('title', {}, tip));
+    // บัญชีที่เลือกอยู่: กรอบประรอบนอก + ป้าย "กำลังดู" (คงไว้หลังปิดหน้าต่างรายละเอียด)
+    if (isSel) {
+      g.append(svgEl('rect', { class: 'selring', x: x - 6, y: y - 6, width: G.colW + 12, height: box.h + 12, rx: 8 }));
+      g.append(svgEl('text', { class: 'seltag', x: x + G.colW, y: y - 10, 'text-anchor': 'end' }, '▼ บัญชีที่เลือก'));
+    }
+    g.append(svgEl('rect', { class: 'nd ' + cls, x: x, y: y, width: G.colW, height: box.h, rx: 5 }));
+    g.append(mfIcon(icon, x + 12, y + 10, iconCls));
+    g.append(svgEl('text', { class: 'tt', x: x + 40, y: y + 25 }, mfFit(title, G.colW - 52, titleFont)));
+    lines.forEach((ln, i) => {
+      const ty = y + 25 + (i + 1) * G.line;
+      const rightW = ln.right ? (mfMeasureCtx.font = smallFont, mfMeasureCtx.measureText(ln.right).width + 8) : 0;
+      const font = ln.cls.indexOf('tm') === 0 ? '11.5px ' + MF_MONO : smallFont;
+      g.append(svgEl('text', { class: ln.cls, x: textX, y: ty }, mfFit(ln.text, G.colW - 28 - rightW, font)));
+      if (ln.right) g.append(svgEl('text', { class: 'ts ' + ln.rightCls, x: x + G.colW - 12, y: ty, 'text-anchor': 'end' }, ln.right));
+    });
+    if (onPick) {
+      g.addEventListener('click', () => {
+        if (box.type === 'account') onPick(box.id, '');
+        else if (box.type === 'leaf') onPick(box.parentId, box.kind.indexOf('manual') === 0 ? 'manual' : box.kind);
+      });
+    }
+    return g;
+  }
+
+  // แตะบนผัง: หน้าคดี = เจาะบัญชี / หน้าภาพรวม = ไปหน้าคดีแล้วเจาะบัญชีนั้น
+  function onChartPick(hostId, accountId, focus) {
+    if (hostId === 'caseChart') {
+      openAccountFlow(hostId, accountId, focus);
+      return;
+    }
+    const data = MoneyChart.data[hostId];
+    MoneyChart.selected.caseChart = accountId;
+    Flow.accountId = accountId;
+    Flow.focus = focus;
+    openCase(data.caseId);
+    Cases.tab = 'accounts';
+    Cases.stage = 'ST04';
+  }
+
+  /* ================= ดาวน์โหลดผัง ================= */
+  function downloadMoneyChart(hostId, format) {
+    const data = MoneyChart.data[hostId];
+    const theme = format === 'png-dark' ? 'dark' : 'light';
+    const f = chartFilter(hostId);
+    const opts = { showHidden: f.showHidden, match: n => chartMatch(f, n), mode: f.mode, selected: '', theme: theme, prefix: 'dl-' };
+    const svg = buildMoneyFlowSvg(data, opts, null);
+    saveSvgAs(svg, 'ผังเส้นทางเงิน_' + data.caseName, format === 'svg' ? 'svg' : 'png');
+  }
+
+  // ใช้ร่วมกับผังเจาะบัญชี: format = 'svg' | 'png'
+  function saveSvgAs(svg, baseName, format) {
+    svg.setAttribute('xmlns', SVG_NS);
+    const text = new XMLSerializer().serializeToString(svg);
+    const safeName = String(baseName).replace(/[\\/:*?"<>|]/g, '_');
+    if (format === 'svg') {
+      downloadBlob(new Blob([text], { type: 'image/svg+xml' }), safeName + '.svg');
+      return;
+    }
+    const w = Number(svg.getAttribute('width'));
+    const h = Number(svg.getAttribute('height'));
+    const scale = Math.min(2, 16000 / Math.max(w, h));
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(w * scale);
+      canvas.height = Math.round(h * scale);
+      const ctx = canvas.getContext('2d');
+      ctx.scale(scale, scale);
+      ctx.drawImage(img, 0, 0, w, h);
+      canvas.toBlob(blob => downloadBlob(blob, safeName + '.png'), 'image/png');
+    };
+    img.onerror = () => Swal.fire({ icon: 'error', title: 'สร้างภาพไม่สำเร็จ', text: 'ลองดาวน์โหลดเป็น SVG แทน' });
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(text);
+  }
+
+  function downloadBlob(blob, fileName) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  /* ================= ฟอร์มเพิ่ม/แก้บัญชีบนผัง (กรณีไม่มีไฟล์ Statement) ================= */
+  function openChartAccountForm(hostId, node, presetFrom) {
+    const data = MoneyChart.data[hostId];
+    MoneyChart.editing = { hostId: hostId, node: node };
+    const isEdit = !!node;
+    document.getElementById('chartAccountTitle').textContent = isEdit ? 'แก้เส้นเงินเข้า ' + node.label : 'เพิ่มบัญชีแถวถัดไป';
+    fillSelect('caBank', data.banks.map(b => [b.abbr, b.abbr + ' — ' + b.name]), isEdit ? node.bank : '', '— ธนาคาร —');
+    document.getElementById('caNo').value = isEdit ? node.accountNo : '';
+    document.getElementById('caName').value = isEdit ? node.accountName : '';
+    ['caBank', 'caNo'].forEach(id => { document.getElementById(id).disabled = isEdit; });
+    fillSelect('caRole', data.roles.map(r => [r, r]), isEdit ? (node.roles[0] || '') : 'บัญชีม้า', '— ไม่ระบุ —');
+    document.getElementById('caCount').value = '';
+    document.getElementById('caAmount').value = '';
+    document.getElementById('caNote').value = isEdit ? node.note : '';
+    const from = document.getElementById('caFrom');
+    const selected = isEdit ? node.linkedFrom : presetFrom;
+    from.replaceChildren(...data.nodes.filter(n => n.kind !== 'informant' && (!isEdit || n.id !== node.id)).map(n => {
+      const label = el('label', 'team-option');
+      const input = el('input', 'form-check-input me-2');
+      input.type = 'checkbox';
+      input.value = n.id;
+      input.checked = selected.includes(n.id);
+      label.append(input, document.createTextNode(n.label + (n.accountName ? ' ' + n.accountName : '') + ' (แถว ' + n.level + ')'));
+      return label;
+    }));
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('chartAccountModal')).show();
+  }
+
+  async function submitChartAccount(event) {
+    event.preventDefault();
+    const ed = MoneyChart.editing;
+    const data = MoneyChart.data[ed.hostId];
+    const form = {
+      accountId: ed.node ? ed.node.id : '',
+      bank: document.getElementById('caBank').value,
+      accountNo: document.getElementById('caNo').value,
+      accountName: document.getElementById('caName').value,
+      role: document.getElementById('caRole').value,
+      linkedFrom: [...document.querySelectorAll('#caFrom input:checked')].map(i => i.value),
+      flowCount: document.getElementById('caCount').value,
+      flowAmount: document.getElementById('caAmount').value,
+      note: document.getElementById('caNote').value
+    };
+    if (!form.accountId && (!form.bank || !form.accountNo.trim())) {
+      Swal.fire({ icon: 'warning', title: 'กรุณาเลือกธนาคารและใส่เลขบัญชี', target: document.getElementById('chartAccountModal') });
+      return;
+    }
+    showLoader(true);
+    try {
+      const result = await callApi('apiSaveChartAccount', data.caseId, form);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'บันทึกบัญชีไม่สำเร็จ');
+      bootstrap.Modal.getInstance(document.getElementById('chartAccountModal')).hide();
+      MoneyChart.selected[ed.hostId] = result.accountId;
+      Swal.fire({ icon: 'success', title: result.message, timer: 1800, showConfirmButton: false });
+      afterChartChange(ed.hostId);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // หลังแก้ข้อมูล: หน้าคดีโหลดใหม่ทั้งหมด (งานขอข้อมูลบัญชีถูกสร้าง/ปิดเอง) / หน้าภาพรวมโหลดเฉพาะผัง
+  function afterChartChange(hostId) {
+    const caseId = MoneyChart.data[hostId].caseId;
+    if (AppNav.page === 'caseDetail') loadCaseDetail();
+    else loadMoneyChart(hostId, caseId);
+  }
+
+  /* ================= หน้าภาพรวม: เลือกคดีที่จะดูผัง ================= */
+  function renderDashboardChart() {
+    const select = document.getElementById('dashChartCase');
+    const cases = (Dashboard.data && Dashboard.data.caseProgress) || [];
+    document.getElementById('dashChartSection').classList.toggle('d-none', !cases.length);
+    if (!cases.length) return;
+    const current = MoneyChart.dashCase && cases.some(c => c.caseId === MoneyChart.dashCase) ? MoneyChart.dashCase : cases[0].caseId;
+    select.replaceChildren(...cases.map(c => { const o = new Option(c.caseName, c.caseId); o.selected = c.caseId === current; return o; }));
+    MoneyChart.dashCase = current;
+    loadMoneyChart('dashChart', current);
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('chartAccountForm').addEventListener('submit', submitChartAccount);
+    document.getElementById('dashChartCase').addEventListener('change', event => {
+      MoneyChart.dashCase = event.target.value;
+      MoneyChart.selected.dashChart = '';
+      loadMoneyChart('dashChart', MoneyChart.dashCase);
+    });
+    // ผังวัดความกว้างตัวอักษรจากฟอนต์จริง -> วาดใหม่เมื่อฟอนต์โหลดเสร็จ
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => Object.keys(MoneyChart.data).forEach(id => { if (document.getElementById(id)) renderMoneyChart(id); }));
+    }
+  });
+</script>

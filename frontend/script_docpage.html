@@ -1,0 +1,572 @@
+<script>
+  /* ================= รอบ 71 ขั้น 3: หน้า "สร้าง / แปลงเอกสาร" แบบ Minimal =================
+     - docBar()      : Action Bar เดียวของทุกหน้าเอกสาร — บันทึก (Primary) · ส่งออก ▾ (Word · PDF · คัดลอกข้อความ) · เลข ไทย | อารบิก · ⋯ (คำสั่งรอง)
+                       มือถือ: ติดใต้แถบบนขณะเลื่อน เหลือ บันทึก + ส่งออก + ⋯ (ตัวเลือกเลขย้ายเข้า ⋯)
+     - คลังแบบฟอร์ม : ค้นหา + กรองหมวด + ดูตัวอย่าง (ข้อมูลสมมติ) + "สร้างเอกสารจากแบบฟอร์มนี้" — ข้อมูลแม่แบบจาก frontend/doctemplates.html
+     - ตัวกรอกแม่แบบ: ช่องกรอก (ซ้าย) + ตัวอย่างกระดาษสด (ขวา) → Word จาก apiBuildTemplateDocx · บันทึกใน "เอกสารที่เคยทำ" (kind template)
+     - ให้ AI ร่าง  : คำสั่ง/ข้อเท็จจริง + ประเภท (ให้ระบบเลือก · บันทึกข้อความทั่วไป · แม่แบบในคลัง) → apiAiDraftTemplate / apiMemoFromText (ขั้น 4) */
+
+  /* ---------- Action Bar ---------- */
+  const DOC_EXPORT_DEFAULT = [['word', 'fa-file-word', 'Word (.docx)'], ['pdf', 'fa-file-pdf', 'PDF (พิมพ์ / บันทึกเป็น PDF)'], ['copy', 'fa-copy', 'คัดลอกข้อความ']];
+  // o = { save, saveLabel, exports: { word, pdf, copy } | [[icon, label, fn], ...], digits: { value, options: [[v, label]], onChange }, more: [[icon, label, fn, cls] | '-'], end: node }
+  function docBar(o) {
+    const bar = el('div', 'doc-bar');
+    bar.setAttribute('role', 'toolbar');
+    bar.setAttribute('aria-label', 'คำสั่งเอกสาร');
+    if (o.save) {
+      const save = actionButton('btn-primary fw-bold', 'fa-floppy-disk', o.saveLabel || 'บันทึก', o.save);
+      save.classList.add('doc-bar-save');
+      bar.append(save);
+    }
+    const ex = Array.isArray(o.exports) ? o.exports
+      : DOC_EXPORT_DEFAULT.filter(([k]) => o.exports && o.exports[k]).map(([k, icon, label]) => [icon, label, o.exports[k]]);
+    if (ex.length) bar.append(docMenu(o.save ? 'btn-outline-primary' : 'btn-primary fw-bold', 'fa-file-export', 'ส่งออก', ex, false));
+    let digitItems = [];
+    if (o.digits && (o.digits.options || []).length > 1) {
+      const seg = docSeg(o.digits.options, o.digits.value, o.digits.onChange, 'ตัวเลขในเอกสาร');
+      seg.classList.add('doc-bar-digits');
+      const wrap = el('div', 'doc-bar-digit-wrap');
+      wrap.append(el('span', 'small text-secondary', 'เลข'), seg);
+      bar.append(wrap);
+      digitItems = o.digits.options.map(([v, label]) => ['fa-hashtag', 'ตัวเลข: ' + label + (v === o.digits.value ? ' ✓' : ''), () => { o.digits.onChange(v); docSegSet(seg, v); }, 'doc-mobile-only']);
+    }
+    const more = (o.more || []).filter(Boolean);
+    const onlyMobile = !more.length && digitItems.length > 0;
+    if (digitItems.length) more.unshift(...digitItems, ...(more.length ? ['-m'] : []));
+    if (more.length) {
+      const m = docMenu('btn-outline-light', 'fa-ellipsis', '', more, true);
+      if (onlyMobile) m.classList.add('doc-mobile-only'); // มีแต่ตัวเลือกเลข (ซึ่งจอใหญ่แสดงที่แถบอยู่แล้ว) → ซ่อน ⋯ บนจอใหญ่
+      m.querySelector('.dropdown-toggle').setAttribute('aria-label', 'คำสั่งอื่น');
+      m.querySelector('.dropdown-toggle').title = 'คำสั่งอื่น';
+      bar.append(m);
+    }
+    if (o.end) bar.append(o.end);
+    return bar;
+  }
+  function docMenu(cls, icon, text, items, end) {
+    const wrap = el('div', 'dropdown doc-menu');
+    const toggle = actionButton(cls + ' dropdown-toggle', icon, text, () => {});
+    if (!text) toggle.querySelector('i').classList.remove('me-1');
+    toggle.setAttribute('data-bs-toggle', 'dropdown');
+    toggle.setAttribute('aria-expanded', 'false');
+    const menu = el('ul', 'dropdown-menu' + (end ? ' dropdown-menu-end' : ''));
+    items.forEach(it => {
+      const li = el('li');
+      if (it === '-' || it === '-m') { if (it === '-m') li.className = 'doc-mobile-only'; li.append(el('hr', 'dropdown-divider')); menu.append(li); return; }
+      const [ic, label, fn, extra] = it;
+      if (extra) li.className = extra;
+      const b = el('button', 'dropdown-item' + (/danger/.test(extra || '') ? ' text-danger' : ''));
+      b.type = 'button';
+      b.append(el('i', 'fas ' + ic + ' me-2'), document.createTextNode(label));
+      b.addEventListener('click', fn);
+      li.append(b);
+      menu.append(li);
+    });
+    wrap.append(toggle, menu);
+    return wrap;
+  }
+  // ตัวเลือกแบบปุ่มติดกัน (Segmented Control)
+  function docSeg(options, value, onChange, label) {
+    const seg = el('div', 'doc-seg');
+    seg.setAttribute('role', 'group');
+    if (label) seg.setAttribute('aria-label', label);
+    options.forEach(([v, text]) => {
+      const b = el('button', 'doc-seg-b', text);
+      b.type = 'button';
+      b.dataset.v = v;
+      b.addEventListener('click', () => { if (b.classList.contains('is-on')) return; docSegSet(seg, v); onChange(v); });
+      seg.append(b);
+    });
+    docSegSet(seg, value);
+    return seg;
+  }
+  function docSegSet(seg, v) {
+    seg.querySelectorAll('.doc-seg-b').forEach(b => { const on = b.dataset.v === v; b.classList.toggle('is-on', on); b.setAttribute('aria-pressed', String(on)); });
+  }
+
+  async function docCopy(text) {
+    const s = String(text || '').replace(/​/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (!s) return Swal.fire({ icon: 'warning', title: 'ยังไม่มีข้อความ' });
+    try {
+      await navigator.clipboard.writeText(s);
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1500, showConfirmButton: false, title: 'คัดลอกข้อความแล้ว' });
+    } catch (e) {
+      Swal.fire({ title: 'คัดลอกข้อความ', input: 'textarea', inputValue: s, width: 760, confirmButtonText: 'ปิด' });
+    }
+  }
+  // พิมพ์ / บันทึกเป็น PDF เฉพาะหน้ากระดาษที่ส่งมา (ใช้กติกาพิมพ์ของ #cmdPrintHost: A4 ไม่มีขอบเครื่องพิมพ์)
+  function docPrint(container) {
+    if (!container || !container.children.length) return Swal.fire({ icon: 'warning', title: 'ยังไม่มีหน้ากระดาษให้พิมพ์' });
+    const old = document.getElementById('cmdPrintHost');
+    if (old) old.remove();
+    const host = el('div', 'doc-print');
+    host.id = 'cmdPrintHost';
+    const copy = container.cloneNode(true);
+    copy.removeAttribute('id');
+    copy.querySelectorAll('[id]').forEach(n => n.removeAttribute('id'));
+    copy.querySelectorAll('[contenteditable]').forEach(n => n.removeAttribute('contenteditable'));
+    copy.querySelectorAll('button, .cmd-blk-tools, .cmd-tbl-tools').forEach(n => n.remove());
+    host.append(copy);
+    document.body.append(host);
+    document.documentElement.classList.add('cmd-printing');
+    const done = () => { document.documentElement.classList.remove('cmd-printing'); host.remove(); window.removeEventListener('afterprint', done); };
+    window.addEventListener('afterprint', done);
+    setTimeout(() => { window.print(); setTimeout(done, 1500); }, 50);
+  }
+  // หน้ากระดาษตัวแก้ (บันทึกข้อความ / หนังสือภายนอก) → ใช้เป็นตัวอย่างอ่านอย่างเดียว
+  function docReadOnly(node) {
+    node.querySelectorAll('[contenteditable]').forEach(n => n.removeAttribute('contenteditable'));
+    node.querySelectorAll('button, .cmd-blk-tools, .cmd-tbl-tools, .cmd-opt-add').forEach(n => n.remove());
+    node.classList.add('doc-ro');
+    node.setAttribute('aria-readonly', 'true');
+    return node;
+  }
+
+  /* ---------- คลังแบบฟอร์ม ---------- */
+  const DocLib = { q: '', cat: '' };
+  const DOC_KIND = { form: 'แบบพิมพ์', memo: 'บันทึกข้อความ', letter: 'หนังสือภายนอก', link: 'ตัวกรอกเดิมของระบบ' };
+
+  function dtlRender() {
+    const host = document.getElementById('convEntryLibrary');
+    if (!host) return;
+    if (!host.dataset.ready) {
+      host.dataset.ready = '1';
+      const top = el('div', 'dtl-top');
+      const search = el('input', 'form-control dtl-search');
+      search.type = 'search';
+      search.placeholder = 'ค้นหาแบบฟอร์ม เช่น ยินยอม โทรศัพท์ · ฉ.7 · หมายเรียก · ตม.';
+      search.setAttribute('aria-label', 'ค้นหาแบบฟอร์ม');
+      search.value = DocLib.q;
+      search.addEventListener('input', () => { DocLib.q = search.value; dtlResults(); });
+      const chips = el('div', 'dtl-chips');
+      chips.id = 'dtlChips';
+      chips.setAttribute('role', 'group');
+      chips.setAttribute('aria-label', 'กรองตามหมวด');
+      const res = el('div', 'dtl-results');
+      res.id = 'dtlResults';
+      res.setAttribute('aria-live', 'polite');
+      top.append(search, chips);
+      host.append(top, res);
+    }
+    dtlResults();
+  }
+
+  function dtlResults() {
+    const chips = document.getElementById('dtlChips');
+    const host = document.getElementById('dtlResults');
+    if (!chips || !host) return;
+    const all = dtSearch(DocLib.q, '');
+    const count = c => all.filter(x => !c || x.cat === c).length;
+    chips.replaceChildren(...[{ key: '', title: 'ทั้งหมด', icon: 'fa-layer-group' }].concat(DT_CATEGORIES).map(c => {
+      const b = el('button', 'dtl-chip' + (DocLib.cat === c.key ? ' is-on' : ''));
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(DocLib.cat === c.key));
+      b.append(el('i', 'fas ' + c.icon + ' me-1'), document.createTextNode(c.title + ' '), el('span', 'dtl-n', String(count(c.key))));
+      b.addEventListener('click', () => { DocLib.cat = c.key; dtlResults(); });
+      return b;
+    }));
+    const list = all.filter(x => !DocLib.cat || x.cat === DocLib.cat);
+    if (!list.length) return host.replaceChildren(el('div', 'empty-state py-4', 'ไม่พบแบบฟอร์มที่ตรงกับคำค้น — ลองคำที่สั้นลง หรือเลือก "ทั้งหมด"'));
+    const groups = DT_CATEGORIES.filter(c => list.some(x => x.cat === c.key));
+    host.replaceChildren(...groups.map(c => {
+      const sec = el('section', 'dtl-group');
+      const h = el('h2', 'dtl-group-title');
+      h.append(el('span', 'dtl-group-no', c.no), document.createTextNode(c.title));
+      const grid = el('div', 'dtl-grid');
+      list.filter(x => x.cat === c.key).forEach(x => grid.append(dtlCard(x)));
+      sec.append(h, grid);
+      return sec;
+    }));
+  }
+
+  function dtlCard(x) {
+    const card = el('article', 'dtl-card');
+    const meta = el('div', 'dtl-meta');
+    meta.append(el('span', 'dtl-kind is-' + x.kind, DOC_KIND[x.kind] || x.kind));
+    if (x.code) meta.append(el('span', 'dtl-code', x.code));
+    card.append(meta, el('h3', 'dtl-title', x.title), el('p', 'dtl-desc', x.desc));
+    const acts = el('div', 'dtl-acts');
+    if (x.kind === 'link') {
+      acts.append(actionButton('btn-sm btn-outline-primary', 'fa-arrow-up-right-from-square', 'เปิดตัวกรอกของระบบ', () => dtlOpenLink(x.id)));
+    } else {
+      acts.append(actionButton('btn-sm btn-primary', 'fa-file-circle-plus', 'สร้างเอกสารจากแบบฟอร์มนี้', () => tplOpen(x.id)),
+        actionButton('btn-sm btn-link link-accent', 'fa-eye', 'ดูตัวอย่าง', () => dtlPreview(x.id)));
+    }
+    card.append(acts);
+    return card;
+  }
+
+  // ตัวอย่างหน้ากระดาษจากข้อมูลสมมติ (Placeholder) — ไม่มีข้อมูลจริง
+  function dtlPaper(id, data) {
+    const t = dtFind(id);
+    const box = el('div', 'dtl-paper');
+    if (t.kind === 'form') box.append(...dtLayout(id, data).pages.map(formPaper));
+    else if (t.kind === 'memo') box.append(docReadOnly(cmdMemoSheet({ data: dtMemo(id, data) })));
+    else if (t.kind === 'letter') { const L = dtLetter(id, data); box.append(docReadOnly(cmdSheet({ data: L, digits: L.digits }))); }
+    return box;
+  }
+
+  async function dtlPreview(id) {
+    const t = dtFind(id);
+    if (!t || t.kind === 'link') return;
+    const box = el('div', 'text-start');
+    box.append(el('div', 'small text-secondary mb-2', t.desc || ''));
+    if (t.note) box.append(el('div', 'app-notice small mb-2', t.note));
+    const pv = el('div', 'dtl-prev');
+    try { pv.append(dtlPaper(id, dtExample(id))); } catch (e) { pv.append(el('div', 'small text-danger', e.message)); }
+    box.append(el('div', 'small fw-bold mb-1', 'ตัวอย่างนี้เป็นข้อมูลสมมติ (Placeholder) — ช่องในวงเล็บเหลี่ยมคือสิ่งที่ต้องกรอก'), pv);
+    const r = await Swal.fire({ title: t.title, html: box, width: 980, showCancelButton: true, focusConfirm: false,
+      confirmButtonText: '<i class="fas fa-file-circle-plus me-1"></i>สร้างเอกสารจากแบบฟอร์มนี้', cancelButtonText: 'ปิด' });
+    if (r.isConfirmed) tplOpen(id);
+  }
+
+  async function dtlOpenLink(id) {
+    const t = dtFind(id);
+    const L = (t && t.link) || {};
+    if (L.page === 'convert') { Conv.tab = 'file'; return convNew(L.mode === 'external' ? 'external' : 'internal'); }
+    if (L.page === 'forms' && typeof newFormDoc === 'function') return newFormDoc(L.formType, '');
+    if (L.page === 'interview') return showPage('interview');
+    if (L.page === 'case-report') {
+      const r = await Swal.fire({ icon: 'info', title: t.title, text: 'ทำในหน้าออกรายงานของคดี ระบบดึงผู้ต้องหา สถานที่ และพฤติการณ์จากคดีให้ — เปิดคดีที่ต้องการ แล้วเลือก "ออกรายงาน"',
+        showCancelButton: !!AppNav.caseId, confirmButtonText: AppNav.caseId ? 'ไปหน้าออกรายงานของคดีที่เปิดอยู่' : 'ไปหน้าคดีทั้งหมด', cancelButtonText: 'ปิด' });
+      if (!r.isConfirmed) return;
+      return AppNav.caseId ? goCase('report') : showPage('cases');
+    }
+  }
+
+  /* ---------- ตัวกรอกแม่แบบ (Conv.type = 'template') ---------- */
+  function tplOpen(id, data, opts) {
+    const t = dtFind(id);
+    if (!t || t.kind === 'link') return;
+    const o = opts || {};
+    Object.assign(Conv, { type: 'template', tpl: { id: id, data: data ? JSON.parse(JSON.stringify(data)) : dtDefaults(id), title: o.title || t.title },
+      doc: null, ext: null, endorse: [], orig: null, fileName: '', savedId: o.savedId || '', savedFile: false, note: o.note || '', entryOpen: false });
+    if (AppNav.page !== 'convert') showPage('convert'); else renderConverter();
+    setTimeout(() => { const b = document.getElementById('convBody'); if (b) b.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 30);
+  }
+
+  function tplQueue() {
+    clearTimeout(Conv.tplTimer);
+    Conv.tplTimer = setTimeout(tplPreview, 300);
+    if (Conv.savedId) { clearTimeout(Conv.saveTimer); Conv.saveTimer = setTimeout(() => convSave(true), 2500); }
+  }
+
+  function tplEditor() {
+    const T = Conv.tpl;
+    const t = dtFind(T.id);
+    const cat = DT_CATEGORIES.find(c => c.key === t.cat) || {};
+    const wrap = el('div', 'tpl-ed');
+    const head = el('div', 'tpl-head');
+    const info = el('div', 'min-w-0');
+    info.append(el('div', 'small text-secondary', [cat.no ? cat.no + ' ' + cat.title : '', DOC_KIND[t.kind], t.code].filter(Boolean).join(' · ')), el('div', 'tpl-title', t.title));
+    const name = el('input', 'form-control form-control-sm tpl-name');
+    name.value = T.title;
+    name.maxLength = 120;
+    name.setAttribute('aria-label', 'ชื่อไฟล์เอกสาร');
+    name.title = 'ชื่อไฟล์เอกสาร (ใช้ตั้งชื่อไฟล์ Word และในรายการเอกสารที่เคยทำ)';
+    name.addEventListener('input', () => { T.title = name.value; tplQueue(); });
+    const nameRow = el('label', 'tpl-name-row');
+    nameRow.append(el('span', 'small text-secondary', 'ชื่อไฟล์'), name);
+    head.append(info, nameRow);
+
+    const more = [['fa-wand-magic-sparkles', 'ให้ AI ช่วยเติมจากข้อเท็จจริง', tplAiFill], '-', ['fa-flask', 'ใส่ข้อมูลตัวอย่าง (Placeholder)', tplFillExample], ['fa-eraser', 'ล้างช่องทั้งหมด', tplClear]];
+    if (t.kind === 'memo') more.push(['fa-file-lines', 'เปิดในตัวแก้บันทึกข้อความ (แก้ถ้อยคำได้อิสระ)', tplToEditor]);
+    if (t.kind === 'letter') more.push(['fa-envelope-open-text', 'เปิดในตัวแก้หนังสือภายนอก (แก้ถ้อยคำได้อิสระ)', tplToEditor]);
+    more.push(['fa-table-cells-large', 'เลือกแบบฟอร์มอื่นจากคลัง', () => convShowEntry('library')], '-', ['fa-rotate-left', 'เริ่มใหม่', convReset, 'is-danger']);
+    const bar = docBar({ save: () => convSave(false), saveLabel: Conv.savedId ? 'บันทึก' : 'บันทึกเก็บไว้',
+      exports: { word: tplDownload, pdf: tplPdf, copy: () => docCopy(dtPlainText(T.id, T.data)) },
+      digits: t.lockDigits ? null : { value: dtDigits(t, T.data), options: [['thai', 'ไทย'], ['arabic', 'อารบิก']], onChange: v => { T.data.digits = v; tplQueue(); } },
+      more: more });
+
+    const grid = el('div', 'tpl-grid');
+    const form = el('div', 'tpl-form');
+    if (t.note) form.append(el('div', 'app-notice small mb-2', t.note));
+    (t.fields || []).forEach(f => form.append(tplField(f, T.data)));
+    const right = el('div', 'tpl-right');
+    const issues = el('div');
+    issues.id = 'tplIssues';
+    const preview = el('div', 'a4-wrap tpl-preview');
+    preview.id = 'tplPreview';
+    right.append(el('div', 'small fw-bold mb-2', 'ตัวอย่างเอกสาร (ตรงกับไฟล์ Word)'), issues, preview);
+    grid.append(form, right);
+    wrap.append(head, bar, grid);
+    setTimeout(tplPreview, 0);
+    return wrap;
+  }
+
+  function tplInput(f, obj) {
+    const max = f.max || (f.type === 'long' ? 8000 : f.type === 'date' ? 60 : f.type === 'time' ? 20 : 300);
+    if (f.type === 'long') {
+      const ta = el('textarea', 'form-control form-control-sm');
+      ta.rows = Math.min(8, Math.max(3, Math.ceil(String(obj[f.k] || '').length / 70)));
+      ta.maxLength = max;
+      ta.placeholder = f.ph || '';
+      ta.value = obj[f.k] || '';
+      ta.addEventListener('input', () => { obj[f.k] = ta.value; tplQueue(); });
+      return ta;
+    }
+    const inp = el('input', 'form-control form-control-sm');
+    inp.type = 'text';
+    inp.maxLength = max;
+    inp.placeholder = f.ph || '';
+    inp.value = obj[f.k] || '';
+    inp.addEventListener('input', () => { obj[f.k] = inp.value; tplQueue(); });
+    if (f.type !== 'date') return inp;
+    // วันที่: พิมพ์เอง (เช่น ๓ ธ.ค. ๖๙) หรือเลือกจากปฏิทิน → แปลงเป็นวันที่ไทยในเอกสาร
+    const box = el('div', 'tpl-date');
+    const pick = el('input', 'form-control form-control-sm tpl-date-pick');
+    pick.type = 'date';
+    pick.setAttribute('aria-label', 'เลือกวันที่จากปฏิทิน: ' + f.label);
+    pick.title = 'เลือกจากปฏิทิน';
+    pick.addEventListener('change', () => { if (!pick.value) return; inp.value = formThaiDate(pick.value) || pick.value; obj[f.k] = inp.value; tplQueue(); });
+    box.append(inp, pick);
+    return box;
+  }
+
+  function tplField(f, d) {
+    if (f.type !== 'list') {
+      const wrap = el('label', 'tpl-field' + (f.type === 'long' ? ' is-long' : ''));
+      wrap.append(el('span', 'tpl-label', f.label + (f.req ? ' *' : '')), tplInput(f, d));
+      return wrap;
+    }
+    const box = el('fieldset', 'tpl-list');
+    const legend = el('legend', 'tpl-label', f.label + (f.req ? ' *' : '') + (f.need ? ' (อย่างน้อย ' + f.need + ')' : ''));
+    const rows = el('div', 'tpl-rows');
+    if (!Array.isArray(d[f.k])) d[f.k] = [];
+    const draw = () => {
+      rows.replaceChildren(...d[f.k].map((r, i) => {
+        const row = el('div', 'tpl-row');
+        const no = el('div', 'tpl-row-head');
+        no.append(el('span', 'small fw-bold', 'รายการที่ ' + (i + 1)));
+        const btn = (icon, tip, fn, dis) => { const b = actionButton('btn-sm btn-outline-light', icon, '', fn); b.querySelector('i').classList.remove('me-1'); b.title = tip; b.setAttribute('aria-label', tip + ' รายการที่ ' + (i + 1)); b.disabled = !!dis; return b; };
+        no.append(btn('fa-arrow-up', 'เลื่อนขึ้น', () => { d[f.k].splice(i - 1, 0, d[f.k].splice(i, 1)[0]); draw(); tplQueue(); }, i === 0),
+          btn('fa-arrow-down', 'เลื่อนลง', () => { d[f.k].splice(i + 1, 0, d[f.k].splice(i, 1)[0]); draw(); tplQueue(); }, i === d[f.k].length - 1),
+          btn('fa-xmark', 'ลบ', () => { d[f.k].splice(i, 1); draw(); tplQueue(); }));
+        const cells = el('div', 'tpl-row-cells');
+        f.cols.forEach(c => {
+          const w = el('label', 'tpl-field' + (c.type === 'long' ? ' is-long' : ''));
+          w.append(el('span', 'tpl-label', c.label), tplInput(c, r));
+          cells.append(w);
+        });
+        row.append(no, cells);
+        return row;
+      }));
+    };
+    draw();
+    const add = actionButton('btn-sm btn-outline-primary', 'fa-plus', 'เพิ่ม' + f.label.replace(/^ภาพถ่าย$/, 'ภาพ'), () => {
+      if (d[f.k].length >= (f.max || 40)) return;
+      const r = {};
+      f.cols.forEach(c => { r[c.k] = c.def || ''; });
+      d[f.k].push(r);
+      draw();
+      tplQueue();
+      const last = rows.lastElementChild && rows.lastElementChild.querySelector('input, textarea');
+      if (last) last.focus();
+    });
+    box.append(legend, rows, add);
+    return box;
+  }
+
+  function tplPreview() {
+    const host = document.getElementById('tplPreview');
+    if (!host || !Conv.tpl) return;
+    const T = Conv.tpl;
+    const t = dtFind(T.id);
+    let issues = [];
+    try {
+      if (t.kind === 'form') {
+        const lay = dtLayout(T.id, T.data);
+        host.replaceChildren(...lay.pages.map(formPaper));
+        issues = lay.issues;
+      } else {
+        host.replaceChildren(dtlPaper(T.id, T.data));
+        issues = dtIssues(t, dtClean(T.id, T.data));
+      }
+    } catch (e) {
+      host.replaceChildren(el('div', 'small text-danger', e.message));
+    }
+    const box = document.getElementById('tplIssues');
+    if (box) box.replaceChildren(...(issues.length ? [el('div', 'small text-secondary mb-2', '⚠ ' + issues.map(i => i.text).join(' · '))] : []));
+  }
+
+  async function tplDownload() {
+    const T = Conv.tpl;
+    const t = dtFind(T.id);
+    showLoader(true);
+    try {
+      const res = await callApi('apiBuildTemplateDocx', { id: T.id, data: T.data, title: T.title, hints: t.kind === 'form' ? dtBreakHints(T.id, T.data) : null });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'สร้างไฟล์ไม่สำเร็จ');
+      downloadBase64(res.base64, res.mimeType, res.fileName);
+      convSave(true);
+    } catch (error) {
+      showError(error);
+    }
+  }
+  function tplPdf() {
+    tplPreview();
+    const host = document.getElementById('tplPreview');
+    docPrint(host && host.firstElementChild && host.firstElementChild.classList.contains('dtl-paper') ? host.firstElementChild : host);
+  }
+  function tplHasValues() {
+    const d = Conv.tpl.data;
+    return Object.keys(d).some(k => k !== 'digits' && (Array.isArray(d[k]) ? d[k].length : String(d[k] || '').trim()));
+  }
+  async function tplReplace(data, ask) {
+    if (tplHasValues()) {
+      const r = await Swal.fire({ icon: 'question', title: ask, text: 'ข้อมูลที่กรอกไว้ในช่องจะถูกแทนที่', showCancelButton: true, confirmButtonText: 'ตกลง', cancelButtonText: 'ยกเลิก' });
+      if (!r.isConfirmed) return;
+    }
+    Conv.tpl.data = data;
+    renderConverter();
+  }
+  function tplFillExample() { tplReplace(dtExample(Conv.tpl.id), 'ใส่ข้อมูลตัวอย่างแทนที่?'); }
+  function tplClear() { tplReplace(dtDefaults(Conv.tpl.id), 'ล้างช่องทั้งหมด?'); }
+  // บันทึกข้อความ / หนังสือภายนอกจากแม่แบบ → ตัวแก้เดิมของหน้า (แก้ถ้อยคำ ตาราง ย่อหน้า เกษียน ได้ทุกอย่าง)
+  function tplToEditor() {
+    const T = Conv.tpl;
+    const t = dtFind(T.id);
+    if (t.kind === 'memo') {
+      const m = dtMemo(T.id, T.data);
+      Conv.doc = { header: m.header, body: m.body, closing: m.closing, digits: m.digits };
+      Conv.ext = convToExternal(Conv.doc);
+      Conv.type = 'internal';
+    } else {
+      const L = dtLetter(T.id, T.data);
+      Conv.extDigits = L.digits;
+      delete L.digits;
+      delete L.fileName;
+      Conv.ext = L;
+      Conv.doc = convToInternal(L);
+      Conv.type = 'external';
+    }
+    Object.assign(Conv, { tpl: null, fileName: T.title, savedId: '', savedFile: false, endorse: [], orig: null, textMode: false,
+      note: 'เปิด "' + t.title + '" ในตัวแก้แล้ว — ช่องในวงเล็บเหลี่ยมคือสิ่งที่ยังต้องเติม · กด "บันทึก" เพื่อเก็บเป็นฉบับใหม่' });
+    renderConverter();
+  }
+
+  /* ---------- ให้ AI ร่าง (รอบ 71 ขั้น 4) ----------
+     คำสั่ง/ข้อเท็จจริง + ประเภทเอกสาร (ให้ระบบเลือก · บันทึกข้อความทั่วไป · แม่แบบในคลัง) → apiAiDraftTemplate → เปิดในตัวกรอกแม่แบบ
+     ไม่มีแม่แบบที่ตรง / เลือกบันทึกข้อความทั่วไป → apiMemoFromText เดิม (cmdMemoFromTextRun) */
+  const DOC_AI_MEMO = '_memo';
+  // ตัวเลือกประเภทเอกสาร: [value, label] หรือ optgroup [label, [[value, label], ...]]
+  function docAiTypeOptions(sel, withAuto) {
+    if (withAuto) sel.append(Object.assign(el('option', '', 'ให้ระบบเลือกจากคำสั่ง (แนะนำ)'), { value: '' }));
+    sel.append(Object.assign(el('option', '', 'บันทึกข้อความทั่วไป (เรียบเรียงจากข้อความ)'), { value: DOC_AI_MEMO }));
+    DT_CATEGORIES.forEach(c => {
+      const list = DT_TEMPLATES.filter(t => t.cat === c.key && t.kind !== 'link');
+      if (!list.length) return;
+      const g = el('optgroup');
+      g.label = c.no + ' ' + c.title;
+      list.forEach(t => g.append(Object.assign(el('option', '', t.title + (t.code ? ' (' + t.code + ')' : '')), { value: t.id })));
+      sel.append(g);
+    });
+  }
+  function docAiNote(res) {
+    return [res.message, res.reason ? 'เหตุที่เลือก: ' + res.reason : '', ...(res.notes || [])].filter(Boolean).join(' · ');
+  }
+  function convAiRender() {
+    const host = document.getElementById('convEntryAi');
+    if (!host || host.dataset.ready) return;
+    host.dataset.ready = '1';
+    const ta = el('textarea', 'form-control');
+    ta.id = 'convAiText';
+    ta.rows = 7;
+    ta.maxLength = 8000;
+    ta.placeholder = 'พิมพ์คำสั่งหรือข้อเท็จจริงได้เลย เช่น\n• ร่างรายงานการสืบสวนกรณี… ได้รับคำสั่งจาก… ผลการสืบสวนพบว่า…\n• ทำบันทึกยินยอมให้ถอดข้อมูลโทรศัพท์ของ… ยี่ห้อ… IMEI…\n• ขออนุมัติเดินทางไปราชการที่… วันที่…';
+    ta.setAttribute('aria-label', 'คำสั่งหรือข้อเท็จจริงที่จะให้ AI ร่าง');
+    const type = el('select', 'form-select form-select-sm w-auto');
+    type.id = 'convAiType';
+    type.setAttribute('aria-label', 'ประเภทเอกสาร');
+    docAiTypeOptions(type, true);
+    // ตัวเลือกเฉพาะบันทึกข้อความทั่วไป: สำนวน + จุดประสงค์
+    const polish = el('input', 'form-check-input');
+    polish.type = 'checkbox';
+    polish.checked = true;
+    polish.id = 'convAiPolish';
+    const pl = el('label', 'd-flex gap-2 align-items-start small');
+    pl.htmlFor = 'convAiPolish';
+    pl.append(polish, el('span', '', 'เรียบเรียงสำนวนตามหลักการเขียนหนังสือราชการ (ไม่เลือก = คงถ้อยคำเดิม แก้เฉพาะรูปแบบ)'));
+    const purpose = el('select', 'form-select form-select-sm w-auto');
+    purpose.setAttribute('aria-label', 'จุดประสงค์ของหนังสือ');
+    (typeof CMD_PURPOSES !== 'undefined' ? CMD_PURPOSES : [['', 'ให้ระบบเลือกตามเนื้อหา']]).forEach(([k, t]) => purpose.append(Object.assign(el('option', '', t), { value: k })));
+    const memoOpts = el('div', 'conv-ai-memo');
+    const pr = el('div', 'd-flex flex-wrap gap-2 align-items-center');
+    pr.append(el('span', 'small fw-bold', 'จุดประสงค์'), purpose);
+    memoOpts.append(pr, pl);
+    const sync = () => { memoOpts.classList.toggle('d-none', type.value !== DOC_AI_MEMO); };
+    type.addEventListener('change', sync);
+    sync();
+    const go = actionButton('btn-primary fw-bold ms-auto', 'fa-wand-magic-sparkles', 'ให้ AI ร่าง', () => convAiRun(ta.value.trim(), type.value, { polish: polish.checked, purpose: purpose.value }));
+    const row = el('div', 'd-flex flex-wrap gap-2 align-items-center mt-2');
+    row.append(el('span', 'small fw-bold', 'ประเภทเอกสาร'), type, go);
+    host.append(el('div', 'small text-secondary mb-2', 'AI ร่างตามโครงและสำนวนของแบบฟอร์มในคลัง แล้วเปิดในตัวกรอกด้านล่าง · ใช้เฉพาะข้อเท็จจริงที่พิมพ์ ช่องที่ไม่มีข้อมูลจะเว้นว่างไว้ให้เติม · ไม่ต้องพิมพ์รหัสผ่าน · ตรวจชื่อ ตัวเลข และข้อเท็จจริงทุกครั้ง'),
+      ta, row, memoOpts);
+  }
+  async function convAiRun(text, id, memoOpt) {
+    if (!text) return Swal.fire({ icon: 'warning', title: 'พิมพ์คำสั่งหรือข้อเท็จจริงก่อน' });
+    if (id === DOC_AI_MEMO) return convAiMemo(text, memoOpt || {}, '');
+    showLoader(true);
+    try {
+      const res = await callApi('apiAiDraftTemplate', { prompt: text, id: id || '' });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'AI ร่างไม่สำเร็จ');
+      if (!res.id) return convAiMemo(text, { polish: true, purpose: '' }, res.message);
+      tplOpen(res.id, res.data, { note: docAiNote(res) });
+    } catch (error) {
+      showError(error);
+    }
+  }
+  // บันทึกข้อความทั่วไป: ใช้ตัวเรียบเรียงเดิม (หัวบันทึกเดิมคงไว้ถ้ากำลังแก้บันทึกข้อความอยู่)
+  async function convAiMemo(text, opt, why) {
+    if (Conv.type === 'external' && Conv.ext) await convSwitch('internal');
+    if (Conv.type !== 'internal' || !Conv.doc) convNew('internal');
+    cmdMemoFromTextRun(Conv.doc, { text: text, polish: opt.polish !== false, purpose: opt.purpose || '' }, () => {
+      Conv.note = [why, 'AI เรียบเรียงลงแบบบันทึกข้อความจากข้อความที่พิมพ์ — ตรวจข้อเท็จจริงและหัวบันทึกก่อนใช้'].filter(Boolean).join(' · ');
+      Conv.entryOpen = false;
+      renderConverter();
+    });
+  }
+  // ในตัวกรอกแม่แบบ: ให้ AI เติมช่องจากคำสั่ง (คงค่าที่กรอกไว้)
+  async function tplAiFill() {
+    const T = Conv.tpl;
+    if (!T) return;
+    const t = dtFind(T.id);
+    const r = await Swal.fire({ title: 'ให้ AI ช่วยเติม "' + t.title + '"', input: 'textarea', width: 760,
+      inputPlaceholder: 'พิมพ์ข้อเท็จจริงหรือวางข้อความที่มี เช่น ชื่อ อายุ ที่อยู่ รายการทรัพย์ ลำดับเหตุการณ์ — ช่องที่กรอกไว้แล้วจะคงไว้ เว้นแต่สั่งให้เปลี่ยน',
+      inputAttributes: { maxlength: '8000', 'aria-label': 'ข้อเท็จจริงที่จะให้ AI เติม' }, showCancelButton: true,
+      confirmButtonText: '<i class="fas fa-wand-magic-sparkles me-1"></i>เติมช่อง', cancelButtonText: 'ยกเลิก',
+      inputValidator: v => (!String(v || '').trim() ? 'พิมพ์ข้อเท็จจริงก่อน' : undefined) });
+    if (!r.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiAiDraftTemplate', { prompt: String(r.value).trim(), id: T.id, data: T.data });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'AI เติมช่องไม่สำเร็จ');
+      T.data = res.data;
+      Conv.note = docAiNote(res);
+      renderConverter();
+      tplQueue();
+    } catch (error) {
+      showError(error);
+    }
+  }
+  // ไฟล์/ข้อความที่อ่านได้ → แม่แบบที่เลือกใน "แปลงเป็น" (AI จัดลงช่อง)
+  async function convToTemplate(result, id, note) {
+    const d = result.doc || {};
+    const h = d.header || {};
+    const text = String(result.text || [h.department && 'ส่วนราชการ ' + h.department, h.docNumber && 'ที่ ' + h.docNumber, h.date && 'วันที่ ' + h.date,
+      h.subject && 'เรื่อง ' + h.subject, h.to && 'เรียน ' + h.to, d.body, d.closing].filter(Boolean).join('\n')).trim();
+    if (!text) return Swal.fire({ icon: 'warning', title: 'ไม่พบข้อความในเอกสารนี้' });
+    showLoader(true);
+    try {
+      const res = await callApi('apiAiDraftTemplate', { id: id, sourceText: text });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'แปลงลงแบบฟอร์มไม่สำเร็จ');
+      tplOpen(res.id, res.data, { note: [note, docAiNote(res)].filter(Boolean).join(' · ') });
+    } catch (error) {
+      showError(error);
+    }
+  }
+</script>
+

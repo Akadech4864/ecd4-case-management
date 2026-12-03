@@ -1,0 +1,951 @@
+<script>
+  /* ================= รอบ 63: เกษียนหนังสือ (ต่อให้ผู้บังคับบัญชา) — backend/endorse.js =================
+     ตามแผนภาพ "เทคนิคการเกษียนหนังสือราชการ": ผู้สรุปเรื่อง → ผู้เสนอความเห็น → ผู้บังคับบัญชาสั่งการ (เลือกได้ว่าเกษียนในฐานะใด)
+     รอบ 63.2: พิมพ์ลงในเอกสารเดิมเป็นกล่องข้อความในที่ว่าง — ระดับแรกมุมซ้ายล่าง ระดับถัดไปมุมขวาล่าง แล้วซ้อนขึ้น · ลากย้ายได้
+       - เอกสารที่ร่างในระบบ (บันทึกข้อความ/หนังสือภายนอก): กล่องอยู่บนหน้ากระดาษ = พิมพ์ = Word (กล่องข้อความใน Word)
+       - หนังสือที่ได้รับเป็น PDF/ภาพ (หน้าแปลงเอกสาร): แสดงหน้าต้นฉบับ วางกล่อง แล้วดาวน์โหลด PDF ต้นฉบับพร้อมเกษียน
+     edPanel(ctx) — ctx = { list, ref(), text(), onChange(), page() → หน้ากระดาษที่วางกล่อง, orig() → { name, mime, base64 } ต้นฉบับ PDF/ภาพ, digits() → thai|arabic|keep } */
+  const ED_ROLES = {
+    summary: { label: 'ผู้สรุปเรื่อง (หัวหน้างาน/ธุรการ)', hint: 'สรุปเรื่องจากหนังสือ ตัดทอนให้เหลือเฉพาะใจความสำคัญ แยก 3 ส่วน: เนื้อหา · ข้อมูลเพิ่มเติม · เสนอผ่านรองผู้บังคับบัญชาฝ่ายที่เกี่ยวข้อง',
+      cases: [['summary', 'สรุปเรื่องเสนอ']] },
+    propose: { label: 'ผู้เสนอความเห็น (รองผู้บังคับบัญชา)', hint: 'เสนอข้อคิดเห็น เหตุผล และงานที่ควรมอบให้ทำจริงตามเนื้อหา (ใคร ทำอะไร อย่างไร เมื่อใด) ให้ผู้บังคับบัญชาสั่งการ',
+      cases: [['inform', 'ทราบ / แจ้ง / มอบ'], ['approve', 'อนุเคราะห์ / อนุญาต / อนุมัติ'], ['deny', 'ไม่เห็นควรอนุเคราะห์ / อนุญาต / อนุมัติ']] },
+    command: { label: 'ผู้บังคับบัญชาสั่งการ', hint: 'สั่งการสั้น ชัดเจน "1. ทราบ 2. ..." — เลือกกรณีตามท่าทีต่อข้อเสนอ',
+      cases: [['inform', 'ทราบ / แจ้ง / มอบ (ตามเสนอ)'], ['disagree', 'ไม่เห็นด้วยตามเสนอ'], ['approve', 'อนุเคราะห์ / อนุญาต / อนุมัติ (เห็นด้วยตามเสนอ)'],
+        ['deny', 'ไม่อนุเคราะห์ / อนุญาต / อนุมัติ'], ['defer', 'รักษาน้ำใจ (ชะลอ)'], ['principle', 'แบ่งรับแบ่งสู้ (ตามหลักการ)'], ['review', 'ดึงเรื่องให้ช้าลง (ให้ทบทวน)']] }
+  };
+  const ED_ORDER = ['summary', 'propose', 'command'];
+  // ช่องที่ใช้ของแต่ละกรณี (task = งานที่มอบให้ทำจริง เช่น จัดตารางเวรใหม่ แล้วให้...ปฏิบัติหน้าที่...)
+  const ED_NEED = { 'summary.summary': ['to', 'content', 'extra', 'propose'], 'propose.inform': ['to', 'action', 'assignee', 'task', 'reason'],
+    'propose.approve': ['to', 'verb', 'reason', 'regulation', 'assignee', 'task'], 'propose.deny': ['to', 'verb', 'reason'], 'command.inform': ['action'],
+    'command.disagree': ['action', 'assignee', 'task', 'regulation', 'via'], 'command.approve': ['verb', 'assignee', 'task', 'regulation'],
+    'command.deny': ['verb', 'reason'], 'command.defer': ['reason'], 'command.principle': ['verb'], 'command.review': ['regulation'] };
+  const ED_LABELS = { to: 'เรียน', action: 'แจ้ง / มอบ', verb: 'อนุเคราะห์ / อนุญาต / อนุมัติ', assignee: 'ผู้รับผิดชอบ (ตำแหน่ง งาน หรือหน่วย)',
+    task: 'งานที่มอบ / สิ่งที่ให้ดำเนินการ (เช่น จัดตารางเวรใหม่ แล้วให้ ... ปฏิบัติหน้าที่ ...)', reason: 'เหตุผล',
+    regulation: 'ระเบียบ / กฎหมายที่เกี่ยวข้อง (ระบุจะดีมาก)', via: 'รายงานผู้ใด (ตามลำดับ)', content: 'สาระสำคัญของหนังสือ', extra: 'ข้อมูลเพิ่มเติม (เรื่องเดิม กำหนดเวลา ผลต่องาน)', propose: 'ข้อเสนอ' };
+  const ED_CHOICES = { action: ['มอบ', 'แจ้ง'], verb: ['อนุมัติ', 'อนุญาต', 'อนุเคราะห์'] };
+  const ED_DOTS = '........';
+  const ED_PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+  const ED_PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  const ED_PDFLIB = 'https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js';
+
+  /* ---------- กติกากลาง (ใช้ร่วมกับแอปงานสอบสวน สน.ลำหิน) — backend/endorseshared.js ----------
+     ระยะขอบ · สีหมึก · ระยะยศ · การหาที่ว่าง อยู่ที่บริการจัดรูปแบบที่เดียว ปรับที่นั่นครั้งเดียว ทั้งสองแอปเปลี่ยนตาม
+     ค่าด้านล่างเป็นค่าสำรองตอนบริการติดต่อไม่ได้ (โหลดค่าจริงทับตอนเปิดแผงเกษียน) */
+  let ED_RULES = { margin_cm: 2.0, ink: '#1A3A9C', rank_gap_cm: 0.35 };
+  let edRulesLoading = null;
+  function edLoadRules() {
+    if (edRulesLoading) return edRulesLoading;
+    edRulesLoading = callApi('apiEndorseRules').then(r => { if (r && r.success && r.rules) ED_RULES = Object.assign({}, ED_RULES, r.rules); return ED_RULES; })
+      .catch(() => ED_RULES);
+    return edRulesLoading;
+  }
+  // กล่องเกษียน -> บรรทัดตามรูปแบบของบริการกลาง (แท็บ 2 ตัว = ยศ · แท็บเดียว = กลุ่มลายเซ็น)
+  function edLinesOf(ctx, b) {
+    const out = [];
+    if (b.role !== 'command' && b.to) out.push(edShow(ctx, 'เรียน  ' + b.to));
+    String(b.text || '').split('\n').filter(Boolean).forEach(l => out.push(edShow(ctx, l)));
+    out.push('');
+    const sp = edSplitRank(b.signName);
+    if (sp[0]) out.push('\t\t' + sp[0]);
+    if (sp[1]) out.push('\t(' + sp[1] + ')');
+    String(b.signPos || '').split('\n').filter(Boolean).forEach(l => out.push('\t' + edShow(ctx, l)));
+    if (b.date) out.push('\t' + edShow(ctx, b.date));
+    return out;
+  }
+  // วางกล่องที่ยังไม่มีตำแหน่งด้วยกติกากลาง (ไม่ทับหมึกเดิม ไม่ทับกล่องอื่น · ล้นแล้วไปหน้าเพิ่มเติมครึ่งซีกซ้าย)
+  // ทำไม่ได้ (บริการปิด/ยังไม่ตั้งค่า) → คืน -1 แล้วตัวหาที่ว่างเดิมในเครื่องทำงานแทน เหมือนก่อนหน้านี้
+  async function edServerPlace(ctx, bm, pg, index, basePages) {
+    const todo = ctx.list.filter(b => !b.pos && String(b.text || '').trim() && ((b.page || 0) === index));
+    if (!todo.length) return 0;
+    const placed = ctx.list.filter(b => b.pos && b.pos.page === index).map(b => ({ x: b.pos.x, b: b.pos.b, w: b.pos.w || 8.5, h: b.pos.h || 4 }));
+    let res = null;
+    try {
+      res = await callApi('apiEndorsePlan', { page: bm.canvas.toDataURL('image/jpeg', 0.8).split(',')[1], page_w: pg.w, page_h: pg.h,
+        boxes: todo.map(b => ({ lines: edLinesOf(ctx, b), size: b.size || 14 })), placed: placed });
+    } catch (e) { return -1; }
+    if (!res || !res.success) return -1;
+    if (res.rules) ED_RULES = Object.assign({}, ED_RULES, res.rules);
+    let moved = 0;
+    (res.placements || []).forEach((p, k) => {
+      const b = todo[k];
+      if (!p || !b) return;
+      const pageNo = p.mode === 'space' ? index : basePages + (p.extra || 0);
+      if (pageNo !== index) moved++;
+      b.pos = { x: p.x, b: p.b, w: p.w, h: p.h, page: pageNo };
+      b.page = pageNo;
+    });
+    if (ctx.onChange) ctx.onChange();
+    return moved;
+  }
+  // ยศอยู่ซ้ายของ "(ชื่อ)" และพ้นวงเล็บตามระยะในกติกากลาง ที่ว่างเหนือชื่อเป็นที่เซ็น
+  const edMeasure = (() => { const c = document.createElement('canvas').getContext('2d'); return (t, font) => { c.font = font; return c.measureText(t).width; }; })();
+  function edRankFit(ov, pxcm) {
+    const rank = ov.querySelector('.ed-ov-rank'), sign = ov.querySelector('.ed-ov-sign'), name = sign && sign.firstElementChild;
+    if (!rank || !sign || !name) return;
+    const cs = getComputedStyle(ov);
+    const font = cs.fontSize + ' ' + cs.fontFamily;
+    const signLeft = sign.offsetLeft, signW = sign.clientWidth;
+    const nameLeft = signLeft + (signW - edMeasure(name.textContent, font)) / 2;
+    const left = nameLeft - edMeasure(rank.textContent, font) - (Number(ED_RULES.rank_gap_cm) || 0.35) * pxcm;
+    rank.style.marginLeft = Math.max(0, left) + 'px';
+  }
+
+  // ข้อความแต่ละกรณีตามแผนภาพ (ช่องที่ยังว่าง = ........) · "มอบ" ต้องบอกงานที่ทำ (task) ไม่ใช่ "ดำเนินการ" ลอย ๆ
+  function edItems(b) {
+    const v = k => String(b[k] || '').trim();
+    const d = k => v(k) || ED_DOTS;
+    const verb = v('verb') || 'อนุมัติ';
+    const give = verb === 'อนุเคราะห์' ? 'ให้ความอนุเคราะห์' : verb;
+    const action = v('action') || 'มอบ';
+    const reg = v('regulation');
+    const job = fallback => v('task') || fallback;
+    switch (b.role + '.' + b.kase) {
+      case 'summary.summary': return [d('content'), v('extra') || 'ข้อมูลเพิ่มเติม ' + ED_DOTS, v('propose') || 'จึงเรียนมาเพื่อโปรดพิจารณา'];
+      case 'propose.inform': return ['เพื่อโปรดทราบ', 'เห็นควร' + action + ' ' + d('assignee') + ' ' + job(ED_DOTS) + (v('reason') ? ' เนื่องจาก ' + v('reason') : '')];
+      case 'propose.approve': return ['เพื่อโปรดทราบ', 'เห็นควร' + give + ' เนื่องจาก ' + d('reason') + (reg ? ' เป็นไปตาม' + reg : ''),
+        'เห็นควรมอบ ' + d('assignee') + ' ' + job('ดำเนินการให้เป็นไปตาม' + (reg || 'ระเบียบที่เกี่ยวข้อง'))];
+      case 'propose.deny': return ['เพื่อโปรดทราบ', 'เห็นควรไม่' + give + ' เนื่องจาก ' + d('reason')];
+      case 'command.inform': return ['ทราบ', action + ' ตามเสนอ'];
+      case 'command.disagree': return ['ทราบ', action + ' ' + d('assignee') + ' ' + job('ดำเนินการให้เป็นไปตาม' + (reg || 'ระเบียบ วัตถุประสงค์ และหน้าที่ที่เกี่ยวข้อง')) +
+        ' และรายงาน' + (v('via') ? ' ' + v('via') + ' ' : 'ผู้บังคับบัญชา') + 'ตามลำดับ'];
+      case 'command.approve': return ['ทราบ', verb + ' ตามเสนอ', 'มอบ ' + d('assignee') + ' ' + job('ดำเนินการตาม' + (reg || 'ระเบียบที่เกี่ยวข้อง'))];
+      case 'command.deny': return ['ทราบ', 'ไม่' + verb + ' เนื่องจาก ' + d('reason')];
+      case 'command.defer': return ['ทราบ', 'ชะลอไว้ก่อน เนื่องจาก ' + d('reason')];
+      case 'command.principle': return ['ทราบ', verb + ' ตามหลักการ'];
+      case 'command.review': return ['ทราบ', 'ให้นำกลับไปทบทวน แล้วเสนอหลักการ วิธีดำเนินงาน ให้เป็นไปตาม' + (reg || 'ระเบียบ' + ED_DOTS)];
+    }
+    return [];
+  }
+  const edNumber = (b, list) => list.map((t, i) => (b.numbering === 'dash' ? '- ' : (i + 1) + '. ') + t).join('\n');
+  function edCompose(b) { return edNumber(b, edItems(b)); }
+  // "(พ.ต.ท.ชื่อ สกุล)" → [ยศ, ชื่อ สกุล] (ใช้ตัวแยกยศเดียวกับหน้าเอกสารที่ร่าง)
+  function edSplitRank(name) {
+    const t = String(name || '').replace(/^\(\s*|\s*\)$/g, '').trim();
+    return typeof cmdSplitRank === 'function' ? cmdSplitRank(t) : ['', t];
+  }
+  function edShortDate(d) {
+    const m = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+    return d.getDate() + ' ' + m[d.getMonth()] + ' ' + String(d.getFullYear() + 543).slice(-2);
+  }
+  function edMem(key, value) {
+    try { if (value === undefined) return localStorage.getItem('ed_' + key) || ''; localStorage.setItem('ed_' + key, value); } catch (e) { /* ไม่มี storage */ }
+    return '';
+  }
+  function edNewBlock(role) {
+    const b = { role: role, kase: ED_ROLES[role].cases[0][0], numbering: 'num', custom: false, text: '', to: role === 'command' ? '' : edMem('to_' + role),
+      signName: edMem('sign_' + role), signPos: edMem('pos_' + role), date: edShortDate(new Date()), size: Number(edMem('size')) || 14, frame: edMem('frame') === '1' };
+    Object.keys(ED_LABELS).forEach(k => { if (b[k] === undefined) b[k] = ''; });
+    b.text = edCompose(b);
+    return b;
+  }
+
+  /* ---------- แผงเกษียน ---------- */
+  function edPanel(ctx) {
+    edLoadRules();
+    const list = ctx.list;
+    const box = el('section', 'ed-panel');
+    const st = ctx.state = ctx.state || { page: 0 };
+    const changed = () => { if (ctx.onChange) ctx.onChange(); };
+    const draw = () => {
+      ctx.syncers = new Map();
+      const head = el('div', 'ed-head');
+      const title = el('div', 'ed-title');
+      title.append(el('i', 'fas fa-pen-nib'), document.createTextNode(' เกษียนหนังสือ (ต่อให้ผู้บังคับบัญชา)'));
+      const flow = el('div', 'ed-flow');
+      ED_ORDER.forEach((r, i) => { if (i) flow.append(el('span', 'ed-arrow', '→')); flow.append(el('span', 'ed-chip ed-' + r, ED_ROLES[r].label)); });
+      head.append(title, flow);
+      const orig = ctx.orig ? ctx.orig() : null;
+      const where = (orig ? 'กล่องเกษียนอยู่บนหน้าต้นฉบับด้านล่าง → "ดาวน์โหลด PDF พร้อมเกษียน"' : 'กล่องเกษียนอยู่บนหน้ากระดาษด้านบน · พิมพ์และไฟล์ Word มีกล่องตามตำแหน่งนี้') +
+        ' · คลิกข้อความในกล่องเพื่อแก้ได้เหมือนแก้หนังสือ · ลากที่จับมุมกล่องเพื่อย้าย' + (ctx.saveNote ? ' · ' + ctx.saveNote : '');
+      const tools = el('div', 'ed-tools');
+      const pick = el('select', 'form-select form-select-sm w-auto');
+      pick.setAttribute('aria-label', 'เกษียนในฐานะ');
+      ED_ORDER.forEach(r => { const o = el('option', '', 'เกษียนในฐานะ' + ED_ROLES[r].label); o.value = r; pick.append(o); });
+      const last = list[list.length - 1];
+      pick.value = last ? ED_ORDER[Math.min(ED_ORDER.indexOf(last.role) + 1, 2)] : 'summary';
+      tools.append(pick, actionButton('btn-sm btn-primary', 'fa-plus', 'เพิ่มการเกษียน', () => { const b = edNewBlock(pick.value); b.pos = null; b.page = st.page; list.push(b); changed(); draw(); }));
+      // รอบ 71 ขั้น 3: Primary เดียว = เพิ่มการเกษียน · คำสั่งส่งออกรวมใน "ส่งออก ▾"
+      if (list.length) {
+        const ex = orig ? [['fa-print', 'พิมพ์ทับเอกสารเดิม', () => edPrintOver(box)], ['fa-file-pdf', 'ดาวน์โหลด PDF พร้อมเกษียน', () => edStampPdf(ctx)], ['fa-print', 'พิมพ์หน้าพร้อมต้นฉบับ', () => edPrintOrig(box)]] : [];
+        ex.push(['fa-copy', 'คัดลอกข้อความเกษียน', () => edCopy(list)]);
+        tools.append(docMenu('btn-sm btn-outline-primary', 'fa-file-export', 'ส่งออก', ex, false));
+      }
+      const blocks = el('div', 'ed-blocks');
+      list.forEach((b, i) => blocks.append(edBlockEditor(ctx, b, i, draw)));
+      const parts = [head, el('div', 'small text-secondary mb-2', where), tools,
+        list.length ? blocks : el('div', 'small text-secondary ed-empty', 'ยังไม่มีการเกษียน — เลือกฐานะแล้วกด "เพิ่มการเกษียน" (เกษียนต่อกันได้หลายระดับตามลำดับชั้น)')];
+      if (orig) { const v = el('div', 'ed-orig'); ctx.view = v; parts.push(v); edOrigView(ctx, v); } else ctx.view = null;
+      box.replaceChildren(...parts);
+      if (!orig) setTimeout(() => edMount(ctx), 0);
+    };
+    box._redraw = draw;
+    ctx.redraw = draw;
+    ctx.box = box;
+    draw();
+    return box;
+  }
+
+  // แก้การเกษียน 1 ระดับ: ฐานะ · กรณี · ช่องตามกรณี · ข้อความ (แก้เองได้) · ผู้ลงนาม · ขนาดอักษร/กรอบ
+  function edBlockEditor(ctx, b, i, redraw) {
+    const list = ctx.list;
+    const changed = () => { if (ctx.onChange) ctx.onChange(); };
+    const remount = () => { if (ctx.view) { if (ctx.view._overlays) ctx.view._overlays(); } else edMount(ctx); };
+    const card = el('div', 'ed-block ed-' + b.role);
+    const top = el('div', 'ed-row');
+    const sel = (label, opts, value, on) => { const s = el('select', 'form-select form-select-sm'); s.setAttribute('aria-label', label); opts.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o); }); s.value = value; s.addEventListener('change', () => on(s.value)); return s; };
+    const role = sel('เกษียนในฐานะ', ED_ORDER.map(r => [r, ED_ROLES[r].label]), b.role, v => { b.role = v; b.kase = ED_ROLES[v].cases[0][0]; if (v === 'command') b.to = ''; b.custom = false; b.text = edCompose(b); changed(); redraw(); });
+    const kase = sel('กรณี', ED_ROLES[b.role].cases.map(([k, t]) => [k, 'กรณี ' + t]), b.kase, v => { b.kase = v; b.custom = false; b.text = edCompose(b); changed(); redraw(); });
+    const num = sel('รูปแบบข้อ', [['num', '1. 2. 3.'], ['dash', '- - -']], b.numbering, v => {
+      b.numbering = v;
+      b.text = b.custom ? b.text.split('\n').map((l, k) => l.replace(/^(?:[0-9๐-๙]+\.|-)\s*/, v === 'dash' ? '- ' : (k + 1) + '. ')).join('\n') : edCompose(b);
+      ta.value = b.text; changed(); remount();
+    });
+    num.classList.add('w-auto');
+    const size = sel('ขนาดอักษรในกล่อง', [['12', '12 pt'], ['14', '14 pt'], ['16', '16 pt']], String(b.size || 14), v => { b.size = Number(v); edMem('size', v); changed(); remount(); });
+    size.classList.add('w-auto');
+    const frame = el('label', 'ed-frame small');
+    const fc = el('input', 'form-check-input');
+    fc.type = 'checkbox';
+    fc.checked = !!b.frame;
+    fc.addEventListener('change', () => { b.frame = fc.checked; edMem('frame', fc.checked ? '1' : ''); changed(); remount(); });
+    frame.append(fc, document.createTextNode(' มีกรอบ'));
+    top.append(el('span', 'ed-no', String(i + 1)), role, kase, num, size, frame);
+    const tools = el('div', 'ed-btools');
+    const iconBtn = (cls, icon, tip, fn) => { const x = actionButton(cls, icon, '', fn); x.title = tip; x.setAttribute('aria-label', tip); return x; };
+    tools.append(actionButton('btn-sm btn-warning', 'fa-wand-magic-sparkles', 'AI เขียนตามเนื้อหา', () => edAi(ctx, b, i, redraw)),
+      actionButton('btn-sm btn-outline-secondary', 'fa-rotate', 'ใช้แม่แบบใหม่', () => { b.custom = false; b.text = edCompose(b); changed(); redraw(); }),
+      actionButton('btn-sm btn-outline-secondary', 'fa-arrows-to-dot', 'วางมุมเดิม', () => { b.pos = null; changed(); redraw(); }),
+      iconBtn('btn-sm btn-outline-secondary', 'fa-arrow-up', 'เลื่อนขึ้น', () => { if (!i) return; list.splice(i - 1, 0, list.splice(i, 1)[0]); changed(); redraw(); }),
+      iconBtn('btn-sm btn-outline-danger', 'fa-trash', 'ลบการเกษียนนี้', () => { list.splice(i, 1); changed(); redraw(); }));
+    card.append(top, el('div', 'small text-secondary ed-hint', ED_ROLES[b.role].hint), tools);
+    const regen = () => { if (!b.custom) { b.text = edCompose(b); ta.value = b.text; } changed(); remount(); };
+    const grid = el('div', 'ed-fields');
+    (ED_NEED[b.role + '.' + b.kase] || []).forEach(k => {
+      const wide = k === 'content' || k === 'extra' || k === 'task';
+      const lab = el('label', 'ed-field' + (wide ? ' is-wide' : ''));
+      let inp;
+      if (ED_CHOICES[k]) {
+        if (!b[k]) b[k] = ED_CHOICES[k][0];
+        inp = sel(ED_LABELS[k], ED_CHOICES[k].map(c => [c, c]), b[k], v => { b[k] = v; regen(); });
+      } else {
+        inp = el(wide ? 'textarea' : 'input', 'form-control form-control-sm');
+        if (inp.tagName === 'TEXTAREA') inp.rows = 2;
+        inp.value = b[k] || '';
+        inp.dataset.k = k;
+        inp.placeholder = k === 'to' ? (b.role === 'summary' ? 'เช่น รอง ผกก.(สอบสวน)' : 'เช่น ผกก.') : k === 'propose' ? 'จึงเรียนมาเพื่อโปรดพิจารณา' : '';
+        inp.addEventListener('input', () => { b[k] = inp.value; if (k === 'to') edMem('to_' + b.role, inp.value); regen(); });
+      }
+      lab.append(el('span', 'small text-secondary', ED_LABELS[k]), inp);
+      grid.append(lab);
+    });
+    const ta = el('textarea', 'form-control ed-text');
+    ta.rows = Math.max(3, b.text.split('\n').length + 1);
+    ta.value = b.text;
+    ta.setAttribute('aria-label', 'ข้อความเกษียน');
+    ta.addEventListener('input', () => { b.text = ta.value; b.custom = true; changed(); remount(); });
+    const tl = el('label', 'd-block mt-2');
+    tl.append(el('span', 'small fw-bold', 'ข้อความเกษียน '), el('span', 'small text-secondary', '(แก้ได้ — แก้เองแล้วระบบจะไม่เขียนทับ จนกด "ใช้แม่แบบใหม่")'), ta);
+    const sign = el('div', 'ed-fields');
+    [['signName', 'ยศ ชื่อ ผู้ลงนาม (ยศขึ้นบรรทัดลงลายมือชื่อ · ชื่อในวงเล็บไม่มียศ)'], ['signPos', 'ตำแหน่ง'], ['date', 'วัน เดือน ปี ที่ลงนาม']].forEach(([k, t]) => {
+      const lab = el('label', 'ed-field');
+      const inp = el('input', 'form-control form-control-sm');
+      inp.value = b[k] || '';
+      inp.dataset.k = k;
+      inp.addEventListener('input', () => { b[k] = inp.value; if (k !== 'date') edMem((k === 'signName' ? 'sign_' : 'pos_') + b.role, inp.value); changed(); remount(); });
+      if (k !== 'date') { lab.append(el('span', 'small text-secondary', t), inp); sign.append(lab); return; }
+      // วันที่ลงนาม: เลือกจากปฏิทิน → "22 ต.ค. 69" (แก้เป็นข้อความเองได้)
+      const cal = el('input', 'form-control form-control-sm ed-cal');
+      cal.type = 'date';
+      cal.title = 'เลือกวันที่จากปฏิทิน';
+      cal.setAttribute('aria-label', cal.title);
+      cal.addEventListener('change', () => {
+        if (!cal.value) return;
+        const [y, m, d] = cal.value.split('-').map(Number);
+        b.date = edShortDate(new Date(y, m - 1, d));
+        inp.value = b.date;
+        changed();
+        remount();
+      });
+      const row = el('div', 'ed-date');
+      row.append(inp, cal);
+      lab.append(el('span', 'small text-secondary', t), row);
+      sign.append(lab);
+    });
+    card.append(grid, tl, sign);
+    // ซิงก์ช่องกรอกจากการแก้ในกล่องบนหน้า (ไม่แตะช่องที่กำลังพิมพ์อยู่)
+    ctx.syncers.set(b, () => {
+      card.querySelectorAll('[data-k]').forEach(n => { if (n !== document.activeElement) n.value = b[n.dataset.k] || ''; });
+      if (ta !== document.activeElement) ta.value = b.text;
+    });
+    return card;
+  }
+
+  /* ---------- กล่องเกษียนบนหน้ากระดาษ ---------- */
+  const edDigitsOf = ctx => (ctx.digits ? ctx.digits() : '') || edMem('digits') || 'keep';
+  const edShow = (ctx, t) => (typeof cmdShowDigits === 'function' ? cmdShowDigits(t, edDigitsOf(ctx)) : t);
+  // ช่องแก้ในกล่อง (ข้อความล้วน) — แก้แล้วบันทึกลงการเกษียนทันที · ออกจากกล่องแล้วแผงด้านล่างอัปเดตตาม
+  function edEd(tag, cls, value, ph, onChange, multi) {
+    const n = el(tag, 'ed-ov-ed ' + cls);
+    n.contentEditable = 'plaintext-only';
+    if (n.contentEditable !== 'plaintext-only') n.contentEditable = 'true';
+    n.spellcheck = false;
+    n.textContent = value || '';
+    n.dataset.ph = ph;
+    if (!multi) n.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); n.blur(); } });
+    n.addEventListener('input', () => onChange(n.innerText.replace(/\u00a0/g, ' ').replace(/\n+$/, '')));
+    n.addEventListener('paste', e => { e.preventDefault(); document.execCommand('insertText', false, (e.clipboardData || window.clipboardData).getData('text')); });
+    return n;
+  }
+  // เนื้อในกล่อง (HTML · แก้ได้ทุกส่วน): เรียน · ข้อ (เลขแขวน) · บรรทัดลงลายมือชื่อขึ้นต้นด้วยยศ · (ชื่อ) ตำแหน่ง วันที่ ครึ่งขวา
+  function edBoxContent(ctx, b) {
+    const frag = document.createDocumentFragment();
+    const touch = () => { if (ctx.onChange) ctx.onChange(); const f = ctx.syncers && ctx.syncers.get(b); if (f) f(); };
+    if (b.role !== 'command') {
+      const to = el('div', 'ed-ov-to');
+      to.append(el('span', '', 'เรียน  '), edEd('span', '', edShow(ctx, b.to), 'ผู้รับ', v => { b.to = v; touch(); }));
+      frag.append(to);
+    }
+    const lines = String(b.text || '').split('\n').filter(Boolean);
+    const body = edEd('div', 'ed-ov-text', '', 'ข้อความเกษียน', v => { b.text = v.split('\n').map(s => s.trim()).filter(Boolean).join('\n'); b.custom = true; touch(); }, true);
+    body.textContent = '';
+    lines.forEach(line => { const p = el('div', /^(?:[0-9๐-๙]+\.|-)\s*/.test(line) ? 'ed-ov-line is-item' : 'ed-ov-line', edShow(ctx, line)); body.append(p); });
+    frag.append(body);
+    // บรรทัดลงลายมือชื่อขึ้นต้นด้วยยศ · ชื่อในวงเล็บไม่มียศ (เหมือน Word)
+    const sp = edSplitRank(b.signName);
+    const setName = () => { b.signName = [sp[0], sp[1]].filter(Boolean).join(sp[0] && /\.$/.test(sp[0]) ? '' : ' '); touch(); };
+    frag.append(edEd('div', 'ed-ov-rank', sp[0], 'ยศ', v => { sp[0] = v.trim(); setName(); }));
+    const sg = el('div', 'ed-ov-sign');
+    const nm = el('div');
+    nm.append(document.createTextNode('('), edEd('span', '', sp[1], 'ชื่อ สกุล', v => { sp[1] = v.trim(); setName(); }), document.createTextNode(')'));
+    sg.append(nm, edEd('div', '', edShow(ctx, b.signPos), 'ตำแหน่ง', v => { b.signPos = v; touch(); }, true), edEd('div', '', edShow(ctx, b.date), 'วัน เดือน ปี', v => { b.date = v; touch(); }));
+    frag.append(sg);
+    return frag;
+  }
+  // กล่องสองกล่องทับกันไหม (ซม. · เว้นระยะ 0.3)
+  const edHit = (a, c) => a.x < c.x + c.w + 0.3 && c.x < a.x + a.w + 0.3 && a.b < c.b + c.h + 0.3 && c.b < a.b + a.h + 0.3;
+  // ที่ว่างบนหน้าเอกสารที่ร่าง (หน้าผู้ลงนาม): ใต้เนื้อหาลงไป · ซ้อนจากล่างขึ้นบน · ลำดับคู่ซ้าย ลำดับคี่ขวา
+  function edSheetSpot(pageCm, pageH, contentCm, w, h, order, placed) {
+    const limit = pageH - contentCm - 0.3;
+    const cols = [1.5, Math.max(1.5, Math.min(11, pageCm.w - w - 0.5))];
+    const tryCol = x => {
+      const cands = [1.2].concat(placed.map(p => p.b + p.h + 0.3)).sort((a, c) => a - c);
+      for (const b of cands) { const r = { x, b, w, h }; if (b >= 1.2 && b + h <= limit && !placed.some(p => edHit(r, p))) return { x, b }; }
+      return null;
+    };
+    return order % 2 ? tryCol(cols[1]) || tryCol(cols[0]) : tryCol(cols[0]) || tryCol(cols[1]);
+  }
+  // ที่ว่างบนหน้าเกษียนเพิ่มเติม (หน้าเปล่า): เริ่มบนซ้าย เรียงลงล่าง แล้วคอลัมน์ขวา
+  function edBlankSpot(pageCm, w, h, placed) {
+    const H = pageCm.h;
+    for (const x of [1.5, Math.max(1.5, Math.min(11, pageCm.w - w - 0.5))]) {
+      const tops = [1.5].concat(placed.map(p => H - p.b + 0.3)).sort((a, c) => a - c);
+      for (const top of tops) { const r = { x, b: H - top - h, w, h }; if (top >= 1.5 && top + h <= H - 1.2 && !placed.some(p => edHit(r, p))) return { x, b: Math.round(r.b * 100) / 100 }; }
+    }
+    return null;
+  }
+  // หน้าเต็ม → ย้ายไปหน้าเกษียนเพิ่มเติม (ต่อท้ายเอกสาร) หน้าแรกที่ยังมีที่ว่าง
+  function edToExtra(ctx, b, w, h) {
+    const base = ctx.basePages || 1;
+    const pc = ctx.extraPageCm ? ctx.extraPageCm() : { w: 21, h: 29.7 };
+    for (let p = Math.max(base, ((b.pos && b.pos.page) || b.page || 0) + 1); p < base + 30; p++) {
+      const rects = ctx.list.filter(x => x !== b && x.pos && x.pos.page === p).map(x => ({ x: x.pos.x, b: x.pos.b, w: x.pos.w || 8.5, h: x.pos.h || 4 }));
+      const s = edBlankSpot(pc, w, h, rects);
+      if (s) { b.pos = { x: s.x, b: s.b, w: w, h: h, page: p }; b.page = p; return p; }
+    }
+    return -1;
+  }
+  // วางกล่องของหน้า index บนหน้า (page) — ตำแหน่ง ซม. จากซ้าย/ล่างของหน้า
+  // กล่องที่ยังไม่มีตำแหน่ง: mode spot = หาที่ว่างจากภาพหน้า · sheet = ใต้เนื้อหาหนังสือที่ร่าง · blank = หน้าเพิ่มเติม · เต็มแล้วย้ายไปหน้าเพิ่มเติม
+  // คืนจำนวนกล่องที่ย้ายไปหน้าอื่น
+  function edPlaceAll(ctx, page, pageCm, opts) {
+    const o = opts || {};
+    const index = o.index || 0;
+    page.querySelectorAll(':scope > .ed-ov').forEach(n => n.remove());
+    if (getComputedStyle(page).position === 'static') page.style.position = 'relative';
+    const pxcm = page.getBoundingClientRect().width / pageCm.w || 37.8;
+    const pageH = page.getBoundingClientRect().height / pxcm || pageCm.h;
+    const placed = [];
+    let order = 0;
+    let moved = 0;
+    ctx.list.forEach((b, i) => {
+      if (((b.pos ? b.pos.page : b.page) || 0) !== index) return;
+      if (!String(b.text || '').trim()) return;
+      const ov = el('div', 'ed-ov' + (b.frame ? ' is-frame' : ''));
+      ov.style.fontSize = (b.size || 14) + 'pt';
+      // ที่จับย้ายกล่อง (คลิกข้อความในกล่อง = แก้ข้อความ)
+      const grip = el('span', 'ed-ov-grip');
+      grip.title = 'ลากเพื่อย้ายกล่องเกษียน ' + (i + 1) + ' · คลิกข้อความในกล่องเพื่อแก้';
+      grip.setAttribute('aria-label', grip.title);
+      grip.append(el('i', 'fas fa-up-down-left-right'));
+      // จุดมุมขวาล่าง = ลากปรับความกว้าง (ข้อความตัดบรรทัดใหม่ ขอบบนกล่องอยู่ที่เดิม)
+      const sizer = el('span', 'ed-ov-size');
+      sizer.title = 'ลากเพื่อปรับความกว้างกล่องเกษียน ' + (i + 1);
+      sizer.setAttribute('aria-label', sizer.title);
+      ov.append(grip, edBoxContent(ctx, b), sizer);
+      page.append(ov);
+      ov.style.color = ED_RULES.ink || '#000';
+      let w = (b.pos && b.pos.w) || 8.5;
+      ov.style.width = w + 'cm';
+      edRankFit(ov, pxcm);
+      let h = Math.round(ov.getBoundingClientRect().height / pxcm * 100) / 100 || 4;
+      if (!b.pos) {
+        const spot = o.mode === 'spot' && ctx.spot ? ctx.spot(w, h, order, placed)
+          : o.mode === 'sheet' ? edSheetSpot(pageCm, pageH, o.contentCm || 0, w, h, order, placed)
+          : edBlankSpot({ w: pageCm.w, h: pageH }, w, h, placed);
+        if (!spot) { ov.remove(); if (edToExtra(ctx, b, w, h) !== -1) moved++; return; }
+        b.pos = { x: spot.x, b: spot.b, w: w, h: h, page: index };
+      }
+      order++;
+      b.pos.h = h;
+      placed.push({ x: b.pos.x, b: b.pos.b, w: w, h: h });
+      const place = () => { ov.style.left = b.pos.x + 'cm'; ov.style.bottom = b.pos.b + 'cm'; };
+      place();
+      grip.addEventListener('pointerdown', e => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        grip.setPointerCapture(e.pointerId);
+        ov.classList.add('is-drag');
+        const k = page.getBoundingClientRect().width / pageCm.w;
+        const sx = e.clientX, sy = e.clientY, x0 = b.pos.x, b0 = b.pos.b;
+        const move = ev => {
+          b.pos.x = Math.round(Math.min(pageCm.w - w, Math.max(0, x0 + (ev.clientX - sx) / k)) * 100) / 100;
+          b.pos.b = Math.round(Math.min(pageH - h, Math.max(0, b0 - (ev.clientY - sy) / k)) * 100) / 100;
+          place();
+        };
+        const up = () => { ov.classList.remove('is-drag'); grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', up); if (ctx.onChange) ctx.onChange(); };
+        grip.addEventListener('pointermove', move);
+        grip.addEventListener('pointerup', up);
+      });
+      sizer.addEventListener('pointerdown', e => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        sizer.setPointerCapture(e.pointerId);
+        ov.classList.add('is-drag');
+        const k = page.getBoundingClientRect().width / pageCm.w;
+        const sx = e.clientX, w0 = w, top = pageH - b.pos.b - h;
+        const move = ev => {
+          w = Math.round(Math.min(pageCm.w - b.pos.x, Math.max(4, w0 + (ev.clientX - sx) / k)) * 10) / 10;
+          ov.style.width = w + 'cm';
+          edRankFit(ov, k);
+          h = Math.round(ov.getBoundingClientRect().height / k * 100) / 100 || h;
+          b.pos.w = w;
+          b.pos.h = h;
+          b.pos.b = Math.round(Math.min(pageH - h, Math.max(0, pageH - top - h)) * 100) / 100;
+          place();
+        };
+        const up = () => { ov.classList.remove('is-drag'); sizer.removeEventListener('pointermove', move); sizer.removeEventListener('pointerup', up); if (ctx.onChange) ctx.onChange(); };
+        sizer.addEventListener('pointermove', move);
+        sizer.addEventListener('pointerup', up);
+      });
+    });
+    if (moved && ctx.onChange) ctx.onChange();
+    return moved;
+  }
+  const edMaxPage = ctx => ctx.list.reduce((m, b) => Math.max(m, (b.pos ? b.pos.page : b.page) || 0), 0);
+  const edMovedToast = n => Swal.fire({ toast: true, position: 'top', icon: 'info', timer: 2600, showConfirmButton: false, title: 'หน้าเต็ม — ย้ายกล่องเกษียน ' + n + ' กล่องไปหน้าเกษียนเพิ่มเติม' });
+  // เอกสารที่ร่างในระบบ: วางบนหน้ากระดาษจริง (หน้าผู้ลงนาม) + หน้าเกษียนเพิ่มเติมต่อท้าย · พิมพ์และ Word ใช้ตำแหน่งเดียวกัน
+  function edMount(ctx) {
+    const page = ctx.page ? ctx.page(ctx.box) : null;
+    if (!page || !page.isConnected) return;
+    ctx.basePages = 1;
+    ctx.extraPageCm = () => ({ w: 21, h: 29.7 });
+    const top = page.getBoundingClientRect().top;
+    const pxcm = page.getBoundingClientRect().width / 21 || 37.8;
+    let bottom = 0;
+    [...page.children].forEach(c => { if (!c.classList.contains('ed-ov')) bottom = Math.max(bottom, c.getBoundingClientRect().bottom - top); });
+    let moved = edPlaceAll(ctx, page, { w: 21, h: 29.7 }, { index: 0, mode: 'sheet', contentCm: bottom / pxcm });
+    const wrap = page.parentElement;
+    for (let k = 1; k <= edMaxPage(ctx); k++) {
+      let xp = wrap.querySelector(':scope > .ed-xpage[data-p="' + k + '"]');
+      if (!xp) {
+        xp = el('div', 'cmd-page ed-xpage');
+        xp.dataset.p = String(k);
+        xp.append(el('div', 'ed-xpage-label', 'หน้าเกษียนเพิ่มเติม ' + k + ' (ต่อท้ายหนังสือ · พิมพ์และ Word มีหน้านี้)'));
+        wrap.append(xp);
+      }
+      moved += edPlaceAll(ctx, xp, { w: 21, h: 29.7 }, { index: k, mode: 'blank' });
+    }
+    wrap.querySelectorAll(':scope > .ed-xpage').forEach(x => { if (Number(x.dataset.p) > edMaxPage(ctx)) x.remove(); });
+    if (moved) edMovedToast(moved);
+  }
+
+  /* ---------- หนังสือที่ได้รับเป็น PDF/ภาพ: หน้าต้นฉบับ + กล่องเกษียน ---------- */
+  function edLoadScript(src) {
+    return new Promise((res, rej) => {
+      if (document.querySelector('script[data-ed="' + src + '"]')) return res();
+      const s = document.createElement('script');
+      s.src = src;
+      s.dataset.ed = src;
+      s.onload = () => res();
+      s.onerror = () => rej(new Error('โหลดตัวอ่าน PDF ไม่สำเร็จ — ตรวจการเชื่อมต่ออินเทอร์เน็ต'));
+      document.head.append(s);
+    });
+  }
+  const edBytes = b64 => { const s = atob(b64); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+  async function edOrigPages(ctx) {
+    const o = ctx.orig();
+    const st = ctx.state;
+    if (st.origKey === o.base64.length + o.name && st.pages) return st.pages;
+    st.origKey = o.base64.length + o.name;
+    if (/pdf/.test(o.mime)) {
+      await edLoadScript(ED_PDFJS);
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = ED_PDFJS_WORKER;
+      const pdf = await window.pdfjsLib.getDocument({ data: edBytes(o.base64) }).promise;
+      st.pdf = pdf;
+      st.pages = [];
+      for (let n = 1; n <= pdf.numPages; n++) { const pg = await pdf.getPage(n); const vp = pg.getViewport({ scale: 1 }); st.pages.push({ w: vp.width / 72 * 2.54, h: vp.height / 72 * 2.54 }); }
+    } else {
+      const img = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error('เปิดภาพไม่ได้')); im.src = 'data:' + o.mime + ';base64,' + o.base64; });
+      st.img = img;
+      st.pages = [{ w: 21, h: 21 * img.naturalHeight / img.naturalWidth }];
+    }
+    return st.pages;
+  }
+  // รอบ 64: ภาพหน้า (แคชต่อหน้า) — PDF เรนเดอร์ด้านยาวไม่เกิน 1800 px · ภาพถ่ายย่อลง · หน้าเกษียนเพิ่มเติม = หน้าขาว
+  // ไม่เรนเดอร์ใหม่ทุกครั้งที่แผงวาดใหม่ (เดิมภาพถ่าย 12 ล้านพิกเซลทำให้เครื่อง/โทรศัพท์ค้าง)
+  const ED_MAX_PX = 1800;
+  async function edPageBitmap(ctx, index, pg) {
+    const st = ctx.state;
+    st.cache = st.cache || {};
+    const key = st.origKey + ':' + index;
+    if (st.cache[key]) return st.cache[key];
+    const c = document.createElement('canvas');
+    if (index >= st.pages.length) {
+      const s = ED_MAX_PX / Math.max(pg.w, pg.h);
+      c.width = Math.round(pg.w * s);
+      c.height = Math.round(pg.h * s);
+      const g = c.getContext('2d');
+      g.fillStyle = '#fff';
+      g.fillRect(0, 0, c.width, c.height);
+    } else if (st.pdf) {
+      const p = await st.pdf.getPage(index + 1);
+      const v1 = p.getViewport({ scale: 1 });
+      const vp = p.getViewport({ scale: ED_MAX_PX / Math.max(v1.width, v1.height) });
+      c.width = Math.round(vp.width);
+      c.height = Math.round(vp.height);
+      await p.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    } else {
+      const im = st.img;
+      const s = Math.min(1, ED_MAX_PX / Math.max(im.naturalWidth, im.naturalHeight));
+      c.width = Math.round(im.naturalWidth * s);
+      c.height = Math.round(im.naturalHeight * s);
+      c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+    }
+    const keys = Object.keys(st.cache);
+    if (keys.length >= 6) delete st.cache[keys[0]];
+    st.cache[key] = { canvas: c, spot: index >= st.pages.length ? null : edSpotFinder(c, pg) };
+    return st.cache[key];
+  }
+  async function edOrigView(ctx, host) {
+    const st = ctx.state;
+    // กันการวาดซ้อน (แผงวาดใหม่ระหว่างที่ยังเปิดหน้าเดิมอยู่)
+    const seq = st.viewSeq = (st.viewSeq || 0) + 1;
+    host._overlays = null;
+    host.replaceChildren(el('div', 'small text-secondary', 'กำลังเปิดหน้าต้นฉบับ...'));
+    try {
+      const pages = await edOrigPages(ctx);
+      if (seq !== st.viewSeq) return;
+      // หน้าต้นฉบับ + หน้าเกษียนเพิ่มเติม (หน้าเปล่าขนาดเท่าหน้าสุดท้าย เมื่อหน้าเดิมเต็ม)
+      ctx.basePages = pages.length;
+      ctx.extraPageCm = () => pages[pages.length - 1];
+      const total = Math.max(pages.length, edMaxPage(ctx) + 1);
+      st.page = Math.min(st.page || 0, total - 1);
+      const bar = el('div', 'd-flex flex-wrap gap-2 align-items-center mb-2');
+      if (total > 1) {
+        const ps = el('select', 'form-select form-select-sm w-auto');
+        ps.setAttribute('aria-label', 'หน้าที่เกษียน');
+        for (let i = 0; i < total; i++) { const o = el('option', '', i < pages.length ? 'หน้า ' + (i + 1) : 'หน้าเกษียนเพิ่มเติม ' + (i - pages.length + 1)); o.value = String(i); ps.append(o); }
+        ps.value = String(st.page);
+        ps.addEventListener('change', () => { st.page = Number(ps.value); edOrigView(ctx, host); });
+        bar.append(el('span', 'small', 'หน้าที่เกษียน'), ps);
+      }
+      const dg = el('select', 'form-select form-select-sm w-auto');
+      dg.setAttribute('aria-label', 'ตัวเลขในกล่องเกษียน');
+      [['keep', 'ตัวเลขตามที่พิมพ์'], ['thai', 'เลขไทย'], ['arabic', 'เลขอารบิก']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; dg.append(o); });
+      dg.value = edMem('digits') || 'keep';
+      dg.addEventListener('change', () => { edMem('digits', dg.value); if (host._overlays) host._overlays(); });
+      bar.append(dg, el('span', 'small text-secondary', 'ระบบวางกล่องในที่ว่างให้ (ระดับแรกซ้ายล่าง) · ลากที่จับมุมกล่องเพื่อย้าย'));
+      const extra = st.page >= pages.length;
+      const pg = extra ? pages[pages.length - 1] : pages[st.page];
+      const stage = el('div', 'ed-orig-page');
+      stage.style.width = pg.w + 'cm';
+      stage.style.height = pg.h + 'cm';
+      const cv = el('canvas', 'ed-orig-canvas');
+      stage.append(cv);
+      const wrap = el('div', 'ed-orig-wrap');
+      wrap.append(stage);
+      const bm = await edPageBitmap(ctx, st.page, pg);
+      if (seq !== st.viewSeq) return;
+      cv.width = bm.canvas.width;
+      cv.height = bm.canvas.height;
+      cv.getContext('2d').drawImage(bm.canvas, 0, 0);
+      host.replaceChildren(bar, wrap);
+      ctx.list.forEach(b => { if (b.page === undefined) b.page = st.page; });
+      // กล่องใหม่วางด้วยกติกากลางก่อน (ใช้ร่วมกับแอปงานสอบสวน สน.ลำหิน) — ทำไม่ได้ค่อยใช้ตัวหาที่ว่างเดิมด้านล่าง
+      if (!extra) {
+        const moved = await edServerPlace(ctx, bm, pg, st.page, pages.length);
+        if (seq !== st.viewSeq) return;
+        if (moved > 0) { edMovedToast(moved); return edOrigView(ctx, host); }
+      }
+      ctx.spot = bm.spot;
+      host._overlays = () => {
+        if (!stage.isConnected) return;
+        const moved = edPlaceAll(ctx, stage, pg, { index: st.page, mode: extra ? 'blank' : 'spot' });
+        if (moved) { edMovedToast(moved); edOrigView(ctx, host); }
+      };
+      host._overlays();
+    } catch (error) {
+      if (seq === st.viewSeq) host.replaceChildren(el('div', 'text-danger small', String(error.message || error)));
+    }
+  }
+
+  // ภาพหน้าหนังสือให้ AI อ่าน (JPEG ด้านยาว ≤ 1800 px · ไม่เกิน 3 หน้าแรก) — ไม่ส่งไฟล์ต้นฉบับทั้งไฟล์ (ใหญ่/ช้า/เกินเวลา)
+  async function edAiImages(ctx) {
+    await edOrigPages(ctx);
+    const st = ctx.state;
+    const out = [];
+    for (let i = 0; i < Math.min(st.pages.length, 3); i++) {
+      const bm = await edPageBitmap(ctx, i, st.pages[i]);
+      out.push({ mimeType: 'image/jpeg', base64: bm.canvas.toDataURL('image/jpeg', 0.8).split(',')[1] });
+    }
+    return out;
+  }
+
+  // กล่องเกษียนเป็นภาพ (สำหรับประทับลง PDF) — วาดเองด้วย Sarabun · ตัดคำไทยด้วย Intl.Segmenter
+  async function edBoxCanvas(ctx, b, scale) {
+    const pxcm = 96 / 2.54 * scale;
+    const fs = (b.size || 14) * 96 / 72 * scale;
+    try { await document.fonts.load(fs + 'px Sarabun'); } catch (e) { /* ใช้ฟอนต์สำรอง */ }
+    const W = Math.round(b.pos.w * pxcm);
+    const pad = 0.1 * pxcm;
+    const lh = fs * 1.3;
+    const mc = document.createElement('canvas').getContext('2d');
+    mc.font = fs + 'px Sarabun, Tahoma, sans-serif';
+    const seg = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter('th', { granularity: 'word' }) : null;
+    const wrap = (text, width) => {
+      const words = seg ? Array.from(seg.segment(text), s => s.segment) : text.split(/(\s+)/);
+      const out = [];
+      let cur = '';
+      words.forEach(w => { if (mc.measureText(cur + w).width > width && cur.trim()) { out.push(cur.trimEnd()); cur = w.trimStart(); } else cur += w; });
+      if (cur.trim()) out.push(cur.trimEnd());
+      return out.length ? out : [''];
+    };
+    const ops = [];
+    let y = pad;
+    const put = (t, x, align) => { ops.push([t, x, y + fs, align]); y += lh; };
+    if (b.role !== 'command' && b.to) wrap(edShow(ctx, 'เรียน  ' + b.to), W - 2 * pad).forEach(l => put(l, pad, 'left'));
+    String(b.text || '').split('\n').filter(Boolean).forEach(line => {
+      const m = line.match(/^((?:[0-9๐-๙]+\.|-)\s*)(.*)$/);
+      if (m) {
+        const nx = 0.6 * pxcm, tx = 1.15 * pxcm;
+        wrap(edShow(ctx, m[2]), W - tx - pad).forEach((l, k) => { if (!k) ops.push([edShow(ctx, m[1].trim()), nx, y + fs, 'left']); put(l, tx, 'left'); });
+      } else wrap(edShow(ctx, line), W - 0.6 * pxcm - pad).forEach(l => put(l, 0.6 * pxcm, 'left'));
+    });
+    const cx = W * 0.38 + (W * 0.62) / 2;
+    const sp = edSplitRank(b.signName);
+    y += lh * 0.4;
+    const nameW = sp[1] ? mc.measureText('(' + sp[1] + ')').width : 0;
+    put(sp[0] || '', Math.max(0, cx - nameW / 2 - mc.measureText(sp[0] || '').width - (Number(ED_RULES.rank_gap_cm) || 0.35) * pxcm), 'left');
+    if (sp[1]) put('(' + sp[1] + ')', cx, 'center');
+    String(b.signPos || '').split('\n').filter(Boolean).forEach(l => put(edShow(ctx, l), cx, 'center'));
+    if (b.date) put(edShow(ctx, b.date), cx, 'center');
+    const cv = document.createElement('canvas');
+    cv.width = W;
+    cv.height = Math.ceil(y + pad);
+    const g = cv.getContext('2d');
+    g.font = mc.font;
+    g.fillStyle = ED_RULES.ink || '#000';
+    ops.forEach(([t, x, yy, align]) => { g.textAlign = align; g.fillText(t, x, yy); });
+    if (b.frame) { g.strokeStyle = '#7f7f7f'; g.lineWidth = scale; g.strokeRect(scale / 2, scale / 2, cv.width - scale, cv.height - scale); }
+    return cv;
+  }
+
+  // PDF ต้นฉบับ + กล่องเกษียนทุกระดับ (ตำแหน่งตามที่วาง)
+  async function edStampPdf(ctx) {
+    const o = ctx.orig();
+    showLoader(true);
+    try {
+      await edLoadScript(ED_PDFLIB);
+      await edOrigPages(ctx);
+      const L = window.PDFLib;
+      const CM = 72 / 2.54;
+      let doc;
+      if (/pdf/.test(o.mime)) doc = await L.PDFDocument.load(edBytes(o.base64), { ignoreEncryption: true });
+      else {
+        doc = await L.PDFDocument.create();
+        const c = document.createElement('canvas');
+        c.width = ctx.state.img.naturalWidth;
+        c.height = ctx.state.img.naturalHeight;
+        c.getContext('2d').drawImage(ctx.state.img, 0, 0);
+        const img = await doc.embedJpg(c.toDataURL('image/jpeg', 0.92));
+        const W = 21 * CM, H = W * c.height / c.width;
+        doc.addPage([W, H]).drawImage(img, { x: 0, y: 0, width: W, height: H });
+      }
+      // หน้าเกษียนเพิ่มเติม = หน้าเปล่าขนาดเท่าหน้าสุดท้ายต่อท้าย
+      const need = edMaxPage(ctx) + 1;
+      while (doc.getPageCount() < need) { const last = doc.getPage(doc.getPageCount() - 1).getSize(); doc.addPage([last.width, last.height]); }
+      const pages = doc.getPages();
+      for (const b of ctx.list) {
+        if (!String(b.text || '').trim() || !b.pos) continue;
+        const pg = pages[Math.min(b.pos.page || 0, pages.length - 1)];
+        const cv = await edBoxCanvas(ctx, b, 3);
+        const png = await doc.embedPng(cv.toDataURL('image/png'));
+        const w = b.pos.w * CM;
+        pg.drawImage(png, { x: b.pos.x * CM, y: b.pos.b * CM, width: w, height: w * cv.height / cv.width });
+      }
+      const bytes = await doc.save();
+      showLoader(false);
+      const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+      const a = el('a');
+      a.href = url;
+      a.download = String(o.name || 'หนังสือ').replace(/\.[a-z0-9]+$/i, '') + ' (เกษียน).pdf';
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch (error) {
+      showLoader(false);
+      showError(error);
+    }
+  }
+
+  // พิมพ์หน้าต้นฉบับพร้อมกล่อง (ภาพหน้า + กล่อง HTML)
+  function edPrintOrig(panel) {
+    const stage = panel.querySelector('.ed-orig-page');
+    if (!stage) return;
+    const host = el('div');
+    host.id = 'cmdPrintHost';
+    const copy = stage.cloneNode(true);
+    const src = stage.querySelector('canvas');
+    const img = el('img', 'ed-orig-canvas');
+    img.src = src.toDataURL('image/png');
+    copy.querySelector('canvas').replaceWith(img);
+    copy.querySelectorAll('.ed-ov-grip, .ed-ov-size').forEach(g => g.remove());
+    const wrap = el('div', 'cmd-sheets');
+    wrap.append(copy);
+    host.append(wrap);
+    document.body.append(host);
+    const page = edPageStyle(stage.style.width, stage.style.height);
+    document.documentElement.classList.add('cmd-printing');
+    const done = () => { document.documentElement.classList.remove('cmd-printing'); host.remove(); page.remove(); window.removeEventListener('afterprint', done); };
+    window.addEventListener('afterprint', done);
+    setTimeout(() => { window.print(); setTimeout(done, 1500); }, 50);
+  }
+
+  async function edAi(ctx, b, i, redraw) {
+    showLoader(true);
+    try {
+      // ไม่มีข้อความหนังสือ (เกษียนจากไฟล์ที่รับมา) → ส่งภาพ/PDF ให้ AI อ่านเอง
+      const text = ctx.text ? ctx.text() : '';
+      const files = !text && ctx.orig && ctx.orig() ? await edAiImages(ctx) : null;
+      const res = await callApi('apiEndorseAi', { ref: ctx.ref ? ctx.ref() : {}, text: text, block: b, chain: ctx.list.slice(0, i), files: files });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'AI เขียนการเกษียนไม่สำเร็จ');
+      Object.assign(b, res.fields || {});
+      if ((res.items || []).length) { b.text = edNumber(b, res.items); b.custom = true; } else { b.custom = false; b.text = edCompose(b); }
+      if (ctx.onChange) ctx.onChange();
+      redraw();
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2200, showConfirmButton: false, title: res.message });
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ---------- รอบ 63.3: หาที่ว่าง · พิมพ์ทับเอกสารเดิม · เมนูเกษียนหนังสือ ---------- */
+  // หาที่ว่างบนหน้าต้นฉบับ (ไม่ทับตัวอักษรเดิม): แบ่งหน้าเป็นช่อง 0.25 ซม. — ช่องที่มีหมึกและช่องรอบ ๆ = ไม่ว่าง · เว้นขอบกระดาษ 0.8 ซม. (เครื่องพิมพ์)
+  // คืนฟังก์ชัน (w, h, ลำดับ, กล่องที่วางแล้ว) → { x, b } ซม. · ลำดับคู่ = ชิดซ้ายล่าง · ลำดับคี่ = ชิดขวาล่าง
+  function edSpotFinder(cv, pg) {
+    try {
+      const C = 0.25;
+      const cols = Math.floor(pg.w / C), rows = Math.floor(pg.h / C);
+      const g = cv.getContext('2d', { willReadFrequently: true });
+      const data = g.getImageData(0, 0, cv.width, cv.height).data;
+      const cw = cv.width / cols, ch = cv.height / rows;
+      // ความสว่างพื้นหลัง (เปอร์เซ็นไทล์ 85) → หมึก = มืดกว่าพื้นหลังชัดเจน (ภาพถ่ายพื้นเทาไม่ถูกนับเป็นตัวอักษรทั้งหน้า)
+      const hist = new Uint32Array(256);
+      let cnt = 0;
+      for (let k = 0; k < data.length; k += 64) { if (data[k + 3] > 0) { hist[Math.round(data[k] * 0.3 + data[k + 1] * 0.59 + data[k + 2] * 0.11)]++; cnt++; } }
+      let acc = 0, bg = 255;
+      for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= cnt * 0.85) { bg = v; break; } }
+      const thr = Math.min(170, bg - 45);
+      const ink = new Uint8Array(cols * rows);
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          let dark = 0;
+          const x0 = Math.floor(c * cw), x1 = Math.floor((c + 1) * cw), y0 = Math.floor(r * ch), y1 = Math.floor((r + 1) * ch);
+          scan: for (let y = y0; y < y1; y += 2) {
+            for (let x = x0; x < x1; x += 2) {
+              const k = (y * cv.width + x) * 4;
+              if (data[k + 3] > 0 && data[k] * 0.3 + data[k + 1] * 0.59 + data[k + 2] * 0.11 < thr && ++dark > 1) break scan;
+            }
+          }
+          ink[r * cols + c] = dark > 1 ? 1 : 0;
+        }
+      }
+      const m = Math.ceil((Number(ED_RULES.margin_cm) || 0.8) / C);
+      const busy = new Uint8Array(cols * rows);
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          let v = r < m || c < m || r >= rows - m || c >= cols - m ? 1 : 0;
+          for (let dr = -1; !v && dr <= 1; dr++) for (let dc = -1; !v && dc <= 1; dc++) { const rr = r + dr, cc = c + dc; if (rr >= 0 && cc >= 0 && rr < rows && cc < cols && ink[rr * cols + cc]) v = 1; }
+          busy[r * cols + c] = v;
+        }
+      }
+      return (wcm, hcm, order, taken) => {
+        const occ = busy.slice();
+        (taken || []).forEach(t => {
+          const c0 = Math.max(0, Math.floor(t.x / C) - 1), c1 = Math.min(cols, Math.ceil((t.x + t.w) / C) + 1);
+          const r0 = Math.max(0, Math.floor((pg.h - t.b - t.h) / C) - 1), r1 = Math.min(rows, Math.ceil((pg.h - t.b) / C) + 1);
+          for (let r = r0; r < r1; r++) for (let c = c0; c < c1; c++) occ[r * cols + c] = 1;
+        });
+        const S = new Int32Array((rows + 1) * (cols + 1));
+        for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) S[(r + 1) * (cols + 1) + c + 1] = occ[r * cols + c] + S[r * (cols + 1) + c + 1] + S[(r + 1) * (cols + 1) + c] - S[r * (cols + 1) + c];
+        const bw = Math.ceil(wcm / C), bh = Math.ceil(hcm / C);
+        let best = null, score = Infinity;
+        for (let r = 0; r + bh <= rows; r++) {
+          for (let c = 0; c + bw <= cols; c++) {
+            const s = S[(r + bh) * (cols + 1) + c + bw] - S[r * (cols + 1) + c + bw] - S[(r + bh) * (cols + 1) + c] + S[r * (cols + 1) + c];
+            if (s) continue;
+            const x = c * C, b = pg.h - (r + bh) * C;
+            const sc = b + 0.5 * (order % 2 ? pg.w - x - wcm : x);
+            if (sc < score) { score = sc; best = { x: Math.round(x * 100) / 100, b: Math.round(b * 100) / 100 }; }
+          }
+        }
+        return best;
+      };
+    } catch (e) {
+      return null;   // อ่านภาพไม่ได้ (เช่น ข้ามโดเมน) → ใช้มุมตั้งต้น
+    }
+  }
+  // ขนาดกระดาษตอนพิมพ์ = ขนาดหน้าเอกสาร ไม่มีระยะขอบ (ตำแหน่งกล่องตรงกับหนังสือจริง)
+  function edPageStyle(w, h) {
+    const st = document.createElement('style');
+    st.textContent = '@page { size: ' + w + ' ' + h + '; margin: 0; }';
+    document.head.append(st);
+    return st;
+  }
+  // พิมพ์ทับเอกสารเดิม: พิมพ์เฉพาะข้อความเกษียนตามตำแหน่ง (ใส่หนังสือฉบับจริงในถาดกระดาษ)
+  async function edPrintOver(panel) {
+    const stage = panel.querySelector('.ed-orig-page');
+    if (!stage || !stage.querySelector('.ed-ov')) return Swal.fire({ icon: 'warning', title: 'ยังไม่มีกล่องเกษียนบนหน้านี้' });
+    const ok = await Swal.fire({ icon: 'info', title: 'พิมพ์ทับเอกสารเดิม', confirmButtonText: 'พิมพ์', showCancelButton: true, cancelButtonText: 'ยกเลิก',
+      html: '<div class="text-start small">1. ใส่หนังสือฉบับจริงในถาดกระดาษ (ด้านที่จะพิมพ์ตามแบบของเครื่องพิมพ์)<br>2. ในหน้าต่างพิมพ์ ตั้ง <b>ขนาด 100% / Actual size</b> (ไม่ย่อให้พอดี) และ <b>ระยะขอบ: ไม่มี</b><br>' +
+        '3. แนะนำทดลองพิมพ์บนกระดาษเปล่าแล้วซ้อนกับหนังสือ เพื่อตรวจตำแหน่งก่อน</div>' });
+    if (!ok.isConfirmed) return;
+    const host = el('div');
+    host.id = 'cmdPrintHost';
+    const page = el('div', 'ed-print-page');
+    page.style.width = stage.style.width;
+    page.style.height = stage.style.height;
+    stage.querySelectorAll('.ed-ov').forEach(o => { const c = o.cloneNode(true); c.querySelectorAll('.ed-ov-grip, .ed-ov-size').forEach(g => g.remove()); c.querySelectorAll('[contenteditable]').forEach(n => n.removeAttribute('contenteditable')); page.append(c); });
+    host.append(page);
+    document.body.append(host);
+    const size = edPageStyle(stage.style.width, stage.style.height);
+    document.documentElement.classList.add('cmd-printing');
+    const done = () => { document.documentElement.classList.remove('cmd-printing'); host.remove(); size.remove(); window.removeEventListener('afterprint', done); };
+    window.addEventListener('afterprint', done);
+    setTimeout(() => { window.print(); setTimeout(done, 1500); }, 50);
+  }
+
+  // ที่จำการเกษียนในเครื่องนี้ (ใช้ร่วมกับหน้าแปลงเอกสาร: คีย์ f:ชื่อไฟล์:ขนาด)
+  function edStoreAll() { try { return JSON.parse(localStorage.getItem('ed_saved') || '{}') || {}; } catch (e) { return {}; } }
+  function edStoreGet(key) { const s = edStoreAll()[key]; return s && Array.isArray(s.list) && s.list.length ? s.list : null; }
+  function edStoreSet(key, list) {
+    try {
+      const all = edStoreAll();
+      if ((list || []).length) all[key] = { at: Date.now(), list: list }; else delete all[key];
+      const keep = Object.keys(all).sort((a, b) => all[b].at - all[a].at).slice(0, 40);
+      localStorage.setItem('ed_saved', JSON.stringify(keep.reduce((o, x) => { o[x] = all[x]; return o; }, {})));
+    } catch (e) { /* ไม่มี storage */ }
+  }
+
+  // เมนู "เกษียนหนังสือ": เกษียนหนังสือที่รับมาอย่างเดียว ไม่ต้องร่างเอกสาร
+  const Edo = { orig: null, list: [], state: { page: 0 }, note: '', savedId: '', savedFile: false, timer: 0 };
+  const edoKey = () => 'f:' + Edo.orig.name + ':' + Edo.orig.base64.length;
+  function loadEndorsePage() {
+    const host = document.getElementById('edoBody');
+    if (!host) return;
+    if (!host.dataset.ready) {
+      host.dataset.ready = '1';
+      const input = document.getElementById('edoFile');
+      input.addEventListener('change', () => { if (input.files[0]) edoOpen(input.files[0]); input.value = ''; });
+      const drop = document.getElementById('edoDrop');
+      drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('is-over'); });
+      drop.addEventListener('dragleave', () => drop.classList.remove('is-over'));
+      drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('is-over'); if (e.dataTransfer.files[0]) edoOpen(e.dataTransfer.files[0]); });
+    }
+    edoRender();
+    edoRenderSaved();
+  }
+  /* รอบ 69: หนังสือที่เคยเกษียน (script_officedocs) — เกษียนแล้วเก็บต้นฉบับ + การเกษียนให้เอง (2.5 วินาทีหลังแก้ล่าสุด) */
+  function edoRenderSaved() { if (typeof odRenderList === 'function') odRenderList('edoSaved', 'endorse', edoOpenSaved); }
+  function edoOpenSaved(doc, file) {
+    if (!file) return Swal.fire({ icon: 'warning', title: 'ไม่พบต้นฉบับของหนังสือนี้' });
+    Edo.orig = file;
+    Edo.list = Array.isArray((doc.data || {}).endorse) ? doc.data.endorse : [];
+    Edo.state = { page: 0 };
+    Edo.savedId = doc.id;
+    Edo.savedFile = true;
+    Edo.note = 'เปิด "' + doc.title + '" ที่เก็บไว้ (แก้ล่าสุด ' + String(doc.updatedAt || '').slice(0, 16) + ') — แก้ต่อได้ ระบบบันทึกให้เอง';
+    edoRender();
+    window.scrollTo(0, 0);
+  }
+  function edoQueueSave() {
+    edStoreSet(edoKey(), Edo.list);
+    if (!Edo.orig || (!Edo.savedId && !Edo.list.length)) return;
+    clearTimeout(Edo.timer);
+    Edo.timer = setTimeout(async () => {
+      const id = await odSave({ id: Edo.savedId, page: 'endorse', kind: 'file', title: Edo.orig.name.replace(/\.[a-z0-9]+$/i, ''), orig: Edo.orig, hasFile: Edo.savedFile,
+        data: { endorse: Edo.list, fileName: Edo.orig.name } }, true);
+      if (!id) return;
+      const first = !Edo.savedId;
+      Edo.savedId = id;
+      Edo.savedFile = true;
+      if (first) edoRenderSaved();
+    }, 2500);
+  }
+  async function edoOpen(file) {
+    if (file.size > 10 * 1024 * 1024) return Swal.fire({ icon: 'warning', title: 'ไฟล์ใหญ่เกิน 10 MB' });
+    const mime = file.type || (typeof mimeFromName === 'function' ? mimeFromName(file.name) : '');
+    if (!/pdf|^image\//.test(mime)) return Swal.fire({ icon: 'warning', title: 'รองรับ PDF และภาพ (สแกน/ถ่ายภาพหนังสือ)', text: 'ไฟล์ Word ให้ใช้เมนู "แปลงเอกสารเป็นแบบฟอร์ม"' });
+    showLoader(true);
+    try {
+      Edo.orig = { name: file.name, mime: mime, base64: await readFileBase64(file) };
+    } finally {
+      showLoader(false);
+    }
+    Edo.state = { page: 0 };
+    Edo.savedId = '';
+    Edo.savedFile = false;
+    const saved = edStoreGet(edoKey());
+    Edo.list = saved || [];
+    Edo.note = saved ? 'นำการเกษียนที่บันทึกไว้ของหนังสือนี้กลับมาแล้ว (' + saved.length + ' ระดับ) — แก้ต่อได้' : '';
+    edoRender();
+  }
+  function edoRender() {
+    const host = document.getElementById('edoBody');
+    const drop = document.getElementById('edoDrop');
+    if (!host) return;
+    drop.classList.toggle('d-none', !!Edo.orig);
+    if (!Edo.orig) return host.replaceChildren();
+    const head = el('div', 'd-flex flex-wrap gap-2 align-items-center mb-2');
+    head.append(el('i', 'fas fa-file-lines'), el('span', 'fw-bold', Edo.orig.name),
+      actionButton('btn-sm btn-outline-primary ms-auto', 'fa-folder-open', 'เปิดหนังสืออื่น', () => document.getElementById('edoFile').click()),
+      actionButton('btn-sm btn-outline-light', 'fa-xmark', 'ปิดหนังสือนี้', () => { Edo.orig = null; Edo.list = []; Edo.note = ''; Edo.savedId = ''; Edo.savedFile = false; edoRender(); edoRenderSaved(); }));
+    host.replaceChildren(head, Edo.note ? el('div', 'app-notice mb-2', Edo.note) : '',
+      edPanel({ list: Edo.list, state: Edo.state, orig: () => Edo.orig, text: () => '', onChange: edoQueueSave,
+        ref: () => ({ subject: Edo.orig.name.replace(/\.[a-z0-9]+$/i, '') }), saveNote: 'บันทึกต้นฉบับและการเกษียนไว้ให้อัตโนมัติ — เปิดต่อได้จาก "หนังสือที่เคยเกษียน" ด้านบน' }));
+  }
+
+  async function edCopy(list) {
+    const text = list.filter(b => String(b.text || '').trim()).map(b => [b.role !== 'command' && b.to ? 'เรียน ' + b.to : '', b.text, '', edSplitRank(b.signName)[0], edSplitRank(b.signName)[1] ? '(' + edSplitRank(b.signName)[1] + ')' : '', b.signPos || '', b.date || ''].join('\n').replace(/\n{3,}/g, '\n\n').trim()).join('\n\n----------\n\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1500, showConfirmButton: false, title: 'คัดลอกข้อความเกษียนแล้ว' });
+    } catch (e) {
+      Swal.fire({ title: 'คัดลอกข้อความ', input: 'textarea', inputValue: text, width: 700 });
+    }
+  }
+</script>

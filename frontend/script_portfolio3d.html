@@ -1,0 +1,508 @@
+<script>
+  /* ================= Module 9 แผนที่ 3 มิติของนิติบุคคลที่ตรวจสอบ (หน้าตาราง) =================
+     แผนที่ประเทศไทยรายจังหวัด (ยกนูน) · จังหวัดที่มีบริษัท = สีตามความเสี่ยงสูงสุดในจังหวัด · บริษัท = อาคาร (สูง/สีตามโอกาสผิด) + ตราโลโก้ลอยด้านบน
+     คลิกอาคาร = เปิดบริษัท · คลิกจังหวัด/ป้ายจังหวัด = กรองตารางเฉพาะจังหวัดนั้น · ชี้ = ชื่อเต็ม
+     ขอบเขตจังหวัด: OpenGISData-Thailand (chingchai) provinces.geojson สัญญาอนุญาต CC BY 4.0 — โหลดผ่าน jsDelivr (ตรึง commit) เมื่อเปิดแผนที่ครั้งแรก ลดจุดก่อนวาด
+     Three.js r128 (jsDelivr) · แผนที่สร้างครั้งเดียวต่อการเปิดหน้า (ย้ายองค์ประกอบเดิมกลับมาใช้เมื่อตารางวาดใหม่)
+     รอบ 58: อาคารเตี้ยลง (สูงสุด ≈ 2.2) · ประเทศเพื่อนบ้าน (Natural Earth 50m ผ่าน world-atlas + topojson-client) ยกนูนต่ำ สีหม่น พร้อมชื่อประเทศ — โหลดไม่ได้ก็ยังแสดงไทยตามเดิม */
+  const PM_CDN = 'https://cdn.jsdelivr.net/npm/three@0.128.0';
+  const PM_LIBS = ['/build/three.min.js', '/examples/js/controls/OrbitControls.js', '/examples/js/geometries/RoundedBoxGeometry.js'].map(p => PM_CDN + p);
+  const PM_GEO_URL = 'https://cdn.jsdelivr.net/gh/chingchai/OpenGISData-Thailand@625e85d6aa0c8168248a8c6132036d92eda2abb0/provinces.geojson';
+  const PM_PROJ = { lon: 100.9, lat: 13.2, k: 4.2, cos: Math.cos(13 * Math.PI / 180) };
+  const PM_WORLD_URL = 'https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-50m.json';
+  const PM_TOPO_URL = 'https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js';
+  // ประเทศเพื่อนบ้าน (รหัส ISO ตัวเลข) → ชื่อ + จุดวางชื่อ (ลองจิจูด ละติจูด)
+  const PM_NEIGHBORS = { '104': ['เมียนมา', 96.2, 20.8], '418': ['ลาว', 102.9, 19.7], '116': ['กัมพูชา', 104.9, 12.7], '704': ['เวียดนาม', 106.0, 21.0],
+    '458': ['มาเลเซีย', 102.2, 4.4], '156': ['จีน', 102.5, 24.6], '360': ['อินโดนีเซีย', 101.8, 0.2], '050': ['บังกลาเทศ', 90.3, 23.8], '702': ['', 103.8, 1.35] };
+  const PM_LEVEL = { high: 0xdc2626, mid: 0xf59e0b, low: 0x16a34a, wait: 0x94a3b8 };
+  const PM_LEVEL_TINT = { high: 0xf87171, mid: 0xfbbf24, low: 0x4ade80, wait: 0xcbd5e1 };
+  const PM_RANK = { high: 3, mid: 2, low: 1, wait: 0 };
+  const PM_UNKNOWN = { name: 'ไม่ระบุจังหวัด', lon: 101.6, lat: 10.2 };   // อ่าวไทย
+  const PM_VIEW = [[2, 92, 34], [2, 0, 1.5]];   // มุมสูงเห็นทั้งประเทศ (เหนือ → ใต้)
+  const Pm = { el: null, stage: null, ready: null, geo: null, renderer: null, scene: null, camera: null, controls: null, provinces: {}, dyn: null, pick: [], labels: [], raf: 0, fly: null, list: null, hover: null };
+
+  function pmXZ(lon, lat) { return [(lon - PM_PROJ.lon) * PM_PROJ.k * PM_PROJ.cos, -(lat - PM_PROJ.lat) * PM_PROJ.k]; }
+
+  // ชื่อจังหวัดของบริษัท: ตัด "จังหวัด/จ." · กทม./กรุงเทพฯ = กรุงเทพมหานคร
+  function pmProv(c) {
+    let p = String((c && c.province) || '').trim().replace(/^(จังหวัด|จ\.)\s*/, '').trim();
+    if (/^(กทม|กรุงเทพ)/.test(p)) p = 'กรุงเทพมหานคร';
+    return p;
+  }
+
+  function pmLoad() {
+    if (Pm.ready) return Pm.ready;
+    const one = src => new Promise((ok, fail) => {
+      if (src.indexOf('three.min.js') !== -1 && window.THREE) return ok();
+      if (src.indexOf('OrbitControls') !== -1 && window.THREE && THREE.OrbitControls) return ok();
+      if (src.indexOf('RoundedBox') !== -1 && window.THREE && THREE.RoundedBoxGeometry) return ok();
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = ok;
+      s.onerror = () => fail(new Error('โหลด ' + src + ' ไม่ได้'));
+      document.head.appendChild(s);
+    });
+    Pm.ready = PM_LIBS.reduce((p, src) => p.then(() => one(src)), Promise.resolve())
+      .then(() => Pm.geo || fetch(PM_GEO_URL).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }))
+      .then(g => { Pm.geo = g; })
+      // ประเทศเพื่อนบ้าน: ไม่บังคับ (ล้มเหลว = แสดงเฉพาะไทย)
+      .then(() => Pm.world !== undefined ? null : one(PM_TOPO_URL).then(() => fetch(PM_WORLD_URL)).then(r => (r.ok ? r.json() : null)).then(w => { Pm.world = w; }).catch(() => { Pm.world = null; }))
+      .catch(e => { Pm.ready = null; throw e; });
+    return Pm.ready;
+  }
+
+  function pmHidden() { try { return localStorage.getItem('pm_hidden') === '1'; } catch (e) { return false; } }
+
+  // แผงแผนที่ (สร้างครั้งเดียว) — renderCompaniesPage เรียกทุกครั้งเพื่อย้ายกลับมาและอัปเดตข้อมูล
+  function pmPanel(list) {
+    if (!Pm.el) {
+      const box = el('section', 'pm sheet');
+      const head = el('div', 'pm-head');
+      const title = el('h2', 'pm-title', '');
+      title.append(el('i', 'fas fa-map-location-dot me-2'), document.createTextNode('แผนที่นิติบุคคลที่ตรวจสอบ'));
+      const sum = el('span', 'pm-sum small');
+      const tools = el('div', 'pm-tools');
+      const home = actionButton('btn-sm btn-outline-light', 'fa-house', 'ทั้งประเทศ', () => pmFly(PM_VIEW));
+      const toggle = actionButton('btn-sm btn-outline-light', 'fa-eye-slash', 'ซ่อนแผนที่', () => {
+        const hide = !Pm.el.classList.contains('is-hidden');
+        try { localStorage.setItem('pm_hidden', hide ? '1' : '0'); } catch (e) { /* ไม่มี storage */ }
+        pmSetHidden(hide);
+      });
+      tools.append(home, toggle);
+      head.append(title, sum, tools);
+      const stage = el('div', 'pm-stage');
+      const labels = el('div', 'pm-labels');
+      const tip = el('div', 'pm-tip');
+      const legend = el('div', 'pm-legend');
+      [['high', 'เสี่ยงสูง'], ['mid', 'กลาง'], ['low', 'ต่ำ'], ['wait', 'รอข้อมูล']].forEach(([k, t]) => { const x = el('span'); const d = el('i', 'pm-dot'); d.style.background = '#' + PM_LEVEL[k].toString(16).padStart(6, '0'); x.append(d, document.createTextNode(t)); legend.append(x); });
+      legend.append(el('span', 'pm-hint', 'อาคาร = บริษัท (สูง/สีตามโอกาสผิด) · คลิกอาคารเปิดบริษัท · คลิกจังหวัดกรองตาราง · เลื่อนออกเพื่อดูประเทศเพื่อนบ้าน'));
+      const credit = el('div', 'pm-credit', 'ขอบเขตจังหวัด © OpenGISData-Thailand (CC BY 4.0) · ประเทศเพื่อนบ้าน © Natural Earth');
+      stage.append(labels, tip, legend, credit);
+      box.append(head, stage);
+      Object.assign(Pm, { el: box, stage, labelHost: labels, tip, sumEl: sum, toggleBtn: toggle });
+      if (pmHidden()) pmSetHidden(true, true);
+    }
+    pmSummary(list);
+    if (Pm.list !== list) { Pm.list = list; if (Pm.scene) pmCompanies(list); }
+    if (!pmHidden()) setTimeout(pmStart, 0);
+    return Pm.el;
+  }
+
+  function pmSetHidden(hide, silent) {
+    Pm.el.classList.toggle('is-hidden', hide);
+    const b = Pm.toggleBtn;
+    b.replaceChildren(el('i', 'fas ' + (hide ? 'fa-eye' : 'fa-eye-slash') + ' me-1'), document.createTextNode(hide ? 'แสดงแผนที่' : 'ซ่อนแผนที่'));
+    if (!hide && !silent) pmStart();
+  }
+
+  function pmSummary(list) {
+    const provs = new Set(list.map(pmProv).filter(Boolean));
+    const high = list.filter(c => c.level.key === 'high').length;
+    Pm.sumEl.textContent = list.length + ' บริษัท · ' + provs.size + ' จังหวัด' + (high ? ' · เสี่ยงสูง ' + high : '') + (Co.prov ? ' · กำลังกรอง: ' + Co.prov : '');
+  }
+
+  // เริ่ม/ต่อการแสดงผล (โหลดครั้งแรก · กลับมาที่หน้า = วาดต่อ)
+  async function pmStart() {
+    if (!Pm.el || !Pm.el.isConnected || Pm.el.classList.contains('is-hidden')) return;
+    if (Pm.scene) { if (!Pm.raf) pmLoop(); return; }
+    if (Pm.loading) return;
+    if (!(window.WebGLRenderingContext && document.createElement('canvas').getContext('webgl'))) { Pm.stage.classList.add('is-msg'); Pm.stage.dataset.msg = 'เครื่องนี้ไม่รองรับภาพ 3 มิติ (WebGL)'; return; }
+    Pm.loading = true;
+    Pm.stage.classList.add('is-loading');
+    try {
+      await pmLoad();
+    } catch (e) {
+      Pm.loading = false;
+      Pm.stage.classList.remove('is-loading');
+      Pm.stage.classList.add('is-msg');
+      Pm.stage.dataset.msg = 'โหลดแผนที่ไม่ได้ (ตรวจอินเทอร์เน็ต) — ใช้ตารางด้านล่างได้ตามปกติ';
+      return;
+    }
+    Pm.loading = false;
+    Pm.stage.classList.remove('is-loading');
+    if (!Pm.el.isConnected) return;
+    pmInit();
+    pmCompanies(Pm.list || []);
+    pmLoop();
+  }
+
+  // r128: สีฐานสิบหกถูกตีความเป็นค่าเชิงเส้น แล้วถูกแปลงเป็น sRGB ตอนแสดงผล = ซีด → แปลง sRGB → linear ก่อนใช้
+  function pmCol(hex) { return new THREE.Color(hex).convertSRGBToLinear(); }
+  function pmMat(color, extra) { return new THREE.MeshStandardMaterial(Object.assign({ color: pmCol(color), roughness: 0.75, metalness: 0.03 }, extra || {})); }
+  function pmBox(w, h, d, color, x, y, z, extra) {
+    const m = Math.min(w, h, d);
+    const geo = THREE.RoundedBoxGeometry && m >= 0.06 ? new THREE.RoundedBoxGeometry(w, h, d, 2, Math.min(0.05, m * 0.2)) : new THREE.BoxGeometry(w, h, d);
+    const mesh = new THREE.Mesh(geo, pmMat(color, extra));
+    mesh.position.set(x, y + h / 2, z);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+
+  function pmInit() {
+    const stage = Pm.stage;
+    const W = stage.clientWidth || 900, H = stage.clientHeight || 460;
+    const dark = document.documentElement.dataset.theme === 'dark';
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(W, H);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = dark ? 0.85 : 0.9;
+    renderer.domElement.classList.add('pm-canvas');
+    stage.prepend(renderer.domElement);
+    const scene = new THREE.Scene();
+    scene.background = pmCol(dark ? 0x0b1a2e : 0x9fc9e6);
+    scene.fog = new THREE.Fog(scene.background, 190, 380);
+    const camera = new THREE.PerspectiveCamera(36, W / H, 0.5, 400);
+    const controls = new THREE.OrbitControls(camera, renderer.domElement);
+    Object.assign(controls, { enableDamping: true, dampingFactor: 0.08, maxPolarAngle: Math.PI * 0.44, minDistance: 6, maxDistance: 190, screenSpacePanning: false });
+    const v = pmFit(PM_VIEW, W / H);
+    camera.position.set(...v[0]);
+    controls.target.set(...v[1]);
+    controls.update();
+    scene.add(new THREE.HemisphereLight(0xffffff, dark ? 0x1e293b : 0x88a4bf, dark ? 0.55 : 0.6));
+    const sun = new THREE.DirectionalLight(0xfff3e0, dark ? 0.9 : 1.25);
+    sun.position.set(-30, 60, 30);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    Object.assign(sun.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 160 });
+    sun.shadow.bias = -0.0005;
+    scene.add(sun);
+    // ทะเล
+    const sea = new THREE.Mesh(new THREE.PlaneGeometry(420, 420), pmMat(dark ? 0x12304f : 0x5d9fcf, { roughness: 0.4, metalness: 0.1 }));
+    sea.rotation.x = -Math.PI / 2;
+    sea.position.y = -0.02;
+    sea.receiveShadow = true;
+    scene.add(sea);
+    Object.assign(Pm, { renderer, scene, camera, controls, dark });
+    pmBuildMap();
+    pmBuildNeighbors();
+    Pm.dyn = new THREE.Group();
+    scene.add(Pm.dyn);
+    // คลิก/ชี้
+    let down = null;
+    renderer.domElement.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; });
+    renderer.domElement.addEventListener('pointerup', e => {
+      if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 6) {
+        const hit = pmHit(e);
+        if (hit && hit.companyId) openCompany(hit.companyId);
+        else if (hit && hit.province) pmFilter(hit.province);
+      }
+      down = null;
+    });
+    renderer.domElement.addEventListener('pointerleave', () => { Pm.tip.style.display = 'none'; pmHover(null); });
+    renderer.domElement.addEventListener('pointermove', e => {
+      const hit = pmHit(e);
+      pmHover(hit);
+      renderer.domElement.style.cursor = hit ? 'pointer' : 'grab';
+      if (hit && hit.tip) {
+        const r = stage.getBoundingClientRect();
+        Pm.tip.textContent = hit.tip;
+        Pm.tip.style.display = 'block';
+        Pm.tip.style.transform = 'translate(' + Math.round(e.clientX - r.left + 14) + 'px,' + Math.round(e.clientY - r.top + 14) + 'px)';
+      } else Pm.tip.style.display = 'none';
+    });
+    new ResizeObserver(() => {
+      const w = stage.clientWidth, h = stage.clientHeight;
+      if (!w || !h || !Pm.renderer) return;
+      renderer.setSize(w, h);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    }).observe(stage);
+  }
+
+  function pmFit(view, aspect) {
+    const k = aspect >= 1.6 ? 1 : Math.pow(1.6 / Math.max(aspect, 0.5), 0.9);
+    const t = view[1];
+    return [view[0].map((c, i) => t[i] + (c - t[i]) * k), t];
+  }
+  function pmFly(view) {
+    if (!Pm.camera) return;
+    const v = pmFit(view, Pm.camera.aspect);
+    Pm.fly = { start: performance.now(), fromPos: Pm.camera.position.clone(), toPos: new THREE.Vector3(...v[0]), fromTgt: Pm.controls.target.clone(), toTgt: new THREE.Vector3(...v[1]) };
+  }
+
+  // จังหวัด 77 จังหวัด: ลดจุด (ระยะห่าง ≥ 0.12) → Shape (มีรู) → ยกนูน 0.45 · เส้นขอบเข้ม
+  function pmBuildMap() {
+    const group = new THREE.Group();
+    const edgeMat = new THREE.LineBasicMaterial({ color: pmCol(Pm.dark ? 0x64748b : 0x8a7f66), transparent: true, opacity: 0.8 });
+    const ringPts = ring => {
+      const out = [];
+      ring.forEach(([lon, lat]) => {
+        const [x, z] = pmXZ(lon, lat);
+        const last = out[out.length - 1];
+        if (!last || Math.hypot(x - last[0], z - last[1]) >= 0.12) out.push([x, z]);
+      });
+      return out.length >= 3 ? out : null;
+    };
+    Pm.geo.features.forEach(f => {
+      const name = f.properties.pro_th;
+      const g = f.geometry;
+      const polys = g.type === 'MultiPolygon' ? g.coordinates : [g.coordinates];
+      const shapes = [];
+      const edges = [];
+      polys.forEach(poly => {
+        const outer = ringPts(poly[0]);
+        if (!outer) return;
+        const shape = new THREE.Shape(outer.map(([x, z]) => new THREE.Vector2(x, -z)));
+        poly.slice(1).forEach(h => { const hp = ringPts(h); if (hp) shape.holes.push(new THREE.Path(hp.map(([x, z]) => new THREE.Vector2(x, -z)))); });
+        shapes.push(shape);
+        edges.push(outer);
+      });
+      if (!shapes.length) return;
+      const geo = new THREE.ExtrudeGeometry(shapes, { depth: 0.45, bevelEnabled: false });
+      geo.rotateX(-Math.PI / 2);
+      const mesh = new THREE.Mesh(geo, pmMat(Pm.dark ? 0x3b4a5e : 0xe7dfc8, { roughness: 0.85 }));
+      mesh.receiveShadow = true;
+      mesh.userData.pmPick = { province: name, tip: name + ' — คลิกเพื่อกรองตาราง' };
+      group.add(mesh);
+      edges.forEach(pts => {
+        const lg = new THREE.BufferGeometry().setFromPoints(pts.concat([pts[0]]).map(([x, z]) => new THREE.Vector3(x, 0.47, z)));
+        group.add(new THREE.Line(lg, edgeMat));
+      });
+      const [cx, cz] = pmXZ(f.properties.lon, f.properties.lat);
+      Pm.provinces[name] = { mesh, x: cx, z: cz };
+    });
+    Pm.scene.add(group);
+    Pm.mapGroup = group;
+  }
+
+  // ประเทศเพื่อนบ้าน: ยกนูนต่ำกว่าไทย (ทับซ้อนตามแนวชายแดนจะถูกไทยบัง) · คลิกไม่ได้ · ชื่อประเทศเป็นป้ายลอย
+  function pmBuildNeighbors() {
+    if (!Pm.world || !window.topojson) return;
+    const group = new THREE.Group();
+    const mat = pmMat(Pm.dark ? 0x1c2633 : 0xb9c2b0, { roughness: 0.95 });
+    const edgeMat = new THREE.LineBasicMaterial({ color: pmCol(Pm.dark ? 0x475569 : 0x9aa38a), transparent: true, opacity: 0.6 });
+    const objs = Pm.world.objects.countries.geometries.filter(g => PM_NEIGHBORS[String(g.id)]);
+    objs.forEach(gm => {
+      let f;
+      try { f = topojson.feature(Pm.world, gm); } catch (e) { return; }
+      const geom = f.geometry;
+      if (!geom) return;
+      const polys = geom.type === 'MultiPolygon' ? geom.coordinates : [geom.coordinates];
+      const shapes = [];
+      polys.forEach(poly => {
+        // ตัดเกาะ/ส่วนที่อยู่ไกลเกินกรอบภูมิภาค (ลด geometry)
+        if (!poly[0].some(([lon, lat]) => lon > 84 && lon < 118 && lat > -8 && lat < 32)) return;
+        const pts = [];
+        poly[0].forEach(([lon, lat]) => {
+          const [x, z] = pmXZ(lon, lat);
+          const last = pts[pts.length - 1];
+          if (!last || Math.hypot(x - last[0], z - last[1]) >= 0.25) pts.push([x, z]);
+        });
+        if (pts.length < 3) return;
+        shapes.push(new THREE.Shape(pts.map(([x, z]) => new THREE.Vector2(x, -z))));
+        group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts.concat([pts[0]]).map(([x, z]) => new THREE.Vector3(x, 0.23, z))), edgeMat));
+      });
+      if (!shapes.length) return;
+      const geo = new THREE.ExtrudeGeometry(shapes, { depth: 0.2, bevelEnabled: false });
+      geo.rotateX(-Math.PI / 2);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.receiveShadow = true;
+      group.add(mesh);
+      const lab = PM_NEIGHBORS[String(gm.id)];
+      if (lab[0]) group.add(pmTextSprite(lab[0], ...pmXZ(lab[1], lab[2])));
+    });
+    Pm.scene.add(group);
+    Pm.neighborGroup = group;
+  }
+
+  // ป้ายชื่อประเทศ (ตัวอักษรบนผืนแผ่นดิน หันหาผู้ชมเสมอ)
+  function pmTextSprite(text, x, z) {
+    const cv = document.createElement('canvas');
+    cv.width = 512;
+    cv.height = 128;
+    const g = cv.getContext('2d');
+    g.font = '600 64px Sarabun, Tahoma, sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.lineWidth = 10;
+    g.strokeStyle = Pm.dark ? 'rgba(15,23,42,0.85)' : 'rgba(255,255,255,0.85)';
+    g.strokeText(text, 256, 64);
+    g.fillStyle = Pm.dark ? '#e2e8f0' : '#334155';
+    g.fillText(text, 256, 64);
+    const tex = new THREE.CanvasTexture(cv);
+    tex.encoding = THREE.sRGBEncoding;
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, fog: true }));
+    sp.scale.set(14, 3.5, 1);
+    sp.position.set(x, 1.6, z);
+    return sp;
+  }
+
+  // บริษัท: จัดกลุ่มตามจังหวัด → อาคารเรียงตารางรอบจุดกลางจังหวัด (สูงสุด 25 หลัง/จังหวัด) + ตราโลโก้ลอย + ป้ายจังหวัด
+  function pmCompanies(list) {
+    if (!Pm.scene) return;
+    Pm.dyn.children.slice().forEach(o => { Pm.dyn.remove(o); o.traverse(x => { if (x.geometry) x.geometry.dispose(); if (x.material) { if (x.material.map) x.material.map.dispose(); x.material.dispose(); } }); });
+    Pm.labels.forEach(l => l.el.remove());
+    Pm.labels = [];
+    Pm.pick = [];
+    Pm.hover = null;
+    // สีจังหวัด: ค่าเริ่มต้น → สีตามระดับความเสี่ยงสูงสุดในจังหวัด
+    const base = Pm.dark ? 0x3b4a5e : 0xe7dfc8;
+    Object.values(Pm.provinces).forEach(p => { p.mesh.material.color.copy(pmCol(base)); p.mesh.position.y = 0; p.mesh.material.emissive.setHex(0); });
+    const groups = {};
+    list.forEach(c => {
+      const p = pmProv(c);
+      const key = Pm.provinces[p] ? p : PM_UNKNOWN.name;
+      (groups[key] = groups[key] || []).push(c);
+    });
+    Object.keys(groups).forEach(name => {
+      const cs = groups[name].slice().sort((a, b) => (PM_RANK[b.level.key] - PM_RANK[a.level.key]) || (b.risk - a.risk));
+      const top = cs[0].level.key;
+      const prov = Pm.provinces[name];
+      const [px, pz] = prov ? [prov.x, prov.z] : pmXZ(PM_UNKNOWN.lon, PM_UNKNOWN.lat);
+      if (prov) { prov.mesh.material.color.copy(pmCol(PM_LEVEL_TINT[top])); prov.mesh.position.y = 0.12; }
+      else {   // ไม่ระบุจังหวัด: แท่นกลมในอ่าวไทย (position ของ Mesh กำหนดค่าใหม่ไม่ได้ ต้องใช้ set)
+        const pad = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.4, 0.4, 32), pmMat(0xe2e8f0));
+        pad.position.set(px, 0.2, pz);
+        Pm.dyn.add(pad);
+      }
+      if (prov && Co.prov === name) prov.mesh.material.emissive.setHex(0x1d4ed8);
+      const shown = cs.slice(0, 25);
+      const cols = Math.ceil(Math.sqrt(shown.length));
+      const sp = 1.7;
+      const y0 = prov ? 0.57 : 0.4;
+      shown.forEach((c, i) => {
+        const r = Math.floor(i / cols), k = i % cols;
+        const x = px + (k - (cols - 1) / 2) * sp, z = pz + (r - (Math.ceil(shown.length / cols) - 1) / 2) * sp;
+        const h = c.level.key === 'wait' ? 0.6 : 0.7 + c.risk / 100 * 1.5;   // รอบ 58: เตี้ยลง (สูงสุด ≈ 2.2)
+        const g = new THREE.Group();
+        const col = PM_LEVEL[c.level.key];
+        g.add(pmBox(1.2, h, 1.2, col, x, y0, z, { roughness: 0.45 }), pmBox(1.3, 0.16, 1.3, 0xf8fafc, x, y0 + h, z));
+        for (let f = 0; f < Math.floor((h - 0.2) / 0.4); f++) g.add(pmBox(1.22, 0.08, 0.02, 0xdbeafe, x, y0 + 0.25 + f * 0.4, z + 0.61, { emissive: 0x93c5fd, emissiveIntensity: 0.3 }));
+        g.add(pmLogoSprite(c, x, y0 + h + 0.95, z));
+        g.userData.pmPick = { companyId: c.companyId, tip: c.name + ' — ' + (c.level.key === 'wait' ? 'รอข้อมูล' : 'โอกาสผิด ' + c.risk + '% ' + c.level.label) + (c.province ? ' · ' + c.province : '') };
+        Pm.pick.push(g);
+        Pm.dyn.add(g);
+      });
+      const high = cs.filter(c => c.level.key === 'high').length;
+      const lab = el('button', 'pm-label is-' + top + (Co.prov === name ? ' is-on' : ''));
+      lab.type = 'button';
+      lab.append(el('b', '', name), el('span', '', cs.length + ' บริษัท' + (high ? ' · สูง ' + high : '') + (cs.length > shown.length ? ' (แสดง ' + shown.length + ')' : '')));
+      lab.addEventListener('click', () => pmFilter(name === PM_UNKNOWN.name ? '' : name));
+      Pm.labelHost.append(lab);
+      Pm.labels.push({ el: lab, pos: new THREE.Vector3(px, y0 + 4.2, pz), prio: PM_RANK[top] * 10 + cs.length, w: 0 });
+    });
+    Pm.pick.push(...Object.values(Pm.provinces).map(p => p.mesh));
+  }
+
+  // ตราโลโก้ลอย (ภาพย่อจากตาราง) · ไม่มีโลโก้ = วงกลมสีตามความเสี่ยง + อักษรแรกของชื่อ
+  function pmLogoSprite(c, x, y, z) {
+    let tex;
+    if (c.logoThumb) {
+      const cv = document.createElement('canvas');
+      cv.width = cv.height = 128;
+      const g = cv.getContext('2d');
+      g.fillStyle = '#ffffff';
+      g.beginPath(); g.arc(64, 64, 62, 0, Math.PI * 2); g.fill();
+      g.lineWidth = 6; g.strokeStyle = '#' + PM_LEVEL[c.level.key].toString(16).padStart(6, '0'); g.stroke();
+      tex = new THREE.CanvasTexture(cv);
+      const im = new Image();
+      im.onload = () => { g.save(); g.beginPath(); g.arc(64, 64, 52, 0, Math.PI * 2); g.clip(); const s = Math.min(92 / im.width, 92 / im.height); g.drawImage(im, 64 - im.width * s / 2, 64 - im.height * s / 2, im.width * s, im.height * s); g.restore(); tex.needsUpdate = true; };
+      im.src = c.logoThumb;
+    } else {
+      const cv = document.createElement('canvas');
+      cv.width = cv.height = 128;
+      const g = cv.getContext('2d');
+      g.fillStyle = '#' + PM_LEVEL[c.level.key].toString(16).padStart(6, '0');
+      g.beginPath(); g.arc(64, 64, 62, 0, Math.PI * 2); g.fill();
+      g.fillStyle = '#fff';
+      g.font = '700 64px ' + (getComputedStyle(document.body).fontFamily || 'sans-serif');
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      const n = String(c.name || '?').replace(/^(บริษัท|ห้างหุ้นส่วนจำกัด|ห้างหุ้นส่วนสามัญ|หจก\.?|บจก\.?)\s*/, '');
+      g.fillText(n.charAt(0) || '?', 64, 68);
+      tex = new THREE.CanvasTexture(cv);
+    }
+    tex.encoding = THREE.sRGBEncoding;
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, toneMapped: false, depthWrite: false }));
+    sp.position.set(x, y, z);
+    sp.scale.set(1.9, 1.9, 1);
+    return sp;
+  }
+
+  function pmHit(e) {
+    const r = Pm.renderer.domElement.getBoundingClientRect();
+    const m = new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(m, Pm.camera);
+    const hits = ray.intersectObjects(Pm.pick, true);
+    for (let i = 0; i < hits.length; i++) {
+      let o = hits[i].object;
+      while (o && !o.userData.pmPick) o = o.parent;
+      if (o) { o.userData.pmPick.obj = o; return o.userData.pmPick; }
+    }
+    return null;
+  }
+
+  function pmHover(hit) {
+    const o = hit && hit.obj;
+    if (Pm.hover === o) return;
+    if (Pm.hover) Pm.hover.traverse(x => { if (x.material && x.material.emissive && !(Pm.hover.userData.pmPick.province && Co.prov === Pm.hover.userData.pmPick.province)) x.material.emissive.setHex(0); });
+    Pm.hover = o || null;
+    if (o) o.traverse(x => { if (x.material && x.material.emissive) x.material.emissive.setHex(0x333333); });
+  }
+
+  // กรองตารางตามจังหวัด (คลิกซ้ำ = ยกเลิก) + กล้องบินไปจังหวัดนั้น
+  function pmFilter(name) {
+    Co.prov = Co.prov === name ? '' : name;
+    const st = Shell.tables.companies;
+    if (st) st.page = 0;
+    const p = Pm.provinces[Co.prov];
+    if (p) pmFly([[p.x + 2, 20, p.z + 18], [p.x, 0, p.z]]);
+    else pmFly(PM_VIEW);
+    Pm.list = null;
+    renderCompaniesPage();
+  }
+
+  function pmLoop() {
+    if (!Pm.el || !Pm.el.isConnected || Pm.el.classList.contains('is-hidden') || !Pm.renderer) { Pm.raf = 0; return; }
+    Pm.raf = requestAnimationFrame(pmLoop);
+    if (Pm.fly) {
+      const f = Pm.fly;
+      const k = Math.min(1, (performance.now() - f.start) / 800);
+      const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+      Pm.camera.position.lerpVectors(f.fromPos, f.toPos, e);
+      Pm.controls.target.lerpVectors(f.fromTgt, f.toTgt, e);
+      if (k >= 1) Pm.fly = null;
+    }
+    Pm.controls.update();
+    Pm.renderer.render(Pm.scene, Pm.camera);
+    pmPlaceLabels();
+  }
+
+  // ป้ายจังหวัดไม่ซ้อนกัน: สำคัญก่อน (เสี่ยงสูง/บริษัทมาก) · ชนแล้วเลื่อนขึ้น · ไม่มีที่ = ซ่อน (ยังเห็นอาคารและชี้ได้)
+  function pmPlaceLabels() {
+    const host = Pm.stage, w = host.clientWidth, h = host.clientHeight;
+    const v = new THREE.Vector3();
+    const vis = [];
+    Pm.labels.forEach(l => {
+      v.copy(l.pos).project(Pm.camera);
+      const off = v.z > 1 || Math.abs(v.x) > 1.05 || Math.abs(v.y) > 1.05;
+      l.el.style.display = off ? 'none' : '';
+      if (off) return;
+      if (!l.w) { l.w = l.el.offsetWidth || 1; l.h = l.el.offsetHeight || 1; }
+      l.sx = (v.x + 1) / 2 * w;
+      l.sy = (1 - v.y) / 2 * h;
+      vis.push(l);
+    });
+    const hr = host.getBoundingClientRect();
+    const placed = [];
+    host.querySelectorAll('.pm-legend, .pm-credit').forEach(n => { const r = n.getBoundingClientRect(); if (r.width) placed.push({ x: r.left - hr.left, y: r.top - hr.top, w: r.width, h: r.height }); });
+    vis.sort((p, q) => q.prio - p.prio);
+    const G = 3;
+    vis.forEach(l => {
+      const x = Math.round(Math.max(2, Math.min(w - l.w - 2, l.sx - l.w / 2)));
+      let y = Math.round(l.sy - l.h), n = 0;
+      let hit = placed.find(r => x < r.x + r.w + G && x + l.w + G > r.x && y < r.y + r.h + G && y + l.h + G > r.y);
+      while (hit && n < 12) { y = hit.y - l.h - G; hit = placed.find(r => x < r.x + r.w + G && x + l.w + G > r.x && y < r.y + r.h + G && y + l.h + G > r.y); n++; }
+      if (hit || y < 0 || l.sy - l.h - y > 140) { l.el.style.visibility = 'hidden'; return; }
+      l.el.style.visibility = '';
+      placed.push({ x, y, w: l.w, h: l.h });
+      l.el.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+    });
+  }
+</script>

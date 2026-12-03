@@ -1,0 +1,150 @@
+<script>
+  /* ================= หน้ากรอกในกล่องกลาง (แทนป๊อปอัป) — SRS เฟส 2 =================
+     หน้าต่างกรอกข้อมูลเดิมทุกอัน (รายการล่อเล่น งาน บัญชี ปลายทาง Statement เส้นเงิน รายละเอียดบัญชี รายงาน)
+     แสดงเป็น "หน้า" ในคอลัมน์กลางแทนหน้าต่างลอย: โค้ดเดิมยังเรียก bootstrap.Modal ได้เหมือนเดิม
+     ตัวนี้ย้ายเนื้อหา (.modal-content) มาวางในกล่องกลาง ซ้อนกันได้ (มีปุ่มกลับ) และส่งเหตุการณ์ show/shown/hide/hidden ให้เหมือนเดิม
+     ไม่ย้าย: หน้าต่างดูไฟล์ (fileViewerModal) และการแสดงผลของ SweetAlert */
+  const INLINE_MODALS = new Set(['baitModal', 'taskModal', 'stmtImportModal', 'chartAccountModal', 'destModal', 'flowEditModal',
+    'accountModal', 'sectionModal', 'exportModal', 'proposalModal', 'displayModal', 'fieldModal']);
+  const Panels = { stack: [], ctrls: {} };
+
+  (function patchBootstrapModal() {
+    const M = bootstrap.Modal;
+    const origCreate = M.getOrCreateInstance.bind(M);
+    const origGet = M.getInstance.bind(M);
+    const inline = el => el && el.id && INLINE_MODALS.has(el.id);
+    // ปุ่มปิดของ Bootstrap หา .modal ไม่เจอเมื่อเนื้อหาย้ายมากล่องกลางแล้ว -> ไม่ต้องทำอะไร (script นี้ปิดให้เอง)
+    const noop = { show() {}, hide() {}, toggle() {}, dispose() {} };
+    M.getOrCreateInstance = (el, cfg) => (!el ? noop : inline(el) ? panelCtrl(el) : origCreate(el, cfg));
+    M.getInstance = el => (!el ? null : inline(el) ? panelCtrl(el) : origGet(el));
+  })();
+
+  function panelCtrl(modalEl) {
+    if (Panels.ctrls[modalEl.id]) return Panels.ctrls[modalEl.id];
+    modalEl.classList.add('is-inline');
+    const ctrl = {
+      el: modalEl,
+      show: () => openPanel(modalEl),
+      hide: () => closePanel(modalEl),
+      toggle: () => (Panels.stack.some(p => p.el === modalEl) ? closePanel(modalEl) : openPanel(modalEl)),
+      dispose: () => {}
+    };
+    Panels.ctrls[modalEl.id] = ctrl;
+    return ctrl;
+  }
+
+  function fireModal(modalEl, name) {
+    modalEl.dispatchEvent(new Event(name + '.bs.modal', { bubbles: true }));
+  }
+
+  function panelTitle(content) {
+    const t = content.querySelector('.modal-title, h5');
+    if (t && t.textContent.trim()) return t.textContent.trim();
+    const h = content.querySelector('h5, h6');
+    return h ? h.textContent.trim() : 'รายละเอียด';
+  }
+
+  function openPanel(modalEl) {
+    const host = document.getElementById('panelHost');
+    const center = document.getElementById('shellCenter');
+    const existing = Panels.stack.find(p => p.el === modalEl);
+    if (existing) {
+      // เปิดซ้ำ = ให้มาอยู่บนสุด
+      Panels.stack = Panels.stack.filter(p => p !== existing).concat([existing]);
+      syncPanels();
+      return;
+    }
+    fireModal(modalEl, 'show');
+    const content = modalEl.querySelector('.modal-content');
+    const dialog = content.parentNode;
+    const card = document.createElement('section');
+    const wide = dialog.classList.contains('modal-xl');
+    card.className = 'center-panel' + (wide ? ' is-wide' : '');
+    card.setAttribute('aria-label', panelTitle(content));
+    const bar = document.createElement('div');
+    bar.className = 'panel-bar';
+    const back = actionButton('btn-sm btn-outline-light', 'fa-arrow-left', panelBackLabel(), () => closePanel(modalEl));
+    back.classList.add('panel-back');
+    bar.append(back);
+    card.append(bar, content);
+    host.append(card);
+    Panels.stack.push({ el: modalEl, content, dialog, card, scroll: window.scrollY });
+    modalEl.classList.add('show');
+    syncPanels();
+    window.scrollTo(0, 0);
+    requestAnimationFrame(() => {
+      fireModal(modalEl, 'shown');
+      const first = card.querySelector('.modal-body input:not([type=hidden]):not([type=radio]):not([type=checkbox]):not([disabled]), .modal-body textarea:not([disabled]), .modal-body select:not([disabled])');
+      if (first && modalEl.id !== 'accountModal') first.focus({ preventScroll: true });
+    });
+  }
+
+  function closePanel(modalEl) {
+    const entry = Panels.stack.find(p => p.el === modalEl);
+    if (!entry) return;
+    fireModal(modalEl, 'hide');
+    entry.dialog.append(entry.content);
+    entry.card.remove();
+    Panels.stack = Panels.stack.filter(p => p !== entry);
+    modalEl.classList.remove('show');
+    syncPanels();
+    if (!Panels.stack.length) window.scrollTo(0, entry.scroll || 0);
+    fireModal(modalEl, 'hidden');
+  }
+
+  function closeAllPanels() {
+    while (Panels.stack.length) closePanel(Panels.stack[Panels.stack.length - 1].el);
+  }
+
+  function panelBackLabel() {
+    const prev = Panels.stack[Panels.stack.length - 1];
+    if (prev) return 'กลับ: ' + truncate(panelTitle(prev.content), 40);
+    if (AppNav.page === 'caseDetail') {
+      if (Cases.tab === 'stage') return 'กลับไปภารกิจ';
+      if (Cases.tab === 'accounts') return 'กลับไปผังเส้นทางการเงิน';
+      if (Cases.tab === 'report') return 'กลับไปหน้าออกรายงาน';
+      if (Cases.tab === 'places') return 'กลับไปด่าน 5 บุคคล/สถานที่';
+      if (Cases.tab === 'persons') return 'กลับไปด่าน 5 บุคคล/สถานที่';
+      if (Cases.tab === 'docs') return 'กลับไปเอกสารคดี';
+      if (Cases.tab === 'register') return 'กลับไปทะเบียนบัญชี';
+      if (Cases.tab === 'letters') return 'กลับไปหนังสือขอข้อมูล';
+      return 'กลับไปภาพรวมคดี';
+    }
+    return 'กลับ';
+  }
+
+  function syncPanels() {
+    const center = document.getElementById('shellCenter');
+    const top = Panels.stack[Panels.stack.length - 1];
+    center.classList.toggle('has-panel', !!top);
+    Panels.stack.forEach(p => p.card.classList.toggle('d-none', p !== top));
+    if (typeof renderCrumbs === 'function') renderCrumbs();
+  }
+
+  function topPanelTitle() {
+    const top = Panels.stack[Panels.stack.length - 1];
+    return top ? panelTitle(top.content) : '';
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    // ปุ่มปิด/ยกเลิกเดิม (data-bs-dismiss) ในหน้ากลาง
+    document.addEventListener('click', event => {
+      const btn = event.target.closest('[data-bs-dismiss="modal"]');
+      if (!btn) return;
+      const card = btn.closest('.center-panel');
+      if (!card) return;
+      const entry = Panels.stack.find(p => p.card === card);
+      if (entry) {
+        event.preventDefault();
+        closePanel(entry.el);
+      }
+    });
+    // Esc = กลับ (ถ้าไม่มีหน้าต่างลอย/กล่องแจ้งเตือนเปิดอยู่)
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !Panels.stack.length) return;
+      if (document.querySelector('.modal.show:not(.is-inline)') || (window.Swal && Swal.isVisible())) return;
+      if (event.target.closest && event.target.closest('.dropdown-menu.show')) return;
+      closePanel(Panels.stack[Panels.stack.length - 1].el);
+    });
+  });
+</script>

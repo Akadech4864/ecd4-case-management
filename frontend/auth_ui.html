@@ -1,0 +1,175 @@
+<div id="authContainer" class="auth-wrap d-none">
+
+  <!-- ================= LOGIN ================= -->
+  <section id="loginSection" class="glass-card auth-card d-none">
+    <div class="text-center mb-4">
+      <span class="brand-logo auth-logo mb-3" role="img" data-brand-aria="logoAlt" aria-label="ตราสัญลักษณ์ กองบังคับการตำรวจสืบสวนสอบสวนอาชญากรรมทางเทคโนโลยี 1"></span>
+      <h3 class="fw-bold mb-0 brand-title"><span data-brand="appName">ECD4</span> <span class="text-accent">Case Management</span></h3>
+      <p class="text-gold small mb-0 mt-1" data-brand="loginLine">ระบบบริหารจัดการคดี กก.4 บก.ปอศ.</p>
+      <div class="agency-switch mt-3" id="loginAgencySwitch" role="radiogroup" aria-label="หน่วยงาน"></div>
+    </div>
+
+    <form id="loginForm" novalidate>
+      <div class="input-group mb-3">
+        <span class="input-group-text"><i class="fas fa-user"></i></span>
+        <input type="text" id="loginUsername" class="form-control" placeholder="Username"
+          autocomplete="username" autocapitalize="none" spellcheck="false">
+      </div>
+      <div class="input-group mb-3">
+        <span class="input-group-text"><i class="fas fa-lock"></i></span>
+        <input type="password" id="loginPassword" class="form-control" placeholder="Password" autocomplete="current-password">
+        <button type="button" class="btn btn-toggle-pw" data-target="loginPassword" tabindex="-1"><i class="fas fa-eye"></i></button>
+      </div>
+      <div class="form-check mb-4">
+        <input class="form-check-input" type="checkbox" id="loginRemember">
+        <label class="form-check-label small text-secondary" for="loginRemember">จดจำฉันไว้ 30 วัน</label>
+      </div>
+      <button type="submit" class="btn btn-accent w-100 py-2 fw-bold">
+        <i class="fas fa-right-to-bracket me-2"></i>เข้าสู่ระบบ
+      </button>
+    </form>
+
+    <div class="text-center mt-4 pt-3 border-top border-secondary-subtle small">
+      <span class="text-secondary">ยังไม่มีบัญชี?</span>
+      <button type="button" class="btn btn-link p-0 fw-bold link-accent align-baseline" onclick="showRegister()">สมัครใช้งาน</button>
+      <div class="text-secondary mt-2">ลืมรหัสผ่าน? ติดต่อ Admin เพื่อรีเซ็ต</div>
+    </div>
+    <div class="dev-credit dev-credit-auth"><span>พัฒนาโดย พ.ต.ท.อัคเดช ลัดดาวัลย์</span><span>โทร. <a href="tel:0855563955">08-5556-3955</a></span></div>
+  </section>
+
+  <!-- ================= REGISTER ================= -->
+  <section id="registerSection" class="glass-card auth-card-wide d-none">
+    <div class="text-center mb-4">
+      <h4 class="fw-bold mb-1"><i class="fas fa-user-plus text-accent me-2"></i>ลงทะเบียนเจ้าหน้าที่</h4>
+      <p class="text-secondary small mb-0">หลังสมัคร กดยืนยันจากลิงก์ในอีเมล แล้วรอ Admin อนุมัติบัญชี</p>
+    </div>
+
+    <form id="registerForm" novalidate>
+      <div class="row g-3">
+        <div class="col-12 col-md-3">
+          <label class="form-label small" for="regRank">ยศ / คำนำหน้า *</label>
+          <input type="text" id="regRank" class="form-control" list="rankList" maxlength="30">
+          <datalist id="rankList">
+            <option value="ส.ต.ต."></option>
+            <option value="ส.ต.ท."></option>
+            <option value="ส.ต.อ."></option>
+            <option value="จ.ส.ต."></option>
+            <option value="ด.ต."></option>
+            <option value="ร.ต.ต."></option>
+            <option value="ร.ต.ท."></option>
+            <option value="ร.ต.อ."></option>
+            <option value="พ.ต.ต."></option>
+            <option value="พ.ต.ท."></option>
+            <option value="พ.ต.อ."></option>
+            <option value="พล.ต.ต."></option>
+            <option value="นาย"></option>
+            <option value="นาง"></option>
+            <option value="นางสาว"></option>
+          </datalist>
+        </div>
+        <div class="col-12 col-md-4">
+          <label class="form-label small" for="regFirstName">ชื่อ *</label>
+          <input type="text" id="regFirstName" class="form-control" maxlength="60" autocomplete="given-name">
+        </div>
+        <div class="col-12 col-md-5">
+          <label class="form-label small" for="regLastName">นามสกุล *</label>
+          <input type="text" id="regLastName" class="form-control" maxlength="60" autocomplete="family-name">
+        </div>
+        <div class="col-12 col-md-4">
+          <label class="form-label small" for="regNickname">ชื่อเล่น * <span class="text-secondary">(ใช้ตอนจ่ายงาน)</span></label>
+          <input type="text" id="regNickname" class="form-control" maxlength="30">
+        </div>
+        <div class="col-12 col-md-4">
+          <label class="form-label small" for="regPosition">ตำแหน่ง</label>
+          <input type="text" id="regPosition" class="form-control" maxlength="100">
+        </div>
+        <div class="col-12 col-md-4">
+          <label class="form-label small" for="regTeam">ทีม / ชุด</label>
+          <input type="text" id="regTeam" class="form-control" maxlength="100">
+        </div>
+        <div class="col-12">
+          <span class="form-label small d-block">ฝ่าย * <span class="text-secondary">(เลือกได้มากกว่า 1 ฝ่าย)</span></span>
+          <div class="d-flex flex-wrap gap-2" role="group" aria-label="ฝ่าย">
+            <input type="checkbox" class="btn-check" id="regDeptInvestigate" name="regDepartments" value="ฝ่ายสืบสวน">
+            <label class="btn btn-sm btn-outline-primary" for="regDeptInvestigate"><i class="fas fa-magnifying-glass me-1"></i>ฝ่ายสืบสวน</label>
+            <input type="checkbox" class="btn-check" id="regDeptInquiry" name="regDepartments" value="ฝ่ายสอบสวน">
+            <label class="btn btn-sm btn-outline-primary" for="regDeptInquiry"><i class="fas fa-scale-balanced me-1"></i>ฝ่ายสอบสวน</label>
+            <input type="checkbox" class="btn-check" id="regDeptAnalysis" name="regDepartments" value="ฝ่ายวิเคราะห์">
+            <label class="btn btn-sm btn-outline-primary" for="regDeptAnalysis"><i class="fas fa-chart-line me-1"></i>ฝ่ายวิเคราะห์</label>
+          </div>
+        </div>
+        <div class="col-12 col-md-6">
+          <label class="form-label small" for="regEmail">อีเมล * <span class="text-secondary">(ใช้รับลิงก์ยืนยัน)</span></label>
+          <input type="email" id="regEmail" class="form-control" maxlength="120" autocomplete="email" autocapitalize="none">
+        </div>
+        <div class="col-12 col-md-6">
+          <label class="form-label small" for="regPhone">เบอร์โทร</label>
+          <input type="tel" id="regPhone" class="form-control" maxlength="12" inputmode="numeric" placeholder="08xxxxxxxx" autocomplete="tel">
+        </div>
+
+        <div class="col-12">
+          <hr class="my-1 border-secondary-subtle">
+        </div>
+
+        <div class="col-12 col-md-4">
+          <label class="form-label small" for="regUsername">Username *</label>
+          <input type="text" id="regUsername" class="form-control" maxlength="30" autocomplete="username"
+            autocapitalize="none" spellcheck="false" placeholder="a-z 0-9 . _ -">
+        </div>
+        <div class="col-12 col-md-4">
+          <label class="form-label small" for="regPassword">Password * <span class="text-secondary">(8 ตัวขึ้นไป)</span></label>
+          <div class="input-group">
+            <input type="password" id="regPassword" class="form-control" autocomplete="new-password">
+            <button type="button" class="btn btn-toggle-pw" data-target="regPassword" tabindex="-1"><i class="fas fa-eye"></i></button>
+          </div>
+        </div>
+        <div class="col-12 col-md-4">
+          <label class="form-label small" for="regPasswordConfirm">ยืนยัน Password *</label>
+          <input type="password" id="regPasswordConfirm" class="form-control" autocomplete="new-password">
+        </div>
+      </div>
+
+      <div class="d-flex flex-column flex-md-row gap-2 mt-4">
+        <button type="button" class="btn btn-outline-secondary flex-fill" onclick="showLogin()">
+          <i class="fas fa-arrow-left me-2"></i>กลับไปหน้าเข้าสู่ระบบ
+        </button>
+        <button type="submit" class="btn btn-accent flex-fill fw-bold">
+          <i class="fas fa-user-plus me-2"></i>ลงทะเบียน
+        </button>
+      </div>
+    </form>
+  </section>
+
+  <!-- ================= CHANGE PASSWORD ================= -->
+  <section id="changePasswordSection" class="glass-card auth-card d-none">
+    <div class="text-center mb-4">
+      <div class="brand-icon mb-3"><i class="fas fa-key"></i></div>
+      <h4 class="fw-bold mb-1">ตั้งรหัสผ่านใหม่</h4>
+      <p id="changePasswordHint" class="text-secondary small mb-0"></p>
+    </div>
+
+    <form id="changePasswordForm" novalidate>
+      <div id="currentPasswordGroup" class="mb-3">
+        <label class="form-label small" for="cpCurrent">รหัสผ่านปัจจุบัน</label>
+        <input type="password" id="cpCurrent" class="form-control" autocomplete="current-password">
+      </div>
+      <div class="mb-3">
+        <label class="form-label small" for="cpNew">รหัสผ่านใหม่ <span class="text-secondary">(8 ตัวขึ้นไป)</span></label>
+        <div class="input-group">
+          <input type="password" id="cpNew" class="form-control" autocomplete="new-password">
+          <button type="button" class="btn btn-toggle-pw" data-target="cpNew" tabindex="-1"><i class="fas fa-eye"></i></button>
+        </div>
+      </div>
+      <div class="mb-4">
+        <label class="form-label small" for="cpConfirm">ยืนยันรหัสผ่านใหม่</label>
+        <input type="password" id="cpConfirm" class="form-control" autocomplete="new-password">
+      </div>
+      <button type="submit" class="btn btn-accent w-100 fw-bold">
+        <i class="fas fa-floppy-disk me-2"></i>บันทึกรหัสผ่านใหม่
+      </button>
+      <button type="button" id="cpCancelBtn" class="btn btn-outline-secondary w-100 mt-2" onclick="cancelChangePassword()">ยกเลิก</button>
+      <button type="button" id="cpLogoutBtn" class="btn btn-link w-100 mt-2 text-secondary small" onclick="logout()">ออกจากระบบ</button>
+    </form>
+  </section>
+
+</div>

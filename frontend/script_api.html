@@ -1,0 +1,98 @@
+<script>
+  /* ================= API: เรียกฟังก์ชันฝั่ง server + เก็บ Session ================= */
+  const SESSION_STORAGE_KEY = 'ccib1_session';
+
+  // เก็บเฉพาะ token (ไม่เก็บรหัสผ่าน) จดจำฉันไว้ = localStorage, ไม่จดจำ = sessionStorage (ปิดแท็บแล้วหาย)
+  const AppSession = {
+    get() {
+      try {
+        return JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) || sessionStorage.getItem(SESSION_STORAGE_KEY) || 'null');
+      } catch (e) {
+        return null;
+      }
+    },
+    save(session) {
+      this.clear();
+      try {
+        (session.rememberMe ? localStorage : sessionStorage).setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+      } catch (e) {}
+    },
+    clear() {
+      try {
+        localStorage.removeItem(SESSION_STORAGE_KEY);
+        sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      } catch (e) {}
+    },
+    token() {
+      const session = this.get();
+      return session && session.token ? session.token : '';
+    }
+  };
+
+  // เรียกฟังก์ชัน server แบบ Promise (ใช้กับ api ที่ไม่ต้อง Login เช่น apiLogin)
+  // รอบ 71 ขั้น 5: เปิดบน GAS = google.script.run เหมือนเดิม · เปิดบน GitHub Pages = fetch ไปที่ API_URL (config.js) → doPost ของ GAS
+  function callServer(functionName, ...args) {
+    if (!(window.google && google.script && google.script.run)) return callServerHttp(functionName, args);
+    return new Promise((resolve, reject) => {
+      google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler(reject)[functionName](...args);
+    });
+  }
+  // text/plain = ไม่มี CORS preflight · redirect: follow = ตามไปที่ googleusercontent ที่ GAS ส่งคำตอบ · คำตอบ { ok, result | error }
+  async function callServerHttp(functionName, args) {
+    const url = String((window.APP_CONFIG && window.APP_CONFIG.API_URL) || '').trim();
+    if (!url) throw new Error('ยังไม่ได้ตั้งที่อยู่ API (API_URL ใน config.js)');
+    let res;
+    try {
+      res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ fn: functionName, args: args }), redirect: 'follow' });
+    } catch (e) {
+      throw new Error('ติดต่อเซิร์ฟเวอร์ไม่ได้ — ตรวจอินเทอร์เน็ตแล้วลองใหม่');
+    }
+    if (!res.ok) throw new Error('เซิร์ฟเวอร์ตอบกลับผิดพลาด (HTTP ' + res.status + ')');
+    let body;
+    try {
+      body = await res.json();
+    } catch (e) {
+      throw new Error('เซิร์ฟเวอร์ตอบกลับไม่ใช่ JSON — ตรวจว่า Deploy เว็บแอปให้ "ทุกคน" ใช้ได้ และ API_URL ถูกต้อง');
+    }
+    if (!body || body.ok !== true) throw new Error((body && body.error) || 'เซิร์ฟเวอร์ตอบกลับไม่ถูกต้อง');
+    return body.result;
+  }
+
+  // หน้าเว็บนอก GAS: ตราหน่วยงาน/ชื่อระบบโหลดจาก API (บน GAS ฝังมากับหน้าแล้ว) · จำไว้ในเครื่องเพื่อไม่ให้ตรากระพริบครั้งถัดไป
+  if (!window.APP_BRAND && typeof Brand !== 'undefined') {
+    callServer('apiBoot').then(res => {
+      if (!res || !res.success || !res.brand || !Array.isArray(res.brand.agencies)) return;
+      Brand.agencies = res.brand.agencies;
+      Brand.defaultAgency = res.brand.defaultAgency || '';
+      Brand.developer = res.brand.developer;
+      try { localStorage.setItem(BRAND_CACHE_KEY, JSON.stringify(res.brand)); } catch (e) { /* ไม่มี storage */ }
+      if (res.title) document.title = res.title + (currentAgency() ? ' | ' + currentAgency().short : '');
+      applyAgency();
+    }).catch(() => { /* ใช้ค่าที่จำไว้ในเครื่อง */ });
+  }
+
+  // ใช้กับ api ที่ต้อง Login (Module ถัดไป): ใส่ token เป็นค่าแรกให้อัตโนมัติ
+  // ถ้า Session หมดอายุจะพากลับหน้า Login, ถ้ายังไม่ได้ตั้งรหัสใหม่จะพาไปหน้าเปลี่ยนรหัส
+  async function callApi(functionName, ...args) {
+    const result = await callServer(functionName, AppSession.token(), ...args);
+    if (result && result.code === 'SESSION') {
+      AppSession.clear();
+      showLogin();
+      Swal.fire({ icon: 'info', title: 'กรุณาเข้าสู่ระบบใหม่', text: result.message });
+    } else if (result && result.code === 'MUST_CHANGE_PASSWORD') {
+      showChangePassword(true);
+    }
+    return result;
+  }
+
+  function showLoader(isVisible) {
+    document.getElementById('loader').classList.toggle('d-none', !isVisible);
+  }
+
+  function showError(error) {
+    showLoader(false);
+    Swal.fire({ icon: 'error', title: 'เกิดข้อผิดพลาด', text: error && error.message ? error.message : String(error) });
+  }
+</script>

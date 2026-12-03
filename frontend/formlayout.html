@@ -1,0 +1,672 @@
+<script>
+  /* ================= แบบฟอร์มเอกสาร ส.56-27 ถึง ส.56-32 (บันทึกการจับกุม / เด็กหรือเยาวชน / บันทึกการตรวจค้น / ค้นโดยไม่มีหมาย ม.92(4)) — ตัวจัดหน้าชุดเดียว =================
+     ใช้ทั้งตัวอย่างกระดาษบนจอ (script_formdocs) และไฟล์ Word (backend/formdocs.js อ่านไฟล์นี้ไปรันใน server)
+     จึงต้องเป็นฟังก์ชันล้วน: ห้ามใช้ DOM และห้ามอ้างตัวแปรของไฟล์อื่น
+     - ข้อความตายตัวตามแบบฟอร์มจริง (ตัวอย่างไฟล์\บันทึกจับกุม\Template) ห้ามแก้ถ้อยคำ
+     - ผู้ต้องหาอายุยังไม่ถึง 18 ปี ใช้ ส.56-28 เท่านั้น / อายุ 18 ปีขึ้นไป ใช้ ส.56-27 เท่านั้น (ใช้ผิดแบบ = ออก Word ไม่ได้)
+     - ค้นโดยไม่มีหมาย ม.92(4) ต้องมีครบทั้ง 2 ประการ (พยานหลักฐานตามสมควรว่ามีของซุกซ่อน + เหตุฉุกเฉินว่าเนิ่นช้าจะถูกโยกย้าย/ทำลาย) พร้อมเหตุผล ไม่ครบ = ออก Word ไม่ได้
+     ผลลัพธ์ formLayout(): { pages: [{ blocks, footer }], issues, data } — แต่ละหน้ามีป้ายมุมล่างของตัวเอง (บัญชีทรัพย์ = แบบพิมพ์คนละเลข)
+     block k:'p' = ย่อหน้า (segs: t = ข้อความ (b ตัวหนา u ขีดเส้นใต้), v = ช่องกรอกเส้นประ) · k:'row' = ลงชื่อ 2 คอลัมน์ · k:'table' = ตารางมีเส้น · k:'box' = กรอบ
+     · k:'frame' = กรอบเปล่าสูง h ซม. สำหรับติดภาพถ่าย/แผนที่ (รอบ 71 — ใช้โดยคลังแม่แบบ doctemplates) */
+  const FORM_TYPES = {
+    ARREST: { key: 'ARREST', title: 'บันทึกการจับกุม', code: 'ส.56-27', icon: 'fa-handcuffs', footerLeft: '(ส 56 - 27)', reportType: 'บันทึกการจับกุม',
+      sections: ['head', 'record', 'arrest', 'commanders', 'officers', 'suspects', 'exhibitItems', 'charge', 'statement', 'incident', 'signers', 'footer'] },
+    JUVENILE: { key: 'JUVENILE', title: 'บันทึกการจับกุมผู้ต้องหาที่เป็นเด็กหรือเยาวชน', code: 'ส.56-28', icon: 'fa-child', footerLeft: '(ส 56 - 28)', reportType: 'บันทึกการจับกุม',
+      sections: ['record', 'arrest', 'commanders', 'officers', 'suspects', 'charge', 'juvenile', 'signers', 'footer'] },
+    SEARCH: { key: 'SEARCH', title: 'บันทึกการตรวจค้น', code: 'ส.56-29', icon: 'fa-house-circle-check', footerLeft: '(ส 56 - 29)', listFooter: '(ส 56 - 30)', reportType: 'บันทึกการตรวจค้น',
+      sections: ['searchHead', 'officers', 'searchPlace', 'searchReason', 'searchResult', 'items', 'warrant', 'footer'] },
+    SEARCH92: { key: 'SEARCH92', title: 'บันทึกการตรวจค้นโดยไม่มีหมายค้น ตาม ป.วิ.อาญา ม.92(4)', code: 'ส.56-31', icon: 'fa-door-open', footerLeft: '(ส 56 - 31)', listFooter: '(ส 56 - 32)', reportType: 'บันทึกการตรวจค้น',
+      sections: ['head', 'record', 'officers', 'searchPlace', 's92', 'searchResult', 'items', 'footer'] }
+  };
+  // ป้ายมุมล่างตามแบบพิมพ์ทุกแบบ (เปลี่ยนชนิดแบบฟอร์มแล้วป้ายเดิมต้องเปลี่ยนตาม)
+  const FORM_FOOTERS = ['(ส 56 - 27)', '(ส 56 - 28)', '(ส 56 - 29)', '(ส 56 - 30)', '(ส 56 - 31)', '(ส 56 - 32)'];
+  // ม.92(4): ต้องมีครบทั้ง 2 ประการ
+  const FORM_S92 = [
+    ['s92Evidence', 'มีพยานหลักฐานตามสมควร ว่ามีสิ่งของผิดกฎหมาย ของกลาง หรือพยานหลักฐานในคดีซุกซ่อนอยู่ในที่รโหฐานนั้น'],
+    ['s92Urgent', 'มีเหตุอันควรเชื่อว่าเนิ่นช้ากว่าจะเอาหมายค้นมาได้ สิ่งของหรือพยานหลักฐานนั้นจะถูกโยกย้าย ซ่อนเร้น หรือทำลายเสียก่อน (เป็นเหตุฉุกเฉินเร่งด่วน)']
+  ];
+  // บัญชีทรัพย์ประกอบบันทึกการตรวจค้น (ส.56-30 / ส.56-32)
+  const FORM_ITEM_COLS = [['no', 'ลำดับ', 1.3], ['name', 'รายการทรัพย์สิน', 3.5], ['qty', 'จำนวน/น้ำหนัก', 2.6], ['price', 'ราคา', 1.6],
+    ['condition', 'สภาพ/ตำหนิ', 2.3], ['foundAt', 'จุดที่พบ', 2.2], ['note', 'หมายเหตุ', 2.5]];
+  // ส.56-28 ตัวเลือกตามแบบพิมพ์ (ข้อความตายตัว)
+  const FORM_JUV_RIGHTS = [['none', 'ไม่ขอดำเนินการตามข้อ ๔'], ['do4', 'ขอดำเนินการตามข้อ ๔ และได้ดำเนินการเรียบร้อย'],
+    ['warrant', 'ขอให้การรับว่าเป็นบุคคลตามหมายจับ และยังไม่เคยถูกดำเนินคดีนี้มาก่อน']];
+  const FORM_JUV_AUTHORITY = [['warrant', 'มีหมายจับ'], ['court', 'มีคำสั่งศาล'], ['flagrant', 'กระทำความผิดซึ่งหน้าดังได้บัญญัติไว้ในมาตรา ๘๐'],
+    ['suspicious', 'มีพฤติการณ์อันควรสงสัยว่าผู้นั้นน่าจะก่อเหตุร้ายให้เกิดภยันตรายแก่บุคคลหรือทรัพย์สินของผู้อื่นโดยมีเครื่องมือ อาวุธหรือวัตถุอย่างอื่นอันสามารถอาจใช้ในการกระทำความผิด'],
+    ['urgent', 'เมื่อมีเหตุที่จะออกหมายจับบุคคลนั้นตามมาตรา ๖๖ (๒) แต่มีความจำเป็นเร่งด่วนที่ไม่อาจขอให้ศาลออกหมายจับบุคคลนั้นได้'],
+    ['bail', 'เป็นการจับกุมผู้ต้องหาหรือจำเลยที่หนีหรือจะหลบหนีในระหว่างถูกปล่อยชั่วคราว ตามมาตรา ๑๑๗']];
+  const FORM_JUV_ACTS = [['tell', 'แจ้งแก่เด็กหรือเยาวชนว่าเขาต้องถูกจับ'], ['charge', 'แจ้งข้อกล่าวหารวมทั้งสิทธิตามกฎหมายให้ทราบ'], ['warrant', 'กรณีมีหมายจับได้แสดงต่อผู้ถูกจับ'],
+    ['station', 'นำตัวไปยังที่ทำการของพนักงานสอบสวนแห่งท้องที่ที่ถูกจับทันที'],
+    ['parent', 'แจ้งเหตุแห่งการจับให้บิดา มารดา ผู้ปกครอง บุคคลหรือผู้แทนองค์การซึ่งเด็กหรือเยาวชนอาศัยอยู่ด้วย']];
+  const FORM_JUV_PARENT_WHEN = [['present', 'กรณีอยู่ด้วยในขณะจับกุม'], ['first', 'ในโอกาสแรกเท่าที่สามารถทำได้']];
+
+  const FORM_ADDR_KEYS = ['name', 'houseNo', 'moo', 'soi', 'road', 'tambon', 'amphoe', 'province', 'postcode'];
+  const FORM_THAI_MONTHS = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+  const FORM_RIGHTS = [
+    '๑. ผู้ถูกจับมีสิทธิที่จะไม่ให้การหรือให้การก็ได้',
+    '๒. ถ้อยคำของผู้ถูกจับนั้นอาจใช้เป็นพยานหลักฐานในการพิจารณาคดีได้',
+    '๓. ผู้ถูกจับมีสิทธิพบและปรึกษาทนายหรือผู้ซึ่งจะเป็นทนายความ',
+    '๔. ถ้าผู้ถูกจับประสงค์จะแจ้งให้ญาติ หรือผู้ซึ่งตนไว้วางใจทราบถึงการจับกุมที่สามารถดำเนินการได้โดยสะดวกและไม่เป็นการขัดขวางการจับหรือควบคุมผู้ถูกจับ หรือทำให้เกิดความไม่ปลอดภัยแก่บุคคลหนึ่งบุคคลใด เจ้าพนักงานสามารถอนุญาตให้ผู้ถูกจับดำเนินการได้ตามสมควรแก่กรณี'
+  ];
+  const FORM_FIRST_CM = 2.5;   // ย่อหน้าแรกตามแบบ (w:firstLine 1418)
+  // ผู้ร่วมลงลายมือชื่อที่เพิ่มเองได้ในบันทึกการจับกุม (ไม่มีให้ตั้งต้น — เพิ่มเฉพาะที่มีอยู่จริง)
+  const FORM_SIGNER_ROLES = ['ผู้ปกครอง', 'ทนายความ', 'พนักงานอัยการ', 'นักสังคมสงเคราะห์', 'นักจิตวิทยา', 'บุคคลที่เด็กร้องขอ', 'ผู้แทนองค์การ', 'ล่าม', 'พยาน'];
+  // ส่วนของเอกสารที่เลือกเลขไทย/อารบิกแยกได้ (ไม่เลือก = ตามทั้งฉบับ) — ตรงกับหัวข้อในหน้ากรอก
+  const FORM_DIGIT_ZONES = ['head', 'record', 'officers', 'suspects', 'arrest', 'items', 'charge', 'statement', 'incident', 'search', 'result', 'warrant', 'footer'];
+
+  // ---------- ข้อมูล: ทำความสะอาด + ค่าเริ่มต้น (server ใช้ตัวนี้ก่อนบันทึก/สร้าง Word) ----------
+  function formText(v, max) {
+    return String(v == null ? '' : v).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F⁠​]/g, '').replace(/\r\n?/g, '\n').trim().slice(0, max || 300);
+  }
+  function formLine(v, max) { return formText(v, max).replace(/\s*\n\s*/g, ' '); }
+  function formDate(v) { const s = formLine(v, 10); return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : ''; }
+  function formTime(v) { const s = formLine(v, 5).replace('.', ':'); return /^([01]\d|2[0-3]):[0-5]\d$/.test(s) ? s : ''; }
+  function formAddr(a) {
+    const o = {};
+    FORM_ADDR_KEYS.forEach(k => { o[k] = formLine((a || {})[k], k === 'name' ? 300 : 80); });
+    return o;
+  }
+
+  function formClean(type, raw) {
+    if (!FORM_TYPES[type]) throw new Error('ไม่รู้จักแบบฟอร์มนี้');
+    const d = raw || {};
+    const list = (arr, max, fn) => (Array.isArray(arr) ? arr : []).slice(0, max).map(x => fn(x || {}));
+    const person = o => ({ rank: formLine(o.rank, 40), first: formLine(o.first, 60), last: formLine(o.last, 60), position: formLine(o.position, 120) });
+    const officers = list(d.officers, 30, o => ({ rank: formLine(o.rank, 40), first: formLine(o.first, 60), last: formLine(o.last, 60),
+      position: formLine(o.position, 120), unit: formLine(o.unit, 120), print: o.print !== false }));
+    const recorder = Number(d.recorder);
+    const keysOf = opts => opts.map(o => o[0]);
+    const pick = (arr, opts) => keysOf(opts).filter(k => (Array.isArray(arr) ? arr : []).indexOf(k) !== -1);
+    return {
+      digits: d.digits === 'arabic' ? 'arabic' : 'thai',
+      pjwNo: formLine(d.pjwNo, 30), pjwTime: formTime(d.pjwTime), caseNo: formLine(d.caseNo, 60), exhibitNo: formLine(d.exhibitNo, 60),
+      recordPlace: formLine(d.recordPlace, 200), recordDate: formDate(d.recordDate), recordTime: formTime(d.recordTime),
+      arrestDate: formDate(d.arrestDate), arrestTime: formTime(d.arrestTime), arrestPlace: formAddr(d.arrestPlace),
+      officers: officers,
+      // ภายใต้การอำนวยการของ … (ผู้บังคับบัญชา — บันทึกเป็นค่าเริ่มต้นของผู้ใช้ได้)
+      commanders: list(d.commanders, 10, person).filter(c => c.first || c.last),
+      recorder: Number.isInteger(recorder) && recorder >= 0 && recorder < officers.length ? recorder : -1,
+      suspects: list(d.suspects, 20, s => Object.assign({ name: formLine(s.name, 150), age: formLine(s.age, 3).replace(/[^0-9๐-๙]/g, ''), idCard: formLine(s.idCard, 20) },
+        (() => { const a = formAddr(s); delete a.name; delete a.postcode; return a; })())),
+      exhibits: formText(d.exhibits, 4000), exhibitPlace: formText(d.exhibitPlace, 2000),
+      charge: formText(d.charge, 2000), narrative: formText(d.narrative, 12000), statement: formText(d.statement, 4000),
+      incidentPlace: formAddr(d.incidentPlace), incidentDate: formDate(d.incidentDate), incidentTime: formTime(d.incidentTime),
+      footerLeft: d.footerLeft == null || FORM_FOOTERS.indexOf(formLine(d.footerLeft, 60)) !== -1 ? FORM_TYPES[type].footerLeft : formLine(d.footerLeft, 60), footerRight: formLine(d.footerRight, 120),
+      // บันทึกการตรวจค้น (ส.56-29 / ส.56-31)
+      writtenAt: formLine(d.writtenAt, 200), searchDate: formDate(d.searchDate), searchTime: formTime(d.searchTime), searchEndTime: formTime(d.searchEndTime),
+      searchPlace: formAddr(d.searchPlace), occupantName: formLine(d.occupantName, 150), occupantInfo: formText(d.occupantInfo, 1000),
+      metName: formLine(d.metName, 150), metRole: formLine(d.metRole, 120), reason: formText(d.reason, 3000), result: formText(d.result, 6000),
+      items: list(d.items, 60, it => ({ name: formLine(it.name, 300), qty: formLine(it.qty, 80), price: formLine(it.price, 40), condition: formLine(it.condition, 150),
+        foundAt: formLine(it.foundAt, 200), note: formLine(it.note, 200) })).filter(it => it.name || it.qty || it.foundAt),
+      warrantCourt: formLine(d.warrantCourt, 120), warrantNo: formLine(d.warrantNo, 40), warrantDate: formDate(d.warrantDate),
+      s92Evidence: d.s92Evidence === true, s92EvidenceWhy: formText(d.s92EvidenceWhy, 2000), s92Urgent: d.s92Urgent === true, s92UrgentWhy: formText(d.s92UrgentWhy, 2000),
+      // ส.56-28
+      rightsChoice: keysOf(FORM_JUV_RIGHTS).indexOf(d.rightsChoice) !== -1 ? d.rightsChoice : '',
+      authority: pick(d.authority, FORM_JUV_AUTHORITY), juvenileActs: pick(d.juvenileActs, FORM_JUV_ACTS),
+      parentWhen: keysOf(FORM_JUV_PARENT_WHEN).indexOf(d.parentWhen) !== -1 ? d.parentWhen : '',
+      extraSigners: list(d.extraSigners, 12, x => ({ role: formLine(x.role, 80), name: formLine(x.name, 150) })).filter(x => x.role),
+      // จับตามหมายจับของศาล ('warrant') หรือจับโดยไม่มีหมาย ('') · หมายจับหลายใบได้ (ผู้ถูกจับหลายคน)
+      arrestBasis: d.arrestBasis === 'warrant' ? 'warrant' : '',
+      arrestWarrants: list(d.arrestWarrants, 10, w => ({ court: formLine(w.court, 120), no: formLine(w.no, 40), date: formDate(w.date) })).filter(w => w.court || w.no || w.date),
+      digitMap: (() => {
+        const m = {};
+        const src = d.digitMap && typeof d.digitMap === 'object' ? d.digitMap : {};
+        FORM_DIGIT_ZONES.forEach(z => { if (src[z] === 'thai' || src[z] === 'arabic') m[z] = src[z]; });
+        return m;
+      })()
+    };
+  }
+
+  // อายุเป็นเลขอารบิก (รับเลขไทยด้วย)
+  function formAge(v) {
+    const s = String(v || '').replace(/[๐-๙]/g, c => String(c.charCodeAt(0) - 0x0E50));
+    return s ? Number(s) : NaN;
+  }
+
+  // ปัญหาที่ต้องแก้ก่อนออกเอกสาร: block = ออก Word ไม่ได้ · warn = เตือนเฉย ๆ
+  function formIssues(type, d) {
+    const out = [];
+    if (type === 'SEARCH' || type === 'SEARCH92') return formSearchIssues(type, d);
+    const juvenile = type === 'JUVENILE';
+    (d.suspects || []).forEach((s, i) => {
+      const age = formAge(s.age);
+      const who = 'ผู้ถูกจับคนที่ ' + (i + 1) + ' (' + (s.name || 'ไม่ระบุชื่อ') + ')';
+      if (!juvenile && isFinite(age) && age < 18) out.push({ level: 'block', switchTo: 'JUVENILE', text: who + ' อายุ ' + age + ' ปี เป็นเด็กหรือเยาวชน — ต้องใช้แบบ ส.56-28 บันทึกการจับกุมผู้ต้องหาที่เป็นเด็กหรือเยาวชน' });
+      if (juvenile && isFinite(age) && age >= 18) out.push({ level: 'block', switchTo: 'ARREST', text: who + ' อายุ ' + age + ' ปี ไม่ใช่เด็กหรือเยาวชน — ใช้แบบ ส.56-27 บันทึกการจับกุม' });
+      if (juvenile && s.name && !isFinite(age)) out.push({ level: 'warn', text: who + ' ยังไม่ระบุอายุ' });
+    });
+    if (juvenile && !d.authority.length) out.push({ level: 'warn', text: 'ยังไม่เลือกอำนาจในการจับกุม' });
+    if (!(d.suspects || []).some(s => s.name)) out.push({ level: 'warn', text: 'ยังไม่ระบุชื่อผู้ถูกจับ' });
+    if (!(d.officers || []).some(o => o.first)) out.push({ level: 'warn', text: 'ยังไม่ระบุเจ้าพนักงานผู้จับ' });
+    if (!d.arrestDate) out.push({ level: 'warn', text: 'ยังไม่ระบุวันที่จับกุม' });
+    if (!d.charge) out.push({ level: 'warn', text: 'ยังไม่ระบุฐานความผิด (ข้อกล่าวหา)' });
+    if (d.arrestBasis === 'warrant' && !d.arrestWarrants.some(w => w.no)) out.push({ level: 'warn', text: 'จับตามหมายจับ: ยังไม่ระบุเลขที่หมายจับ' });
+    return out;
+  }
+
+  function formSearchIssues(type, d) {
+    const out = [];
+    if (type === 'SEARCH92') {
+      const miss = FORM_S92.filter(([k]) => !d[k] || String(d[k + 'Why'] || '').trim().length < 10);
+      if (miss.length) out.push({ level: 'block', text: 'ค้นโดยไม่มีหมายตาม ม.92(4) ต้องมีครบทั้ง 2 ประการ พร้อมเหตุผล — ยังขาด: ' + miss.map(([k, label]) => label.split(' ')[0] + '…').join(' / ') });
+    }
+    if (type === 'SEARCH' && !(d.warrantCourt && d.warrantNo)) out.push({ level: 'warn', text: 'ยังไม่ระบุหมายค้นของศาล (ศาล / เลขที่) — ถ้าค้นโดยไม่มีหมาย ใช้แบบ ส.56-31 ตาม ม.92(4)' });
+    if (!(d.officers || []).some(o => o.first)) out.push({ level: 'warn', text: 'ยังไม่ระบุเจ้าพนักงานผู้ตรวจค้น' });
+    if (!d.searchDate) out.push({ level: 'warn', text: 'ยังไม่ระบุวันที่ตรวจค้น' });
+    if (!formAddrText(d.searchPlace)) out.push({ level: 'warn', text: 'ยังไม่ระบุสถานที่ตรวจค้น' });
+    if (!d.result) out.push({ level: 'warn', text: 'ยังไม่ระบุผลการตรวจค้น' });
+    return out;
+  }
+
+  // แยกที่อยู่ข้อความเดียวเป็นช่อง (ใช้ตอนดึงที่อยู่จากข้อมูลคดี) — ส่วนที่แยกไม่ได้อยู่ในช่อง name
+  function formParseAddress(text) {
+    let rest = ' ' + formLine(text, 400) + ' ';
+    const o = {};
+    const take = (key, re) => { const m = rest.match(re); if (m) { o[key] = m[1].trim(); rest = rest.replace(m[0], ' '); } };
+    take('postcode', /\s(\d{5})\s/);
+    take('province', /\s(?:จังหวัด|จ\.)\s*([^\s]+)/);
+    if (!o.province && /กรุงเทพ/.test(rest)) take('province', /\s(กรุงเทพ(?:มหานคร|ฯ)?)/);
+    take('amphoe', /\s(?:อำเภอ|เขต|อ\.)\s*([^\s]+)/);
+    take('tambon', /\s(?:ตำบล|แขวง|ต\.)\s*([^\s]+)/);
+    take('road', /\s(?:ถนน|ถ\.)\s*([^\s]+)/);
+    take('soi', /\s(?:ซอย|ซ\.|ตรอก)\s*([^\s]+)/);
+    take('moo', /\s(?:หมู่ที่|หมู่|ม\.)\s*(\d+)/);
+    take('houseNo', /\s(?:บ้านเลขที่|เลขที่)\s*([0-9๐-๙/\-]+)/);
+    if (!o.houseNo) take('houseNo', /^\s*([0-9๐-๙]+(?:\/[0-9๐-๙]+)?)\s/);
+    o.name = rest.replace(/\s+/g, ' ').trim();
+    return formAddr(o);
+  }
+
+  // ---------- จัดหน้า ----------
+  // กติกาการพิมพ์ (ผู้ใช้กำหนด 2026-10-14): ข้อความที่กรอกพิมพ์ธรรมดา ไม่ขีดเส้นประใต้ · ข้อมูลส่วนที่ไม่มี (เช่น ตรอก/ซอย) ไม่พิมพ์หัวข้อนั้นเลย
+  // · ช่องที่ยังว่างทั้งช่อง = เส้นประให้เขียนมือ · ข้อความที่กรอกไม่เยื้อง ยกเว้นพฤติการณ์ · ข้อความตายตัวเยื้องตามแบบพิมพ์
+  function formThaiDate(iso) {
+    const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    return m ? Number(m[3]) + ' ' + FORM_THAI_MONTHS[Number(m[2]) - 1] + ' ' + (Number(m[1]) + 543) : '';
+  }
+  function formDateParts(iso) {
+    const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    return m ? { d: String(Number(m[3])), m: FORM_THAI_MONTHS[Number(m[2]) - 1], y: String(Number(m[1]) + 543) } : { d: '', m: '', y: '' };
+  }
+  function formClock(t) { return t ? t.replace(':', '.') : ''; }
+  // ที่อยู่เป็นข้อความบรรทัดเดียว เฉพาะช่องที่กรอก ไม่พิมพ์รหัสไปรษณีย์
+  // กรุงเทพมหานคร = แขวง / เขต / "กรุงเทพมหานคร" (ไม่มีคำว่าจังหวัด) · ต่างจังหวัด = ตำบล / อำเภอ / จังหวัด
+  function formIsBangkok(a) { return /กรุงเทพ|กทม/.test(String((a || {}).province || '')); }
+  function formAddrText(a) {
+    const x = a || {};
+    const bkk = formIsBangkok(x);
+    const bare = (v, re) => String(v || '').trim().replace(re, '').trim();
+    const parts = [x.name];
+    if (x.houseNo) parts.push('บ้านเลขที่ ' + bare(x.houseNo, /^(บ้านเลขที่|เลขที่)\s*/));
+    if (x.moo) parts.push('หมู่ ' + bare(x.moo, /^(หมู่ที่|หมู่|ม\.)\s*/));
+    if (x.soi) parts.push('ซอย' + bare(x.soi, /^(ซอย|ซ\.|ตรอก)\s*/));
+    if (x.road) parts.push('ถนน' + bare(x.road, /^(ถนน|ถ\.)\s*/));
+    if (x.tambon) parts.push((bkk ? 'แขวง' : 'ตำบล') + bare(x.tambon, /^(ตำบล|แขวง|ต\.)\s*/));
+    if (x.amphoe) parts.push((bkk ? 'เขต' : 'อำเภอ') + bare(x.amphoe, /^(อำเภอ|เขต|อ\.)\s*/));
+    if (x.province) parts.push(bkk ? 'กรุงเทพมหานคร' : 'จังหวัด' + bare(x.province, /^(จังหวัด|จ\.)\s*/));
+    return parts.filter(Boolean).join(' ');
+  }
+  // ยศติดชื่อ เช่น "พ.ต.ท.สมชาย ใจดี" (ยศที่มีคำว่า "ว่าที่" คงช่องว่างภายในยศ)
+  function formOfficerName(o) { return [(o.rank || '') + (o.first || ''), o.last].filter(Boolean).join(' '); }
+  // เลขไทย: เลขที่ติดอยู่กับอักษรภาษาอังกฤษ (เช่น abc123.com, IP v4, 5G) คงเป็นเลขอารบิก
+  function formThaiDigits(s) {
+    return String(s).replace(/[A-Za-z0-9๐-๙]+(?:[._\-\/:@][A-Za-z0-9๐-๙]+)*/g, tok => (/[A-Za-z]/.test(tok) ? formArabicDigits(tok) : tok.replace(/[0-9]/g, n => String.fromCharCode(0x0E50 + Number(n)))));
+  }
+  function formArabicDigits(s) { return String(s).replace(/[๐-๙]/g, n => String(n.charCodeAt(0) - 0x0E50)); }
+
+  // ตัดคำภาษาไทย: Word ในเครื่องผู้ใช้ตัดบรรทัดได้เฉพาะช่องว่าง → แทรก ZERO WIDTH SPACE (U+200B) ระหว่างคำไทยในข้อความยาว
+  // ใช้ Intl.Segmenter ถ้ามี · ไม่มี (server บางรุ่น) = ใช้ hints ที่เบราว์เซอร์ตัดคำส่งมา เฉพาะเมื่อลบ U+200B แล้วตรงกับข้อความเดิมทุกตัว
+  const FORM_BREAK_MIN = 30;
+  function formSegment(s) {
+    if (typeof Intl === 'undefined' || !Intl.Segmenter) return null;
+    let out = '';
+    let prevThai = false;
+    for (const part of new Intl.Segmenter('th', { granularity: 'word' }).segment(s)) {
+      const thai = /^[฀-๿]+$/.test(part.segment);
+      if (prevThai && thai) out += '​';
+      out += part.segment;
+      prevThai = thai;
+    }
+    return out;
+  }
+  function formBreakText(s, hints) {
+    if (!s || s.length < FORM_BREAK_MIN || !/[฀-๿]{6}/.test(s)) return s;
+    const seg = formSegment(s);
+    if (seg != null) return seg;
+    const h = hints && Object.prototype.hasOwnProperty.call(hints, s) ? String(hints[s]) : '';
+    return h && h.replace(/​/g, '') === s ? h : s;
+  }
+  // เบราว์เซอร์: ข้อความยาวทั้งฉบับ → ข้อความที่ตัดคำแล้ว (ส่งไปพร้อมคำขอสร้าง Word)
+  function formBreakHints(type, raw) {
+    const hints = {};
+    formLayout(type, raw, { noBreak: true }).pages.forEach(pg => formEachText(pg, s => {
+      const b = formBreakText(s);
+      if (b !== s) hints[s] = b;
+      return s;
+    }));
+    return hints;
+  }
+  // ไล่ทุกข้อความในหน้า: fn(ข้อความ, ส่วน) — ส่วน (z) ใช้เลือกเลขไทย/อารบิกเฉพาะส่วน
+  function formEachText(pg, fn) {
+    const fix = segs => segs.forEach(x => { if (x.t != null) x.t = fn(x.t, x.z); if (x.v != null) x.v = fn(x.v, x.z); });
+    pg.blocks.forEach(b => {
+      if (b.k === 'p') fix(b.segs);
+      else if (b.k === 'row') b.cells.forEach(c => c && c.forEach(fix));
+      else if (b.k === 'box') b.lines.forEach(fix);
+      else if (b.k === 'frame') b.label = fn(b.label || '', b.z);
+      else if (b.k === 'table') { b.cols.forEach(c => { c.label = fn(c.label, ''); }); b.rows = b.rows.map(r => r.map(x => fn(x, b.z))); }
+    });
+    pg.footer.left = fn(pg.footer.left, 'footer');
+    pg.footer.right = fn(pg.footer.right, 'footer');
+  }
+
+  function formLayout(type, raw, opts) {
+    const o = opts || {};
+    const d = formClean(type, raw);
+    const pages = [{ blocks: [], footer: { left: d.footerLeft, right: d.footerRight } }];
+    const h = formBuilder(pages);
+    if (type === 'JUVENILE') formJuvenileBlocks(d, h);
+    else if (type === 'SEARCH' || type === 'SEARCH92') formSearchBlocks(type, d, h);
+    else formArrestBlocks(d, h);
+    // ตัวเลข: ทั้งฉบับตาม d.digits · แต่ละส่วนเลือกเองได้ (d.digitMap) · เลขติดอักษรอังกฤษ = อารบิกเสมอ
+    const conv = (s, z) => ((z && d.digitMap[z]) || d.digits) === 'thai' ? formThaiDigits(s) : formArabicDigits(s);
+    pages.forEach(pg => formEachText(pg, (s, z) => (o.noBreak ? conv(s, z) : formBreakText(conv(s, z), o.hints))));
+    return { pages: pages, issues: formIssues(type, d), data: d };
+  }
+
+  function formBuilder(pages) {
+    const cur = () => pages[pages.length - 1].blocks;
+    let zone = '';
+    const Z = z => { zone = z; };
+    const T = (t, o) => Object.assign({ t: t, z: '' }, o || {});
+    const V = (v, w) => ({ v: v || '', w: w || 10, z: zone });
+    // เส้นประต่อท้ายเฉพาะบรรทัดที่ยังไม่มีข้อมูล (ไว้เขียนมือ)
+    const P = (segs, o) => {
+      const opt = Object.assign({}, o || {});
+      if (segs.some(x => x.v)) delete opt.fill;
+      cur().push(Object.assign({ k: 'p', segs: segs }, opt));
+    };
+    const add = b => cur().push(Object.assign({ z: zone }, b));
+    const page = (left, right) => pages.push({ blocks: [], footer: { left: left || '', right: right || '' } });
+    const fixed = (text, first) => P([T(text)], first ? { first: FORM_FIRST_CM, align: 'both' } : {});
+    // ข้อความที่กรอก ย่อหน้าละบรรทัด (first = เยื้อง ใช้กับพฤติการณ์เท่านั้น) · ไม่มีข้อความ = เส้นประเปล่า min บรรทัด
+    const lines = (text, first, min) => {
+      const paras = (Array.isArray(text) ? text : [text]).join('\n').split('\n').map(x => x.trim()).filter(Boolean);
+      paras.forEach(p => P([V(p, 0)], { first: first ? FORM_FIRST_CM : 0, align: 'both' }));
+      if (!paras.length) for (let i = 0; i < (min == null ? 1 : min); i++) P([], { fill: true });
+      return paras.length;
+    };
+    // ที่อยู่: พิมพ์เฉพาะส่วนที่กรอก (ไม่มีข้อมูลเลย = เส้นประให้เขียนมือ) · at = ใส่ "ที่" นำหน้าชื่อสถานที่
+    const addr = (a, at) => {
+      const text = formAddrText(a);
+      if (!text) return [V('', 30)];
+      return (at && a.name ? [T('ที่')] : []).concat([V(text, 0)]);
+    };
+    // วันที่ + เวลา: มีวันที่ = พิมพ์เฉพาะที่กรอก · ว่าง = เส้นประตามแบบ
+    const dateTime = (label, date, time) => (date
+      ? [T(label), V(formThaiDate(date), 0)].concat(time ? [T('เวลา'), V(formClock(time), 0), T('น.')] : [])
+      : [T(label), V('', 18), T('เวลา'), V(formClock(time), 6), T('น.')]);
+    return { T, V, P, Z, add, page, fixed, lines, addr, dateTime };
+  }
+
+  // ชื่อ + ตำแหน่ง (ไม่ใส่วงเล็บ)
+  function formOfficerLine(o) {
+    return [formOfficerName(o), o.position].filter(Boolean).join(' ');
+  }
+  // เจ้าพนักงานแยกตามสังกัด: "เจ้าพนักงานตำรวจ <สังกัด> ประกอบด้วย ก, ข และ ค" · ไม่ระบุสังกัด = รายชื่อล้วน
+  function formOfficerGroups(officers) {
+    const groups = [];
+    officers.filter(o => o.print !== false && (o.first || o.last)).forEach(o => {
+      const unit = String(o.unit || '').trim();
+      let g = groups.find(x => x.unit === unit);
+      if (!g) groups.push(g = { unit: unit, list: [] });
+      g.list.push(o);
+    });
+    return groups;
+  }
+  // ตำแหน่งในประโยคสังกัด: ตัดชื่อสังกัดที่ซ้ำกับหัวประโยคออก แล้วตามด้วย "ฯ" เช่น "สว.กก.4 บก.ปอศ." ในสังกัด "กก.4 บก.ปอศ." → "สว.ฯ"
+  function formShortPosition(position, unit) {
+    let p = String(position || '').trim();
+    if (!p) return '';
+    if (unit && p.indexOf(unit) !== -1) p = p.replace(unit, '').trim();
+    return p.replace(/[ฯ\s]+$/, '') + 'ฯ';
+  }
+  function formOfficerSentences(officers) {
+    const groups = formOfficerGroups(officers);
+    return groups.map((g, gi) => {
+      const pos = g.list.map(o => formShortPosition(o.position, g.unit));
+      // ตำแหน่งเดียวกันติดกันหลายคน: ใส่ตำแหน่งที่คนสุดท้ายของชุดนั้น
+      const names = g.list.map((o, i) => [formOfficerName(o), pos[i] && pos[i] !== pos[i + 1] ? pos[i] : ''].filter(Boolean).join(' '));
+      return (groups.length > 1 ? (gi + 1) + '. ' : '') + (g.unit ? 'เจ้าพนักงานตำรวจ ' + g.unit + ' ประกอบด้วย ' : '') + formThaiList(names);
+    });
+  }
+  function formCommanderSentence(d) {
+    return d.commanders.length ? 'ภายใต้การอำนวยการของ ' + formThaiList(d.commanders.map(formOfficerLine)) : '';
+  }
+
+  function formSuspectLine(s, i, count) {
+    const parts = [(count > 1 ? (i + 1) + '. ' : '') + s.name];
+    if (s.age) parts.push('อายุ ' + s.age + ' ปี');
+    if (s.idCard) parts.push('เลขประจำตัวประชาชน ' + s.idCard);
+    const a = formAddrText(Object.assign({}, s, { name: '' }));
+    if (a) parts.push('ที่อยู่ ' + a);
+    return parts.join(' ');
+  }
+
+  // ฐานความผิดล้วน (ตัดคำนำ "ผู้ถูกจับกระทำความผิดฐาน" และเครื่องหมายคำพูดที่ผู้ใช้/AI ใส่มาเอง)
+  function formChargeName(c) {
+    return String(c || '').replace(/\s*\n+\s*/g, ' ').trim()
+      .replace(/^(ผู้ถูกจับ|ผู้ต้องหา)?\s*(ได้)?\s*กระทำ(การ)?ความผิดฐาน\s*/, '').replace(/^["“”']+|["“”']+$/g, '').trim();
+  }
+  // "ตามหมายจับของศาลอาญา ที่ 123/2569 ลงวันที่ 1 ตุลาคม 2569" (หลายใบต่อด้วย "และหมายจับของ...") — ส่วนที่ไม่กรอกไม่พิมพ์
+  function formWarrantRef(d) {
+    if (d.arrestBasis !== 'warrant') return '';
+    const one = w => {
+      const court = w.court ? 'ศาล' + w.court.replace(/^ศาล\s*/, '') : '';
+      return [court, w.no ? 'ที่ ' + w.no : '', w.date ? 'ลงวันที่ ' + formThaiDate(w.date) : ''].filter(Boolean).join(' ');
+    };
+    const list = d.arrestWarrants.map(one).filter(Boolean);
+    return list.length ? 'ตามหมายจับของ' + list.join(' และหมายจับของ') : 'ตามหมายจับของศาล';
+  }
+  // ผู้ถูกจับกระทำความผิดฐาน “…” (+ ตามหมายจับ …)
+  function formChargeSentence(d) {
+    const name = formChargeName(d.charge);
+    const ref = formWarrantRef(d);
+    if (!name && !ref) return '';
+    return 'ผู้ถูกจับกระทำความผิดฐาน ' + (name ? '“' + name + '”' : '') + (ref ? (name ? ' ' : '') + ref : '');
+  }
+
+  // "1, 2 และ 3"
+  function formThaiList(nos) {
+    return nos.length < 2 ? nos.join('') : nos.slice(0, -1).join(', ') + ' และ ' + nos[nos.length - 1];
+  }
+  // สรุปจุดที่พบของกลาง: รวมรายการที่พบที่เดียวกัน "ของกลางรายการที่ 1, 2 และ 3 พบอยู่ในห้องนอน"
+  function formItemPlaces(items) {
+    const groups = [];
+    items.forEach((it, i) => {
+      const place = String(it.foundAt || '').trim();
+      if (!place) return;
+      let g = groups.find(x => x.place === place);
+      if (!g) groups.push(g = { place: place, nos: [] });
+      g.nos.push(i + 1);
+    });
+    return groups.map(g => (items.length === 1 ? 'ของกลางพบอยู่' : 'ของกลางรายการที่ ' + formThaiList(g.nos) + ' พบอยู่') +
+      (/^(ใน|บน|ที่|ใต้|ข้าง|หน้า|หลัง|ภายใน|ริม|ระหว่าง|ตรง|บริเวณ|กลาง|มุม)/.test(g.place) ? '' : 'ใน') + g.place);
+  }
+  function formItemLine(it, i, all) {
+    return (all && all.length === 1 ? '' : (i + 1) + '. ') + it.name + (it.qty ? ' จำนวน ' + it.qty : '') + (it.condition ? ' (' + it.condition + ')' : '');
+  }
+
+  function formExtraSignerRows(d, h) {
+    const { T, V } = h;
+    const cells = d.extraSigners.map(x => [[T('(ลงชื่อ)'), V('', 16), T(x.role)]].concat(x.name ? [[T('('), V(x.name, 0), T(')')]] : []));
+    for (let i = 0; i < cells.length; i += 2) h.add({ k: 'row', before: 12, cells: [cells[i], cells[i + 1] || null] });
+  }
+
+  // ---------- ส.56-27 บันทึกการจับกุม ----------
+  function formArrestBlocks(d, h) {
+    const { T, V, P, Z, fixed, lines, addr, dateTime } = h;
+    const right = { left: 10.2 };
+    Z('head');
+    P([T('ป.จ.ว.ข้อ'), V(d.pjwNo, 6), T('เวลา'), V(formClock(d.pjwTime), 6), T('น.')], right);
+    P([T('คดีอาญาที่'), V(d.caseNo, 0)], Object.assign({ fill: true }, right));
+    P([T('บัญชีของกลางลำดับที่'), V(d.exhibitNo, 0)], Object.assign({ fill: true }, right));
+    P([T('บันทึกการจับกุม')], { align: 'center', bold: true, size: 20, before: 6, after: 6 });
+
+    Z('record');
+    P([T('สถานที่ทำบันทึก'), V(d.recordPlace, 0)], { fill: true });
+    P(dateTime('วัน เดือน ปี ที่บันทึก', d.recordDate, d.recordTime), { fill: true });
+    Z('arrest');
+    P(dateTime('วัน เดือน ปี ที่จับกุม', d.arrestDate, d.arrestTime), { fill: true });
+    P([T('สถานที่จับกุม')].concat(addr(d.arrestPlace, true)), { fill: true, align: 'both' });
+    Z('officers');
+    const command = formCommanderSentence(d);
+    if (command) P([V(command, 0)], { align: 'both' });
+
+    fixed('นามเจ้าพนักงานตำรวจที่ทำการจับกุม');
+    lines(formOfficerSentences(d.officers), false, 2);
+
+    fixed('ได้ร่วมกันจับกุมผู้ถูกจับ คือ');
+    Z('suspects');
+    const suspects = d.suspects.filter(s => s.name);
+    if (!suspects.length) P([V('', 30)], { fill: true });
+    suspects.forEach((s, i) => {
+      const segs = (suspects.length > 1 ? [T((i + 1) + '.')] : []).concat([V(s.name, 0)]);
+      if (s.age) segs.push(T('อายุ'), V(s.age, 0), T('ปี'));
+      if (s.idCard) segs.push(T('เลขประจำตัวประชาชน'), V(s.idCard, 0));
+      const home = formAddrText(Object.assign({}, s, { name: '' }));
+      if (home) segs.push(T('ที่อยู่'), V(home, 0));
+      P(segs, { align: 'both' });
+    });
+
+    // ไม่มีของกลาง = ไม่พิมพ์ทั้ง "พร้อมด้วยของกลางมี" และ "ตำแหน่งที่พบของกลาง"
+    Z('items');
+    if (d.items.length || d.exhibits) {
+      fixed('พร้อมด้วยของกลางมี');
+      if (d.items.length) lines(d.items.map((it, i) => formItemLine(it, i, d.items)), false);
+      else lines(d.exhibits, false, 1);
+      fixed('ตำแหน่งที่พบของกลาง');
+      const places = formItemPlaces(d.items);
+      if (places.length) lines(places, false);
+      else lines(d.exhibitPlace, false, 1);
+    }
+
+    // แจ้งข้อกล่าวหา = บรรยายพฤติการณ์การจับกุมและการกระทำผิด (เยื้อง) — ไม่มีประโยค "ผู้ถูกจับกระทำความผิดฐาน"
+    // พฤติการณ์และการกระทำ…เป็นความผิดฐาน = “ชื่อฐานความผิด” (+ ตามหมายจับของศาล… เมื่อจับตามหมายจับ)
+    Z('charge');
+    fixed('เจ้าหน้าที่ตำรวจผู้จับได้แจ้งข้อกล่าวหาให้ผู้ถูกจับทราบว่า');
+    lines(d.narrative, true, 2);
+    fixed('พฤติการณ์และการกระทำของผู้ถูกจับเป็นความผิดฐาน');
+    const offense = formChargeName(d.charge);
+    const ref = formWarrantRef(d);
+    if (offense || ref) P([V([offense ? '“' + offense + '”' : '', ref].filter(Boolean).join(' '), 0)], { align: 'both' });
+    else P([], { fill: true });
+
+    fixed('พร้อมทั้งแจ้งให้ผู้ถูกจับทราบด้วยว่า');
+    FORM_RIGHTS.forEach(r => fixed(r, true));
+    fixed('ขณะจับกุมผู้ถูกจับรับทราบข้อกล่าวหา และสิทธิของผู้ถูกจับดังกล่าวข้างต้นแล้ว และให้การ', true);
+    Z('statement');
+    lines(d.statement, false, 1);
+
+    Z('incident');
+    P([T('เหตุเกิดที่')].concat(addr(d.incidentPlace, false)), { fill: true, align: 'both' });
+    const dp = formDateParts(d.incidentDate);
+    if (d.incidentDate) P([T('เมื่อวันที่'), V(dp.d, 0), T('เดือน'), V(dp.m, 0), T('พ.ศ.'), V(dp.y, 0)].concat(d.incidentTime ? [T('เวลา'), V(formClock(d.incidentTime), 0), T('น.')] : []));
+    else P([T('เมื่อวันที่'), V('', 4), T('เดือน'), V('', 10), T('พ.ศ.'), V('', 6), T('เวลา'), V(formClock(d.incidentTime), 6), T('น.')]);
+    fixed('อนึ่งในการจับกุมครั้งนี้ เจ้าพนักงานตำรวจผู้จับมิได้ทำให้ทรัพย์สินของผู้ใดเสียหาย สูญหายหรือเสื่อมค่าแต่ประการใด และมิได้ทำให้ผู้ใดได้รับอันตรายแก่กาย หรือจิตใจแต่อย่างใด', true);
+    fixed('ได้อ่านบันทึกนี้ให้ผู้ถูกจับฟังแล้ว รับว่าถูกต้อง จึงให้ลงชื่อไว้เป็นหลักฐาน', true);
+
+    // ลงชื่อ: ผู้ถูกจับ (คนละบรรทัด) / ผู้ร่วมลงชื่อที่เพิ่มเอง (ผู้ปกครอง ทนายความ ...) / ผู้จับ 2 คอลัมน์ / ผู้จับ-บันทึก-อ่าน กึ่งกลาง (เลือกคนได้)
+    Z('officers');
+    (suspects.length ? suspects : [null]).forEach(() => P([T('ลงชื่อ'), V('', 22), T('ผู้ถูกจับ')], { before: 12, left: 1.0 }));
+    formExtraSignerRows(d, h);
+    const signer = o => [[T('(ลงชื่อ)'), V('', 18), T('ผู้จับ')], [T('('), V(o ? formOfficerName(o) : '', 18), T(')')], [T('ตำแหน่ง'), V(o ? o.position : '', 18)]];
+    const signers = d.officers.filter((o, i) => i !== d.recorder && (o.first || o.last));
+    const cells = signers.length ? signers.map(signer) : [signer(null), signer(null)];
+    for (let i = 0; i < cells.length; i += 2) h.add({ k: 'row', before: 12, cells: [cells[i], cells[i + 1] || null] });
+    const rec = d.recorder >= 0 ? d.officers[d.recorder] : null;
+    P([T('(ลงชื่อ)'), V('', 18), T('ผู้จับ/บันทึก/อ่าน')], { align: 'center', before: 18 });
+    P([T('('), V(rec ? formOfficerName(rec) : '', 18), T(')')], { align: 'center' });
+    P([T('ตำแหน่ง'), V(rec ? rec.position : '', 18)], { align: 'center' });
+  }
+
+  // ---------- ส.56-28 บันทึกการจับกุมผู้ต้องหาที่เป็นเด็กหรือเยาวชน ----------
+  function formJuvenileBlocks(d, h) {
+    const { T, V, P, Z, fixed, lines } = h;
+    const head = text => P([T(text, { b: true, u: true })], { before: 4 });
+    const mark = on => (on ? '●' : '○');
+    P([T('บันทึกการจับกุมผู้ต้องหาที่เป็นเด็กหรือเยาวชน', { b: true, u: true })], { align: 'center', size: 18, after: 4 });
+    Z('record');
+    head('สถานที่ทำบันทึก');
+    lines(d.recordPlace, false, 1);
+    head('วัน/เดือน/ปี ที่บันทึก');
+    lines(d.recordDate ? formThaiDate(d.recordDate) + (d.recordTime ? ' เวลา ' + formClock(d.recordTime) + ' น.' : '') : '', false, 1);
+    Z('arrest');
+    head('วัน/เดือน/ปี ที่จับกุม');
+    lines(d.arrestDate ? formThaiDate(d.arrestDate) + (d.arrestTime ? ' เวลา ' + formClock(d.arrestTime) + ' น.' : '') : '', false, 1);
+    head('สถานที่จับกุม');
+    lines(formAddrText(d.arrestPlace), false, 1);
+    Z('officers');
+    const command = formCommanderSentence(d);
+    if (command) P([V(command, 0)], { align: 'both' });
+    head('เจ้าหน้าที่ตำรวจผู้จับ');
+    lines(formOfficerSentences(d.officers), false, 3);
+    Z('suspects');
+    head('ได้แจ้งแก่ผู้ถูกจับตามรายชื่อข้างล่างว่าเขาต้องถูกจับ');
+    const named = d.suspects.filter(s => s.name);
+    lines(named.map((s, i) => formSuspectLine(s, i, named.length)), false, 3);
+    Z('charge');
+    head('เจ้าหน้าที่ตำรวจผู้จับได้แจ้งข้อกล่าวหาให้ผู้ถูกจับทราบว่า');
+    const sentence = formChargeSentence(d);
+    if (sentence) P([V(sentence, 0)], { align: 'both' });
+    else P([T('ผู้ถูกจับกระทำความผิดฐาน'), V('', 30)], { fill: true });
+    if (d.narrative) lines(d.narrative, true, 0);
+    else if (!sentence) lines('', false, 7);
+    head('ได้แจ้งให้ผู้ถูกจับ ทราบว่า');
+    FORM_RIGHTS.forEach(r => fixed(r, true));
+
+    // หน้า 2: สิทธิ / อำนาจจับ / การปฏิบัติต่อเด็ก (ม.69)
+    Z('');
+    const box = key => '( ' + (d.rightsChoice === key ? '✓' : '  ') + ' )';
+    P([T('ผู้ถูกจับรับทราบสิทธิแล้ว', { b: true }), T(box(FORM_JUV_RIGHTS[0][0]) + ' ' + FORM_JUV_RIGHTS[0][1])], { before: 6 });
+    FORM_JUV_RIGHTS.slice(1).forEach(([k, label]) => P([T(box(k) + ' ' + label)], { left: 4.2 }));
+    P([T('ในการจับกุมผู้ถูกจับครั้งนี้ เจ้าหน้าที่ตำรวจชุดจับกุมได้กระทำไปตามอำนาจและหน้าที่ โดย', { b: true })]);
+    FORM_JUV_AUTHORITY.forEach(([k, label]) => P([T(mark(d.authority.indexOf(k) !== -1) + ' ' + label)], { first: 3.5, align: 'both' }));
+    P([T('การปฏิบัติของเจ้าพนักงานผู้จับต่อเด็กหรือเยาวชนผู้ถูกจับ กระทำโดย (ม.๖๙)', { b: true })]);
+    FORM_JUV_ACTS.forEach(([k, label]) => {
+      const segs = [T(mark(d.juvenileActs.indexOf(k) !== -1) + ' ' + label)];
+      if (k === 'parent') {
+        const when = FORM_JUV_PARENT_WHEN.filter(w => !d.parentWhen || w[0] === d.parentWhen).map(w => w[1]).join(' / ');
+        segs.push(T(when, { u: true }));
+      }
+      P(segs, { first: 3.5, align: 'both' });
+    });
+    fixed('ทำบันทึกการจับกุม โดยแจ้งข้อกล่าวหาและรายละเอียดเกี่ยวกับเหตุแห่งการจับให้ผู้ถูกจับทราบ และได้กระทำต่อหน้า ผู้ปกครอง บุคคลหรือผู้แทนองค์การซึ่งเด็กหรือเยาวชนอยู่ด้วย ในกรณีที่ขณะทำบันทึกมีบุคคลดังกล่าวอยู่ด้วย', true);
+    fixed('ในการจับกุมและควบคุมได้กระทำโดยละมุนละม่อม โดยคำนึงถึงศักดิ์ศรีความเป็นมนุษย์และไม่ใช้วิธีการเกินกว่าที่จำเป็นเพื่อป้องกันการหลบหนีหรือเพื่อความปลอดภัยของเด็กหรือเยาวชนผู้ถูกจับหรือบุคคลอื่น และมิได้ใช้เครื่องพันธนาการแก่เด็ก', true);
+    fixed('เจ้าหน้าที่ตำรวจผู้จับได้อ่านบันทึกให้ผู้ถูกจับฟังแล้วและผู้ถูกจับได้อ่านด้วยตนเองแล้ว รับว่าถูกต้องและได้มอบสำเนาบันทึกการจับกุมให้แก่ผู้ถูกจับเรียบร้อย จึงให้ลงลายมือชื่อไว้เป็นหลักฐาน', true);
+
+    // ลงชื่อ: ผู้ถูกจับ กึ่งกลาง · ผู้ร่วมลงชื่อที่เพิ่มเอง (ผู้ปกครอง ทนายความ ...) · ผู้จับ 2 คอลัมน์ (ช่องสุดท้าย = ผู้จับ/บันทึก) อย่างน้อย 6 ช่องตามแบบ
+    Z('officers');
+    (named.length ? named : [null]).forEach((s, i) =>
+      P([T('(ลงชื่อ)'), V('', 22), T('ผู้ถูกจับ')], { align: 'center', before: i ? 6 : 18 }));
+    formExtraSignerRows(d, h);
+    const n = Math.max(6, d.officers.filter(o => o.first || o.last).length);
+    const cell = last => [[T('(ลงชื่อ)'), V('', 16), T(last ? 'ผู้จับ/บันทึก' : 'ผู้จับ')]];
+    for (let i = 0; i < n; i += 2) h.add({ k: 'row', before: i ? 0 : 18, cells: [cell(false), i + 1 < n ? cell(i + 2 >= n) : null] });
+  }
+
+  // ---------- ส.56-29 บันทึกการตรวจค้น (+ ส.56-30 บัญชีทรัพย์) / ส.56-31 ค้นโดยไม่มีหมาย ม.92(4) (+ ส.56-32) ----------
+  function formSearchBlocks(type, d, h) {
+    const { T, V, P, Z, add, page, fixed, lines, addr, dateTime } = h;
+    const s92 = type === 'SEARCH92';
+    const t = FORM_TYPES[type];
+    // ชื่อผู้นำตรวจค้น: กรอกแล้วพิมพ์ชื่อ ไม่กรอก = (นาย/นาง/นางสาว) + เส้นประ ตามแบบพิมพ์
+    const NV = name => (name ? [V(name, 0)] : [T('(นาย/นาง/นางสาว)'), V('', 16)]);
+    const officers = d.officers.filter(o => o.print && (o.first || o.last)).map(formOfficerLine);
+    const officerSentences = formOfficerSentences(d.officers);
+    const searchers = d.officers.filter((o, i) => i !== d.recorder && (o.first || o.last));
+    const rec = d.recorder >= 0 ? d.officers[d.recorder] : null;
+    const lead = d.metName || d.occupantName;
+    const dp = formDateParts(d.recordDate);
+    const copyBox = () => add({ k: 'box', z: '', left: 7.2, before: 8, lines: [[T('ได้รับสำเนาบันทึกการตรวจค้นนี้ไว้แล้ว')], [T('(ลงชื่อ)'), V('', 7), T('เจ้าบ้านหรือผู้ครอบครองสถานที่')],
+      [T('('), V('', 14), T(')')], [V('', 4), T('/'), V('', 6), T('/'), V('', 4)]] });
+    const sig = (label, left, before) => P([T('(ลงชื่อ)'), V('', 22), T(label)], { left: left, before: before == null ? 4 : before });
+
+    if (!s92) {
+      P([T('บันทึกการตรวจค้น', { b: true, u: true })], { align: 'center', size: 20, after: 2 });
+      Z('record');
+      P([T('เขียนที่'), V(d.writtenAt, 0)], { fill: true, left: 9.0 });
+      P(d.recordDate ? [T('วันที่'), V(dp.d, 0), T('เดือน'), V(dp.m, 0), T('พ.ศ.'), V(dp.y, 0)] : [T('วันที่'), V('', 4), T('เดือน'), V('', 10), T('พ.ศ.'), V('', 6)], { left: 7.4 });
+      Z('search');
+      const when = d.searchDate ? [V(formThaiDate(d.searchDate), 0)].concat(d.searchTime ? [T('เวลา'), V(formClock(d.searchTime), 0), T('น.')] : [])
+        : [V('', 14), T('เวลา'), V(formClock(d.searchTime), 6), T('น.')];
+      Z('officers');
+      P([T('บันทึกนี้แสดงว่า วันนี้')].concat(when, [T('พนักงานเจ้าหน้าที่ประกอบด้วย')], officers.length ? [V(formThaiList(officers), 0)] : [V('', 20)]),
+        { first: FORM_FIRST_CM, before: 6, fill: true, align: 'both' });
+      if (!officers.length) lines('', false, 2);
+      Z('search');
+      const place = d.searchPlace;
+      const placeSegs = addr(place, false);
+      P([T('ได้มาขอทำการตรวจค้น')].concat(placeSegs, [T('โดยมี')], NV(d.occupantName), [T('เป็นเจ้าของบ้านหรือผู้ดูแลแทนเจ้าของบ้าน  เนื่องจาก')]), { fill: true, align: 'both' });
+      lines(d.reason, false, 3);
+      P([T('พนักงานเจ้าหน้าที่ชุดดังกล่าวได้พบ')].concat(NV(d.metName), d.metRole ? [T('ซึ่งเป็น'), V(d.metRole, 0)] : [T('ซึ่งเป็น'), V('', 14)], [T('พนักงานเจ้าหน้าที่ได้แสดงตัว และชี้แจงวัตถุประสงค์ต่อ')],
+        NV(d.metName), [T('เข้าใจในวัตถุประสงค์ของพนักงานเจ้าหน้าที่แล้ว จึงเป็นผู้นำทำการตรวจค้น ซึ่งก่อนลงมือทำการตรวจค้นพนักงานเจ้าหน้าที่ทุกคนได้แสดงความบริสุทธิ์ให้')],
+        NV(d.metName), [T('ดูเป็นที่พอใจแล้ว จึงเริ่มทำการตรวจค้น')]), { align: 'both' });
+      P([T('ผลการตรวจค้นปรากฏว่า')], { first: FORM_FIRST_CM, fill: !d.result });
+      Z('result');
+      lines(d.result, false, 2);
+      Z('search');
+      P([T('เสร็จสิ้นการตรวจค้นเวลา'), V(formClock(d.searchEndTime), 8), T('น. หลังการตรวจค้นพนักงานเจ้าหน้าที่ได้แสดงความบริสุทธิ์ให้')].concat(NV(d.metName), [T('ดูจนเป็นที่พอใจอีกครั้งหนึ่ง')]),
+        { first: FORM_FIRST_CM, align: 'both' });
+      fixed('อนึ่ง ในการตรวจค้นครั้งนี้ พนักงานเจ้าหน้าที่ได้ปฏิบัติอย่างสุภาพ มิได้ทำการขู่เข็ญ บังคับ หรือกระทำประการหนึ่งประการใดอันเป็นการประทุษร้ายแก่กายหรือจิตใจต่อผู้หนึ่งผู้ใด อีกทั้งมิได้ทำให้ทรัพย์สินอื่นใดเสียหาย สูญหาย เสื่อมค่าหรือไร้ประโยชน์แต่ประการใด', true);
+      P([T('ได้อ่านบันทึกนี้ให้')].concat(NV(d.metName), [T('ฟังแล้วรับว่าเข้าใจข้อความในบันทึกนี้ดีและถูกต้องเป็นความจริงทุกประการ  จึงลงลายมือชื่อไว้เป็นหลักฐาน')]), { first: FORM_FIRST_CM, align: 'both' });
+      // ลงชื่อ 2 คอลัมน์: เจ้าบ้าน + ผู้ตรวจค้น ... + ผู้ตรวจค้น/บันทึก/อ่าน (อย่างน้อย 4 ช่องตามแบบ)
+      Z('officers');
+      const cell = (label, name) => [[T('(ลงชื่อ)'), V('', label.length > 24 ? 6 : 9), T(label)], [T('('), V(name, 14), T(')')]];
+      const cells = [cell('เจ้าบ้านหรือผู้ดูแลแทนเจ้าบ้าน', lead)];
+      (searchers.length ? searchers : [null, null]).forEach(o => cells.push(cell('พนักงานเจ้าหน้าที่ผู้ตรวจค้น', o ? formOfficerName(o) : '')));
+      if (searchers.length === 1) cells.push(cell('พนักงานเจ้าหน้าที่ผู้ตรวจค้น', ''));
+      cells.push(cell('พนักงานเจ้าหน้าที่/บันทึก/อ่าน', rec ? formOfficerName(rec) : ''));
+      for (let i = 0; i < cells.length; i += 2) add({ k: 'row', before: i ? 6 : 12, cells: [cells[i], cells[i + 1] || null] });
+    } else {
+      const right = { left: 10.2 };
+      Z('head');
+      P([T('ป.จ.ว.ข้อ'), V(d.pjwNo, 6), T('เวลา'), V(formClock(d.pjwTime), 6), T('น.')], right);
+      P([T('คดีที่'), V(d.caseNo, 0)], Object.assign({ fill: true }, right));
+      P([T('บัญชีของกลางลำดับที่'), V(d.exhibitNo, 0)], Object.assign({ fill: true }, right));
+      P([T('บันทึกการตรวจค้นโดยไม่มีหมายค้น ตาม ป.วิ.อาญา ม.92(4)', { b: true })], { align: 'center', size: 18, before: 6, after: 4 });
+      Z('record');
+      P([T('สถานที่ทำบันทึก'), V(d.recordPlace, 0)], { fill: true });
+      P([T('วัน/เดือน/ปี ที่บันทึก'), V(formThaiDate(d.recordDate), 0)], { fill: true });
+      Z('search');
+      P(dateTime('วัน/เดือน/ปี ที่ตรวจค้น', d.searchDate, d.searchTime), { fill: true });
+      P([T('สถานที่ตรวจค้น')].concat(addr(d.searchPlace, false)), { fill: true, align: 'both' });
+      P([T('นามเจ้าพนักงานตำรวจที่ทำการจับกุม')], { align: 'both' });
+      Z('officers');
+      lines(officerSentences, false, 2);
+      fixed('ได้ร่วมกันตรวจค้นสถานที่ดังกล่าวข้างต้น เนื่องจากมีพยานหลักฐานตามสมควรว่าทรัพย์ที่มีไว้เป็นความผิด หรือได้มาโดยการกระทำความผิด หรือได้ใช้หรือมีไว้เพื่อจะใช้ในการกระทำความผิด หรืออาจใช้เป็นพยานหลักฐานพิสูจน์การกระทำความผิด ได้ซ่อนอยู่หรืออยู่ในนั้น  และมีเหตุอันควรเชื่อว่าหากเนิ่นช้ากว่าจะเอาหมายค้นมาได้ ทรัพย์นั้นจะถูกโยกย้ายหรือทำลายเสียก่อน โดยมี(ระบุชื่อ นามสกุล อายุ ที่อยู่ของผู้ครอบครองหรือผู้นำการตรวจค้น)', true);
+      Z('search');
+      lines([d.occupantName, d.occupantInfo].filter(Boolean).join(' '), false, 2);
+      P([T('ผลการตรวจค้นปรากฏว่า....(พบหรือไม่พบทรัพย์ตามเหตุที่เข้าตรวจค้นโดยไม่มีหมายค้น ถ้าพบให้ระบุว่าพบทรัพย์ตามเหตุที่เข้าตรวจค้น ซึ่งมีรายละเอียดตามบัญชีทรัพย์ที่แนบท้ายบันทึกการตรวจค้น)')], { align: 'both' });
+      Z('result');
+      lines(d.result, false, 2);
+      Z('search');
+      P([T('เสร็จสิ้นการตรวจค้น เวลา'), V(formClock(d.searchEndTime), 8), T('น.')]);
+      fixed('อนึ่งในการตรวจค้นครั้งนี้ เจ้าพนักงานตำรวจผู้ตรวจค้นมิได้ทำให้ทรัพย์สินของผู้ใดเสียหาย สูญหาย หรือเสื่อมค่าแต่ประการใด และมิได้เอาทรัพย์สินของผู้หนึ่งผู้ใดมาเป็นประโยชน์ของตนเองแต่อย่างใด', true);
+      fixed('ได้อ่านบันทึกนี้ให้ผู้นำการตรวจค้นฟังแล้ว รับว่าถูกต้องและได้มอบสำเนาบันทึกการตรวจค้นกับบัญชีทรัพย์ (ถ้ามี) ให้ผู้นำการตรวจค้นไว้แล้ว จึงให้ลงชื่อไว้เป็นหลักฐาน', true);
+      Z('officers');
+      sig('เจ้าบ้านหรือผู้ครอบครอง/ผู้นำการตรวจค้น', 3.0, 8);
+      sig('ผู้ตรวจค้น/บันทึก/อ่าน', 3.0);
+      P([T('ตำแหน่ง'), V(rec ? rec.position : '', 22)], { left: 3.0 });
+      for (let i = 0; i < Math.max(3, searchers.length); i++) sig('ผู้ตรวจค้น', 3.0);
+      copyBox();
+    }
+
+    // หน้าบัญชีทรัพย์ (แบบพิมพ์คนละเลข)
+    page(t.listFooter, d.footerRight);
+    Z('');
+    P([T('บัญชีทรัพย์ประกอบบันทึกการตรวจค้น', { b: true })], { align: 'center', size: 18 });
+    if (s92) P([T('โดยไม่มีหมายค้น ตาม ป.วิ.อาญา ม.92 (4)', { b: true })], { align: 'center', size: 18 });
+    Z('items');
+    add({ k: 'table', before: 6, minRows: 14, cols: FORM_ITEM_COLS.map(c => ({ label: c[1], w: c[2] })),
+      rows: d.items.map((it, i) => FORM_ITEM_COLS.map(c => (c[0] === 'no' ? String(i + 1) : it[c[0]] || ''))) });
+    Z('warrant');
+    if (!s92) {
+      const wp = formDateParts(d.warrantDate);
+      P([T('ข้าฯ ขอรับรองว่าทรัพย์ตามรายการดังกล่าวข้างต้น เป็นทรัพย์ที่ผู้ตรวจค้นพบและยึดไว้ตามบันทึกการตรวจค้นและหมายค้นของศาล'), V(d.warrantCourt, 10),
+        T('ที่'), V(d.warrantNo, 10), T('ลงวันที่'), V(wp.d, 4), T('เดือน'), V(wp.m, 8), T('พ.ศ.'), V(wp.y, 5), T('จริง')], { first: FORM_FIRST_CM, align: 'both', before: 6 });
+      P([T('อ่านให้ฟังแล้วรับว่าถูกต้อง จึงให้ลงชื่อไว้เป็นหลักฐาน')], { left: 3.5, before: 6 });
+      sig('ผู้ครอบครอง/ผู้นำการตรวจค้น', 3.5, 12);
+      sig('ผู้ตรวจค้น/บันทึก/อ่าน', 3.5, 12);
+      sig('ผู้ตรวจค้น', 3.5, 12);
+      P([T('(ลงชื่อ)'), V('', 16), T('พยาน(ถ้ามี) (ลงชื่อ)'), V('', 16), T('พยาน(ถ้ามี)')], { before: 12 });
+    } else {
+      fixed('ข้าฯ ขอรับรองว่าทรัพย์ตามรายการดังกล่าวข้างต้น เป็นทรัพย์ที่ผู้ตรวจค้นพบและยึดไว้ตามบันทึกการตรวจค้นจริง', true);
+      P([T('อ่านให้ฟังแล้วรับว่าถูกต้อง จึงให้ลงชื่อไว้เป็นหลักฐาน')], { left: FORM_FIRST_CM, before: 6 });
+      sig('ผู้ครอบครอง/ผู้นำการตรวจค้น', FORM_FIRST_CM, 12);
+      sig('ผู้ตรวจค้น/บันทึก/อ่าน', FORM_FIRST_CM, 12);
+      sig('ผู้ตรวจค้น', FORM_FIRST_CM, 12);
+    }
+    copyBox();
+  }
+</script>

@@ -1,0 +1,431 @@
+<script>
+  /* ================= ทะเบียนบัญชี (ด่านเส้นทางการเงิน) =================
+     ทุกบัญชีในคดีรวมตารางเดียว: สถานะขอข้อมูล + ไฟล์ Statement (ดิบ/คลีน) + ยอด
+     เลือกหลายบัญชีเพื่อเปลี่ยนสถานะพร้อมกัน หรือดาวน์โหลดไฟล์รวมเป็น .zip */
+  const Register = { caseId: '', data: null, selected: new Set(), state: { q: '', sort: 'status', dir: 1, filters: {} }, loading: false };
+
+  function daysBetween(fromKey, toKey) {
+    if (!fromKey || !toKey) return null;
+    const p = k => new Date(Number(k.slice(0, 4)), Number(k.slice(5, 7)) - 1, Number(k.slice(8, 10)));
+    return Math.round((p(toKey) - p(fromKey)) / 86400000);
+  }
+
+  async function renderRegisterPane(force) {
+    const detail = Cases.detail;
+    const pane = document.getElementById('registerPane');
+    if (!detail.canSeeBait) {
+      pane.replaceChildren(el('div', 'empty-state', 'ทะเบียนบัญชีมีข้อมูลสายลับ เห็นได้เฉพาะ Admin และทีมของคดีนี้'));
+      return;
+    }
+    const caseId = detail.caseData.caseId;
+    if (!force && Register.data && Register.caseId === caseId && Register.detailRef === detail) return drawRegister();
+    if (!Register.data || Register.caseId !== caseId) pane.replaceChildren(el('div', 'empty-state', 'กำลังโหลดทะเบียนบัญชี...'));
+    try {
+      await ensureRegisterData(force);
+      if (Cases.detail.caseData.caseId !== caseId) return;
+      drawRegister();
+    } catch (error) {
+      pane.replaceChildren(el('div', 'empty-state', String(error && error.message || error)));
+    }
+  }
+
+  // ข้อมูลทะเบียนบัญชี (ใช้ร่วมกับผังสถานะบัญชีในกล่องเครือข่าย) — ข้อมูลคดีโหลดใหม่ = ดึงใหม่
+  async function ensureRegisterData(force) {
+    const caseId = Cases.detail.caseData.caseId;
+    if (!force && Register.data && Register.caseId === caseId && Register.detailRef === Cases.detail) return Register.data;
+    if (Register.loading && Register.loadingCase === caseId && !force) return Register.loading;
+    if (Register.caseId !== caseId) Register.selected = new Set();
+    Register.loadingCase = caseId;
+    Register.loading = callApi('apiGetAccountRegister', caseId).then(result => {
+      Register.loading = null;
+      if (!result || !result.success) throw new Error((result && result.message) || 'โหลดทะเบียนบัญชีไม่สำเร็จ');
+      if (Cases.detail.caseData.caseId === caseId) Object.assign(Register, { caseId, data: result, detailRef: Cases.detail });
+      return result;
+    }, err => { Register.loading = null; throw err; });
+    return Register.loading;
+  }
+
+  /* ---------- ตราธนาคาร (ชุดโลโก้ธนาคารไทย thai-banks-logo บน jsDelivr ปักเวอร์ชัน) — โหลดไม่ได้ = ป้ายอักษรย่อ ---------- */
+  const BANK_LOGO_BASE = 'https://cdn.jsdelivr.net/gh/casperstack/thai-banks-logo@4508cd474030105e5bed1d4070e9c6b5284793b7/icons/';
+  const BANK_LOGO = { KBNK: 'KBANK', KBANK: 'KBANK', BBL: 'BBL', KTB: 'KTB', SCB: 'SCB', TTB: 'TTB', TMB: 'TTB', TBANK: 'TTB', BAY: 'BAY', GSB: 'GSB', GHB: 'GHB',
+    BAAC: 'BAAC', CIMB: 'CIMB', CIMBT: 'CIMB', UOB: 'UOB', UOBT: 'UOB', KKP: 'KKP', LHB: 'LHB', LHBANK: 'LHB', TISCO: 'TISCO', ICBC: 'ICBC', CITI: 'CITI',
+    HSBC: 'HSBC', TCRB: 'TCRB', ISBT: 'IBANK', IBANK: 'IBANK' };
+  function bankLogo(bank, size) {
+    const code = String(bank || '').toUpperCase().replace(/[^A-Z]/g, '');
+    const px = size || 22;
+    const wrap = el('span', 'bank-logo');
+    wrap.style.width = px + 'px';
+    wrap.style.height = px + 'px';
+    wrap.title = (typeof bankLabelText === 'function' ? bankLabelText(bank) : '') || bank || 'ไม่ทราบธนาคาร';
+    const fallback = () => { wrap.classList.add('is-text'); wrap.replaceChildren(document.createTextNode((code || '?').slice(0, 4))); };
+    if (!BANK_LOGO[code]) { fallback(); return wrap; }
+    const img = el('img');
+    img.alt = code;
+    img.loading = 'lazy';
+    img.referrerPolicy = 'no-referrer';
+    img.src = BANK_LOGO_BASE + BANK_LOGO[code] + '.png';
+    img.addEventListener('error', fallback);
+    wrap.append(img);
+    return wrap;
+  }
+
+  /* ---------- สถานะงานภาคสนามของบัญชี: จุดเงินสด (ATM / ADM / สาขา / อื่นๆ) + การสั่งลงพื้นที่ดูกล้อง ---------- */
+  // tone: todo = ยังไม่สั่ง · wait = สั่งแล้ว รอผล · ok = ตรวจแล้วครบ · off = ไม่มี
+  function accountFieldStatus(a, node) {
+    const tasks = (Cases.detail && Cases.detail.tasks) || [];
+    const prefix = 'CNV:' + a.accountId + ':';
+    const cnv = {};
+    tasks.forEach(t => { if (t.playbookCode && t.playbookCode.indexOf(prefix) === 0 && t.status !== 'ยกเลิก') cnv[t.playbookCode.slice(prefix.length)] = t; });
+    const groups = { atm: [], adm: [], branch: [], other: [] };
+    registerCashPoints(a).forEach(c => {
+      const k = String(c.kind || '').toUpperCase();
+      const g = k === 'ATM' ? 'atm' : /ADM|CDM/.test(k) ? 'adm' : k === 'BRANCH' ? 'branch' : 'other';
+      groups[g].push({ key: c.key, label: (g === 'branch' ? 'สาขา ' : 'ตู้ ' + k + ' ') + (c.machine || c.place || ''), count: c.count, sum: c.sum, task: cnv[c.key] || null, raw: c });
+    });
+    ((node && node.otherDest) || []).forEach(d => {
+      const key = convertKey('M', d.type, (d.label || '') + '|' + (d.place || ''));
+      groups.other.push({ key, label: d.label || 'ปลายทางอื่น', count: Number(d.count) || 0, sum: Number(d.amount) || 0, task: cnv[key] || null, raw: { kind: String(d.type || 'OTHER').toUpperCase(), label: d.label, place: d.place, count: d.count, sum: d.amount } });
+    });
+    const tone = list => !list.length ? 'off' : list.every(p => p.task && p.task.status === 'เสร็จสิ้น') ? 'ok' : list.some(p => p.task) ? 'wait' : 'todo';
+    const all = [].concat(groups.atm, groups.adm, groups.branch, groups.other);
+    const ordered = all.filter(p => p.task).length, done = all.filter(p => p.task && p.task.status === 'เสร็จสิ้น').length;
+    return { groups, all, tone: { atm: tone(groups.atm), adm: tone(groups.adm), branch: tone(groups.branch), other: tone(groups.other), field: tone(all) }, ordered, done };
+  }
+
+  const FIELD_TONE_TEXT = { todo: 'ยังไม่สั่งลงพื้นที่', wait: 'สั่งลงพื้นที่แล้ว รอผล', ok: 'ลงพื้นที่ตรวจแล้ว', off: 'ไม่มี' };
+  const FIELD_KIND = { atm: ['fa-money-bill-wave', 'ถอนเงินสดตู้ ATM'], adm: ['fa-piggy-bank', 'ฝาก/ถอนผ่านตู้ ADM/CDM'], branch: ['fa-building-columns', 'ทำธุรกรรมที่สาขา'], other: ['fa-coins', 'จุดเปลี่ยนสภาพเงินอื่น (ทอง คริปโต ร้านค้า)'] };
+
+  // ไอคอนสถานะเล็ก (ใช้ในผังและตาราง)
+  function statusIcon(icon, tone, title, count) {
+    const s = el('span', 'st-ic is-' + tone);
+    s.append(el('i', 'fas ' + icon));
+    if (count !== undefined && count !== null && count !== '') s.append(el('small', '', String(count)));
+    s.title = title;
+    s.setAttribute('aria-label', title);
+    return s;
+  }
+
+  function requestStatusIcon(a, today) {
+    const st = a.requestStatus || 'ยังไม่ขอ';
+    if (st === 'ได้รับข้อมูลแล้ว') return statusIcon('fa-circle-check', 'ok', 'ได้รับข้อมูลแล้ว' + (a.receivedDate ? ' ' + formatThaiDate(a.receivedDate) : ''));
+    if (st === 'ขอแล้ว รอผล') {
+      const days = daysBetween(a.requestDate, today || (Register.data && Register.data.today));
+      return statusIcon('fa-hourglass-half', days > 14 ? 'late' : 'wait', 'ขอแล้ว รอผล' + (a.requestDate ? ' ตั้งแต่ ' + formatThaiDate(a.requestDate) : '') + (days !== null ? ' (' + days + ' วัน)' : '') + (days > 14 ? ' — เกิน 14 วัน' : ''), days !== null ? days + 'ว' : '');
+    }
+    return statusIcon('fa-circle-minus', 'todo', 'ยังไม่ขอข้อมูล');
+  }
+
+  function personStatusIcon(a) {
+    const persons = (Field.data && Field.data.persons || []).filter(p => p.accountIds.includes(a.accountId));
+    const isCompany = /บริษัท|บจก|หจก|จำกัด|co\.|ltd/i.test(a.accountName || '');
+    return persons.length
+      ? statusIcon(isCompany ? 'fa-building' : 'fa-user-check', 'ok', 'มีข้อมูลบุคคล/นิติบุคคลแล้ว: ' + persons.map(p => p.fullName).join(', '), persons.length > 1 ? persons.length : '')
+      : statusIcon(isCompany ? 'fa-building' : 'fa-user', 'off', 'ยังไม่ได้กรอกข้อมูลบุคคล/นิติบุคคลของบัญชีนี้');
+  }
+
+  // แถวไอคอนสถานะของบัญชี: ขอข้อมูล · บุคคล · ATM · ADM · สาขา · อื่นๆ · ลงพื้นที่/กล้อง
+  function accountStatusIcons(a, node, opts) {
+    const o = opts || {};
+    const row = el('span', 'st-row');
+    if (!o.noRequest) row.append(requestStatusIcon(a));
+    if (!o.noPerson) row.append(personStatusIcon(a));
+    const fs = accountFieldStatus(a, node);
+    Object.keys(FIELD_KIND).forEach(k => {
+      const list = fs.groups[k];
+      if (!list.length) return;
+      row.append(statusIcon(FIELD_KIND[k][0], fs.tone[k], FIELD_KIND[k][1] + ' ' + list.length + ' จุด — ' + FIELD_TONE_TEXT[fs.tone[k]], list.length));
+    });
+    if (fs.all.length) row.append(statusIcon('fa-video', fs.tone.field, 'ลงพื้นที่ดูกล้องที่เกิดเหตุ: สั่งแล้ว ' + fs.ordered + '/' + fs.all.length + ' จุด · ตรวจแล้ว ' + fs.done + ' — ' + FIELD_TONE_TEXT[fs.tone.field], fs.done + '/' + fs.all.length));
+    return row;
+  }
+
+  function drawRegister() {
+    const pane = document.getElementById('registerPane');
+    const accounts = Register.data.accounts;
+    const today = Register.data.today;
+    // ลบบัญชีที่หายไปออกจากที่เลือกไว้
+    const ids = new Set(accounts.map(a => a.accountId));
+    Register.selected.forEach(id => { if (!ids.has(id)) Register.selected.delete(id); });
+
+    const parts = [registerHead(accounts, today), registerDashboard(accounts, today), registerToolbar()];
+    const tableHost = el('section', 'sheet sheet-table');
+    parts.push(tableHost);
+    pane.replaceChildren(...parts);
+    buildRegisterTable(tableHost, accounts, today);
+    updateRegisterToolbar();
+  }
+
+  function registerHead(accounts, today) {
+    const head = el('div', 'page-head mb-2');
+    const icon = el('span', 'page-icon');
+    icon.append(el('i', 'fas fa-table-list'));
+    const title = el('div', 'me-auto');
+    const received = accounts.filter(a => a.requestStatus === 'ได้รับข้อมูลแล้ว').length;
+    title.append(el('h2', 'page-title', 'ทะเบียนบัญชี'),
+      el('div', 'page-sub', accounts.length + ' บัญชี · ได้ข้อมูลแล้ว ' + received + ' · ชี้สัญลักษณ์เพื่อดูคำอธิบาย · ผังสถานะ + เครือข่าย อยู่ด่าน 5 "วิเคราะห์บุคคลและสถานที่"'));
+    head.append(icon, title);
+    return head;
+  }
+
+  function registerDashboard(accounts, today) {
+    const statusCount = s => accounts.filter(a => a.requestStatus === s).length;
+    const waiting = accounts.filter(a => a.requestStatus === 'ขอแล้ว รอผล' && (daysBetween(a.requestDate, today) || 0) > 14).length;
+    const rawFiles = accounts.reduce((n, a) => n + a.statements.filter(s => s.raw).length, 0);
+    const cleanFiles = accounts.reduce((n, a) => n + a.statements.filter(s => s.cleansed).length, 0);
+    const tiles = [
+      ['fa-circle', 'ยังไม่ขอ', statusCount('ยังไม่ขอ'), 'slate'],
+      ['fa-hourglass-half', 'ขอแล้ว รอผล', statusCount('ขอแล้ว รอผล'), 'amber'],
+      ['fa-circle-check', 'ได้รับข้อมูลแล้ว', statusCount('ได้รับข้อมูลแล้ว'), 'green'],
+      ['fa-triangle-exclamation', 'ขอเกิน 14 วัน ยังไม่ได้ผล', waiting, waiting ? 'red' : 'slate'],
+      ['fa-file-lines', 'ไฟล์ Statement (ดิบ/คลีน)', rawFiles + '/' + cleanFiles, 'blue']
+    ];
+    const grid = el('div', 'reg-dash');
+    tiles.forEach(([ic, label, value, tone]) => {
+      const tile = el('div', 'reg-tile tone-' + tone);
+      const i = el('span', 'reg-tile-ic');
+      i.append(el('i', 'fas ' + ic));
+      const body = el('div', 'min-w-0');
+      body.append(el('div', 'reg-tile-num', String(value)), el('div', 'reg-tile-label', label));
+      tile.append(i, body);
+      grid.append(tile);
+    });
+    return grid;
+  }
+
+  function registerToolbar() {
+    const bar = el('div', 'reg-toolbar');
+    const info = el('span', 'small text-secondary me-auto');
+    info.id = 'regSelInfo';
+    bar.append(info);
+    if (Cases.detail.caseData.isMember) {
+      bar.append(
+        actionButton('btn-sm btn-outline-light reg-sel-btn', 'fa-hourglass-half', 'ทำเครื่องหมาย "ขอแล้ว รอผล"', () => bulkRegisterStatus('ขอแล้ว รอผล')),
+        actionButton('btn-sm btn-outline-light reg-sel-btn', 'fa-circle-check', 'ทำเครื่องหมาย "ได้รับข้อมูลแล้ว"', () => bulkRegisterStatus('ได้รับข้อมูลแล้ว')),
+        actionButton('btn-sm btn-outline-light reg-sel-btn', 'fa-file-zipper', 'ดาวน์โหลดไฟล์ที่เลือก (.zip)', downloadSelectedFiles));
+    }
+    if (Cases.detail.canSeeBait) {
+      bar.append(actionButton('btn-sm btn-outline-light', 'fa-file-excel', 'ไฟล์สรุปวิเคราะห์ภาพรวม (.xlsx)', downloadCaseSummaryFile));
+    }
+    return bar;
+  }
+
+  function updateRegisterToolbar() {
+    const info = document.getElementById('regSelInfo');
+    const n = Register.selected.size;
+    if (info) info.textContent = n ? 'เลือก ' + n + ' บัญชี' : 'ติ๊กบัญชีเพื่อเปลี่ยนสถานะหรือดาวน์โหลดไฟล์พร้อมกัน';
+    document.querySelectorAll('.reg-sel-btn').forEach(b => b.disabled = !n);
+  }
+
+  // ตารางอ้างอิงคู่กับผังสถานะ: คอลัมน์น้อย ใช้สัญลักษณ์ (ชี้เพื่อดูคำอธิบาย)
+  function buildRegisterTable(host, accounts, today) {
+    const sel = Register.selected;
+    const member = Cases.detail.caseData.isMember;
+    const sum = (a, k) => a.statements.reduce((m, s) => m + (s[k] || 0), 0);
+    const money = v => Number(v || 0).toLocaleString('th-TH', { maximumFractionDigits: 0 });
+    const nodeOf = a => (MoneyChart.data.caseChart ? MoneyChart.data.caseChart.nodes.find(n => n.id === a.accountId) : null);
+    const iconBtn = (ic, title, fn, cls) => {
+      const b = actionButton('btn btn-sm ' + (cls || 'btn-outline-light') + ' reg-ic-btn', ic, '', ev => { ev.stopPropagation(); fn(); });
+      b.title = title;
+      b.setAttribute('aria-label', title);
+      return b;
+    };
+    const columns = [
+      { key: 'sel', label: '', noSort: true,
+        render: a => {
+          const cb = Object.assign(el('input', 'form-check-input'), { type: 'checkbox', checked: sel.has(a.accountId) });
+          cb.setAttribute('aria-label', 'เลือกบัญชี ' + a.accountNoText);
+          cb.addEventListener('change', () => { if (cb.checked) sel.add(a.accountId); else sel.delete(a.accountId); updateRegisterToolbar(); });
+          cb.addEventListener('click', ev => ev.stopPropagation());
+          return cb;
+        } },
+      { key: 'acc', label: 'บัญชี', wrap: true, get: a => (a.bank || '') + ' ' + (a.accountNoText || a.accountNo) + ' ' + (a.accountName || ''),
+        render: a => {
+          const w = el('div', 'reg-acc');
+          const top = el('div', 'd-flex align-items-center gap-2');
+          top.append(bankLogo(a.bank, 22), el('span', 'font-monospace fw-bold text-nowrap', a.accountNoText || a.accountNo));
+          const sus = a.statements.reduce((m, s) => m + (s.suspectCount || 0), 0);
+          if (sus) { const b = statusIcon('fa-triangle-exclamation', 'late', 'ความผิดปกติ ' + sus + ' รายการ — กดดู', sus); b.classList.add('is-click'); b.addEventListener('click', ev => { ev.stopPropagation(); showAccountSuspects(a); }); top.append(b); }
+          w.append(top, el('div', 'small text-truncate reg-name', a.accountName || 'ไม่ทราบชื่อ'));
+          const meta = [(a.roles || []).join(', '), a.level ? 'แถว ' + a.level : ''].filter(Boolean).join(' · ');
+          if (meta) w.append(el('div', 'small text-secondary text-truncate', meta));
+          return w;
+        } },
+      { key: 'status', label: 'ขอข้อมูล', filter: true, get: a => a.requestStatus,
+        render: a => {
+          const w = el('div', 'd-flex align-items-center gap-1');
+          w.append(requestStatusIcon(a, today));
+          if (member) {
+            const s = el('select', 'form-select form-select-sm reg-status qs-' + statusTone(a.requestStatus));
+            s.setAttribute('aria-label', 'สถานะขอข้อมูล ' + a.accountNoText);
+            Register.data.requestStatuses.forEach(st => { const o = el('option', '', st === 'ได้รับข้อมูลแล้ว' ? 'ได้ข้อมูล' : st === 'ขอแล้ว รอผล' ? 'รอผล' : 'ยังไม่ขอ'); o.value = st; o.selected = st === a.requestStatus; s.append(o); });
+            s.addEventListener('click', ev => ev.stopPropagation());
+            s.addEventListener('change', () => bulkRegisterStatus(s.value, [a.accountId]));
+            w.append(s);
+          }
+          return w;
+        } },
+      { key: 'stm', label: 'STM', filter: true, get: a => (a.statements.length ? 'มี' : 'ยังไม่มี'),
+        render: a => {
+          if (!a.statements.length) return statusIcon('fa-file-circle-xmark', 'off', 'ยังไม่มีไฟล์ Statement');
+          const w = el('div', 'd-flex flex-wrap gap-1');
+          a.statements.forEach(s => {
+            const t = (s.dateFrom || '') + (s.dateTo && s.dateTo !== s.dateFrom ? ' – ' + s.dateTo : '') + ' · ' + (s.rows || 0) + ' รายการ';
+            if (s.raw) { const b = iconBtn('fa-file-excel', 'ไฟล์ดิบ ' + t, () => viewAttachment({ attachmentId: s.raw.id })); w.append(b); }
+            if (s.cleansed) { const b = iconBtn('fa-file-circle-check', 'ไฟล์ที่วิเคราะห์แล้ว ' + t, () => viewAttachment({ attachmentId: s.cleansed.id })); w.append(b); }
+          });
+          return w;
+        } },
+      { key: 'money', label: 'เข้า / ออก', align: 'end', get: a => sum(a, 'totalIn'),
+        render: a => {
+          if (!a.statements.length) return el('span', 'text-secondary', '-');
+          const w = el('div', 'small text-nowrap text-end');
+          w.append(el('div', 'text-success', '↓ ' + money(sum(a, 'totalIn'))), el('div', 'text-danger', '↑ ' + money(sum(a, 'totalOut'))));
+          return w;
+        } },
+      { key: 'cash', label: 'จุดเงินสด / ลงพื้นที่', filter: true, get: a => FIELD_TONE_TEXT[accountFieldStatus(a, nodeOf(a)).tone.field],
+        render: a => {
+          const fs = accountFieldStatus(a, nodeOf(a));
+          if (!fs.all.length) return el('span', 'text-secondary small', '-');
+          const w = el('div', 'd-flex flex-wrap align-items-center gap-1');
+          w.append(accountStatusIcons(a, nodeOf(a), { noRequest: true, noPerson: true }));
+          const todo = fs.all.filter(p => !p.task);
+          if (member && todo.length) w.append(iconBtn('fa-paper-plane', 'สั่งลงพื้นที่ดูกล้อง ' + todo.length + ' จุดที่ยังไม่สั่ง', () => registerOrderCctv(a, todo.map(p => Object.assign({}, p.raw, { key: p.key }))), 'btn-outline-warning'));
+          return w;
+        } },
+      { key: 'person', label: 'บุคคล', filter: true, get: a => ((Field.data && Field.data.persons || []).some(p => p.accountIds.includes(a.accountId)) ? 'มีแล้ว' : 'ยังไม่มี'),
+        render: a => {
+          const ic = personStatusIcon(a);
+          if (!member) return ic;
+          ic.classList.add('is-click');
+          ic.addEventListener('click', ev => { ev.stopPropagation(); registerAddPerson(a, /บริษัท|บจก|หจก|จำกัด|co\.|ltd/i.test(a.accountName || '')); });
+          return ic;
+        } }
+    ];
+    if (member) {
+      columns.push({ key: 'act', label: '', noSort: true,
+        render: a => iconBtn('fa-location-dot', 'เพิ่มสถานที่ของบัญชีนี้', () => registerAddPlace(a)) });
+    }
+    dataTable(host, {
+      state: Register.state, rows: accounts, columns: columns,
+      empty: 'ยังไม่มีบัญชีในคดี — ได้บัญชีจากการฝาก/ถอนของสายลับ หรือเพิ่มบนผังเส้นเงิน',
+      onRow: a => openRegisterAccount(a)
+    });
+  }
+
+  // เพิ่มบุคคล/บริษัทของบัญชีนี้ (ชื่อเจ้าของบัญชี + ผูกบัญชีให้แล้ว) — ฟอร์มเปิดกลางจอ
+  async function registerAddPerson(a, isCompany) {
+    try {
+      showLoader(true);
+      const d = await ensureFieldData();
+      showLoader(false);
+      const linked = d.persons.find(p => p.accountIds.includes(a.accountId));
+      if (linked) return openFieldForm('person', linked);
+      openFieldForm('person', null, '', { fullName: a.accountName || '', role: isCompany ? 'นิติบุคคล / บริษัท' : (a.roles || []).includes('บัญชีม้า') ? 'เจ้าของบัญชีม้า' : 'เจ้าของบัญชี',
+        accountIds: [a.accountId], detail: 'เจ้าของบัญชี ' + [a.bankLabel, a.accountNoText].filter(Boolean).join(' ') });
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // เพิ่มสถานที่ของบัญชีนี้ (ATM / สาขา / จุดเปลี่ยนสภาพเงิน เช่น ร้านทอง ร้านค้า) — เลือกประเภทในฟอร์ม
+  async function registerAddPlace(a) {
+    const choice = await Swal.fire({ title: 'เพิ่มสถานที่ของบัญชีนี้', input: 'select', inputValue: 'จุดกดเงิน ATM/ADM',
+      inputOptions: { 'จุดกดเงิน ATM/ADM': 'จุดกดเงิน ATM/ADM', 'สาขาธนาคาร / ถอนเงินสด': 'สาขาธนาคาร / ถอนเงินสด',
+        'จุดเปลี่ยนสภาพเงิน (คริปโต/ทอง/ร้านค้า)': 'จุดเปลี่ยนสภาพเงิน (ทอง / ซื้อสินค้า / คริปโต)', 'ที่พัก / ที่อยู่ผู้ต้องหา': 'ที่อยู่เจ้าของบัญชี', 'สถานที่อื่น': 'สถานที่อื่น' },
+      showCancelButton: true, confirmButtonText: 'ต่อไป', cancelButtonText: 'ยกเลิก' });
+    if (!choice.isConfirmed) return;
+    try {
+      showLoader(true);
+      await ensureFieldData();
+      showLoader(false);
+      openFieldForm('place', null, choice.value, { type: choice.value, accountIds: [a.accountId], personIds: [],
+        detail: 'เกี่ยวข้องกับบัญชี ' + [a.bankLabel, a.accountNoText, a.accountName].filter(Boolean).join(' ') });
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // จุดถอนเงินสด (ATM/สาขา) ของบัญชีจาก Statement ทุกไฟล์ — ใช้สั่งเก็บภาพกล้องวงจรปิด
+  function registerCashPoints(a) {
+    const map = {};
+    a.statements.forEach(s => (s.cash || []).forEach(c => {
+      const key = convertKey(c.kind, c.machine, c.place);
+      const p = map[key] || (map[key] = { key: key, kind: c.kind, machine: c.machine || '', place: c.place || '', label: c.machine ? 'เครื่อง ' + c.machine : '', count: 0, sum: 0, first: c.first, last: c.last });
+      p.count += c.count || 0;
+      p.sum += c.sum || 0;
+    }));
+    return Object.values(map).sort((x, y) => y.sum - x.sum);
+  }
+
+  // สั่งฝ่ายสืบสวนเก็บภาพกล้องวงจรปิด/ข้อมูลตู้ ทุกจุดถอนเงินของบัญชีนี้ (งานไปรอในด่านพิสูจน์ทราบบุคคล ไม่สั่งซ้ำจุดเดิม)
+  async function registerOrderCctv(a, cash) {
+    const ok = await Swal.fire({ icon: 'question', title: 'สั่งเก็บภาพกล้องวงจรปิด ' + cash.length + ' จุด?',
+      html: cash.slice(0, 8).map(c => '• ' + (c.kind === 'BRANCH' ? 'สาขา ' : 'ตู้ ' + c.kind + ' ') + escapeHtml(c.machine || c.place || '') + ' — ' + c.count + ' ครั้ง').join('<br>') + (cash.length > 8 ? '<br>…' : '') +
+        '<div class="small text-secondary mt-2">งานไปรอฝ่ายสืบสวนในด่าน 5 บุคคล/สถานที่ · ทำหนังสือขอภาพได้ที่หน้า "หนังสือขอข้อมูล"</div>',
+      showCancelButton: true, confirmButtonText: 'สั่งการ', cancelButtonText: 'ยกเลิก' });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiCreateConversionTasks', Cases.detail.caseData.caseId, a.accountId, cash);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'สั่งการไม่สำเร็จ');
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2600, showConfirmButton: false, title: res.message });
+      loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function statusTone(status) {
+    return status === 'ได้รับข้อมูลแล้ว' ? 'done' : status === 'ขอแล้ว รอผล' ? 'active' : 'todo';
+  }
+
+  function fileChip(icon, label, file) {
+    const b = actionButton('btn btn-sm btn-outline-light reg-file', icon, label, ev => { ev.stopPropagation(); viewAttachment({ attachmentId: file.id }); });
+    b.title = file.name + (file.size ? ' · ' + Math.round(file.size / 1024) + ' KB' : '');
+    return b;
+  }
+
+  function openRegisterAccount(a) {
+    Flow.accountId = a.accountId;
+    MoneyChart.selected.caseChart = a.accountId;
+    if (Cases.tab === 'accounts' && typeof openAccountFlow === 'function' && MoneyChart.data.caseChart) return openAccountFlow('caseChart', a.accountId);
+    goCase('accounts', { stage: 'ST04' });
+  }
+
+  async function bulkRegisterStatus(status, ids) {
+    const list = ids || [...Register.selected];
+    if (!list.length) return;
+    showLoader(true);
+    try {
+      const result = await callApi('apiSetAccountsRequestStatus', Register.caseId, list, status);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'เปลี่ยนสถานะไม่สำเร็จ');
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1600, showConfirmButton: false, title: result.message });
+      await loadCaseDetail();
+      await renderRegisterPane(true);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function downloadSelectedFiles() {
+    const ids = [];
+    Register.data.accounts.forEach(a => {
+      if (!Register.selected.has(a.accountId)) return;
+      a.statements.forEach(s => { if (s.raw) ids.push(s.raw.id); if (s.cleansed) ids.push(s.cleansed.id); });
+    });
+    if (!ids.length) return Swal.fire({ icon: 'info', title: 'บัญชีที่เลือกยังไม่มีไฟล์ Statement' });
+    showLoader(true);
+    try {
+      const result = await callApi('apiZipCaseFiles', Register.caseId, ids);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'รวมไฟล์ไม่สำเร็จ');
+      const bytes = Uint8Array.from(atob(result.base64), c => c.charCodeAt(0));
+      downloadBlob(new Blob([bytes], { type: result.mimeType }), result.fileName);
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: 'ดาวน์โหลด ' + result.count + ' ไฟล์' });
+    } catch (error) {
+      showError(error);
+    }
+  }
+</script>

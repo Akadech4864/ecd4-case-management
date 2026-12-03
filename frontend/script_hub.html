@@ -1,0 +1,329 @@
+<script>
+  /* ================= คลังเอกสารคดี + คลังตัวอย่าง (Module 8) ================= */
+  const Hub = { caseId: '', data: null, filter: '', loading: false, picker: null, samplePicker: null };
+  const HUB_SOURCE_LABEL = {
+    BAIT_EVENT: 'หลักฐานล่อเล่น',
+    REPORT_EXPORT: 'เอกสารที่ระบบสร้าง'
+  };
+  const HUB_MAX_MB = 10;
+
+  document.addEventListener('DOMContentLoaded', () => {
+    const categories = () => (Hub.data ? Hub.data.categories : ['คำร้องขอหมาย', 'ภาพถ่ายประกอบ', 'แผนที่', 'เอกสารอื่นๆ']);
+    Hub.picker = createFilePicker('hubFiles', 'hubPending', {
+      maxBytes: HUB_MAX_MB * 1024 * 1024, guessCategory: guessCategory, categories: categories,
+      onChange: items => document.getElementById('hubUploadBtn').classList.toggle('d-none', !items.length)
+    });
+    // คลังตัวอย่างอยู่หน้าออกรายงาน (script_reportextras.html)
+  });
+
+  // คำแนะนำไฟล์ตามหมวด (แสดงเหนือช่องอัปโหลดของคลังเอกสาร)
+  function renderHubPhotoGuide() {
+    const host = document.getElementById('hubPhotoGuide');
+    if (!host) return;
+    const box = el('details', 'photo-guide');
+    const summary = el('summary', 'small fw-bold');
+    summary.append(el('i', 'fas fa-camera me-2 text-accent'), document.createTextNode('ควรอัปโหลดไฟล์/ภาพอะไรบ้าง (แยกตามหมวด)'));
+    box.append(summary);
+    Object.keys(PHOTO_GUIDE.docs).filter(cat => cat !== 'รายงานสืบสวน').forEach(cat => {
+      box.append(el('div', 'small fw-bold mt-2', cat));
+      const ul = el('ul', 'photo-guide-list mb-1');
+      PHOTO_GUIDE.docs[cat].forEach(t => ul.append(el('li', '', t)));
+      box.append(ul);
+    });
+    const tips = el('div', 'photo-guide-tips');
+    PHOTO_TIPS.forEach(t => tips.append(el('div', 'small', '• ' + t)));
+    box.append(tips);
+    host.replaceChildren(box);
+  }
+
+  async function loadHubPane(force) {
+    const detail = Cases.detail;
+    // คำแนะนำไฟล์รายหมวดเลิกแสดง (ผังบอก "ยังขาด" ของแต่ละหมวดแล้ว)
+    const list = document.getElementById('hubDocs');
+    if (!detail.canSeeBait) {
+      list.replaceChildren(el('div', 'empty-state', 'เอกสารคดีเห็นได้เฉพาะ Admin และทีมของคดีนี้'));
+      return;
+    }
+    const caseId = detail.caseData.caseId;
+    if (!force && Hub.data && Hub.caseId === caseId) return renderHub();
+    if (Hub.loading === caseId) return;
+    Hub.loading = caseId;
+    if (!Hub.data || Hub.caseId !== caseId) list.replaceChildren(el('div', 'empty-state', 'กำลังโหลดเอกสาร...'));
+    try {
+      const result = await callApi('apiListCaseDocuments', caseId);
+      if (Cases.detail.caseData.caseId !== caseId) return;
+      if (!result || !result.success) {
+        list.replaceChildren(el('div', 'empty-state', result ? result.message : 'โหลดเอกสารไม่สำเร็จ'));
+        return;
+      }
+      Hub.caseId = caseId;
+      Hub.data = result;
+      renderHub();
+      // หน้าออกรายงานเปิดอยู่ = วาดผังใหม่ (คอลัมน์หมายค้นใช้ไฟล์หมายที่ศาลออก)
+      if (Cases.tab === 'report' && Report.view === 'slots' && Report.data && Report.caseId === caseId) renderReportSlots();
+    } catch (error) {
+      list.replaceChildren(el('div', 'empty-state', error && error.message ? error.message : String(error)));
+    } finally {
+      if (Hub.loading === caseId) Hub.loading = false;
+    }
+  }
+
+  function hubCategoryOf(doc) {
+    return HUB_SOURCE_LABEL[doc.refType] || doc.category || 'เอกสารอื่นๆ';
+  }
+
+  function renderHub() {
+    if (!document.getElementById('hubDocs')) return;
+    const docs = Hub.data.docs;
+    const counts = {};
+    docs.forEach(d => { const c = hubCategoryOf(d); counts[c] = (counts[c] || 0) + 1; });
+    const filters = document.getElementById('hubFilters');
+    const chip = (label, value, n) => {
+      const button = el('button', 'filter-chip' + (Hub.filter === value ? '' : ' is-off'), label + ' (' + n + ')');
+      button.type = 'button';
+      button.addEventListener('click', () => { Hub.filter = value; renderHub(); });
+      return button;
+    };
+    // ตัวกรองหมวด = กดหัวคอลัมน์ในผัง (ไม่มีแถวชิปซ้ำ) — แสดงหมวดที่กรองอยู่ + ปุ่มล้าง
+    void chip;
+    filters.replaceChildren(...(Hub.filter ? [el('span', 'small text-secondary me-2', 'แสดงเฉพาะหมวด "' + (HUB_CATEGORY_LABEL[Hub.filter] || Hub.filter) + '" (' + (counts[Hub.filter] || 0) + ' ไฟล์)'),
+      actionButton('btn-sm btn-link link-accent px-0', 'fa-xmark', 'แสดงทุกหมวด', () => { Hub.filter = ''; renderHub(); })] : []));
+    const mapHost = document.getElementById('hubMap');
+    if (mapHost) mapHost.replaceChildren(hubBoxMap(docs));
+    renderDocsWorkTable();
+
+    const shown = docs.filter(d => !Hub.filter || hubCategoryOf(d) === Hub.filter);
+    const list = document.getElementById('hubDocs');
+    list.replaceChildren(...(shown.length ? shown.map(renderHubDoc) : [el('div', 'empty-state', 'ยังไม่มีเอกสาร')]));
+
+
+  }
+
+
+  // ผังกล่องเอกสารคดี: คอลัมน์ละหมวด · กล่องย่อย = ไฟล์ + เอกสารที่ยังขาด (จากงานในคู่มือที่ต้องใช้เอกสารหมวดนั้น)
+  function hubBoxMap(docs) {
+    // หมายที่ศาลออก ("คำร้องขอหมาย") อยู่คอลัมน์หมายค้นของผังรายงาน ไม่แยกหมวดที่นี่
+    const cats = (Hub.data.categories || []).filter(c => c !== COURT_WARRANT_CAT);
+    docs.forEach(d => { const c = hubCategoryOf(d); if (!cats.includes(c) && c !== COURT_WARRANT_CAT) cats.push(c); });
+    const tasks = (Cases.detail.tasks || []).filter(t => String(t.action || '').indexOf('docs:') === 0 && t.status !== 'ยกเลิก');
+    const cfg = {
+      id: 'docs', rerender: renderHub, flat: true,
+      start: { icon: 'fa-folder-open', title: 'เอกสารคดี', sub: docs.filter(d => hubCategoryOf(d) !== COURT_WARRANT_CAT).length + ' ไฟล์' },
+      columns: cats.map((cat, i) => {
+        const files = docs.filter(d => hubCategoryOf(d) === cat);
+        const need = tasks.filter(t => t.action.slice(5) === cat);
+        const missing = need.filter(t => t.status !== 'เสร็จสิ้น');
+        const items = missing.map(t => ({
+          state: t.status === 'รอขั้นก่อนหน้า' ? 'locked' : 'missing', name: 'ยังขาด: ' + t.taskName,
+          sub: stageShort(t.stageCode) + ' · ' + (t.assigneeName || 'ยังไม่มอบหมาย'),
+          onClick: () => goCase('stage', { stage: t.stageCode || '', task: t.taskId }), guide: () => taskGuide(t)
+        })).concat(files.map(d => ({
+          state: d.textStatus === 'อ่านแล้ว' || d.refType === 'REPORT_EXPORT' ? 'done' : d.textStatus === 'รออ่าน' ? 'active' : 'todo', icon: docIcon(d.mimeType),
+          name: d.fileName, sub: [d.uploadedBy, formatThaiStamp(d.uploadedAt), d.textStatus === 'อ่านแล้ว' ? 'AI อ่านแล้ว' : d.textStatus || ''].filter(Boolean).join(' · '),
+          onClick: () => viewAttachment(d)
+        })));
+        const isCategory = (Hub.data.categories || []).includes(cat);
+        const legacyReport = cat === 'รายงานสืบสวน';
+        return {
+          key: cat, lvl: 'หมวด ' + (i + 1), icon: HUB_CATEGORY_ICON[cat] || 'fa-folder', title: HUB_CATEGORY_LABEL[cat] || cat, done: files.length, total: files.length + missing.length, unit: 'ไฟล์',
+          state: missing.length ? 'missing' : files.length ? 'done' : 'empty', over: missing.length ? 'ยังขาด ' + missing.length : '',
+          recent: Hub.filter === cat,
+          onClick: () => { Hub.filter = Hub.filter === cat ? '' : cat; renderHub(); },
+          items,
+          note: legacyReport ? 'ไฟล์เดิมที่ยังไม่นำเข้าเป็นรายงาน — นำเข้าที่หน้าออกรายงาน' : '',
+          add: legacyReport ? { label: 'ไปนำเข้าที่หน้าออกรายงาน', onClick: () => goCase('report') } : Cases.detail.caseData.isMember && isCategory ? { label: 'อัปโหลดในหมวดนี้', onClick: () => {
+            Hub.presetCategory = cat;
+            document.getElementById('hubFiles').click();
+          } } : null
+        };
+      })
+    };
+    return boxMapSection('ผังเอกสารคดี (แยกหมวด)', 'fa-sitemap', 'คอลัมน์ = หมวดเอกสาร · กล่องย่อย = ไฟล์ และเอกสารที่ยังขาด (จากงานในคู่มือ คลิกไปทำได้) · คลิกหัวคอลัมน์ = กรองรายการไฟล์ด้านล่าง · หมายค้นที่ศาลออกอยู่หน้าออกรายงาน', cfg);
+  }
+
+  // ชื่อที่แสดง (ค่าเก็บในชีทคงเดิม): คำร้องขอหมาย = หมายที่ศาลออก (แสดงในคอลัมน์หมายค้น หน้าออกรายงาน)
+  const HUB_CATEGORY_LABEL = { 'คำร้องขอหมาย': 'หมายที่ศาลออก', 'รายงานสืบสวน': 'รายงานที่อัปโหลดไว้เดิม' };
+  const HUB_CATEGORY_ICON = { 'รายงานสืบสวน': 'fa-file-shield', 'คำร้องขอหมาย': 'fa-gavel', 'ภาพถ่ายประกอบ': 'fa-images', 'แผนที่': 'fa-map',
+    'เอกสารอื่นๆ': 'fa-file', 'หลักฐานล่อเล่น': 'fa-user-secret', 'เอกสารที่ระบบสร้าง': 'fa-file-export' };
+
+  function renderHubDoc(d) {
+    const card = el('div', 'hub-doc');
+    const top = el('div', 'd-flex align-items-start gap-2');
+    const info = el('div', 'min-w-0 flex-grow-1');
+    const name = el('div', 'fw-bold text-break');
+    name.append(el('i', 'fas ' + docIcon(d.mimeType) + ' me-2 text-secondary'), document.createTextNode(d.fileName));
+    info.append(name, el('div', 'small text-secondary', [hubCategoryOf(d), d.uploadedBy, formatThaiStamp(d.uploadedAt), formatFileSize(d.sizeBytes)].join(' · ')));
+    const actions = el('div', 'd-flex gap-1 flex-shrink-0');
+    actions.append(actionButton('btn-sm btn-outline-light', 'fa-eye', '', () => viewAttachment(d)));
+    if (d.canDelete) actions.append(actionButton('btn-sm btn-outline-danger', 'fa-trash', '', () => deleteHubDoc(d)));
+    top.append(info, actions);
+    card.append(top);
+
+    // สถานะการอ่านเป็นข้อความ
+    const status = el('div', 'd-flex flex-wrap align-items-center gap-2 mt-2');
+    if (d.textStatus === 'อ่านแล้ว') {
+      status.append(el('span', 'report-badge is-human', '✓ อ่านเป็นข้อความแล้ว' + (d.documentType ? ' · ' + d.documentType : '')));
+    } else if (d.textStatus === 'รออ่าน') {
+      status.append(el('span', 'report-badge is-ai', '⏳ รอ AI อ่าน'));
+      status.append(actionButton('btn-sm btn-outline-primary', 'fa-wand-magic-sparkles', 'อ่านตอนนี้', () => processDoc(d)));
+    } else if (d.textStatus === 'อ่านไม่สำเร็จ') {
+      status.append(el('span', 'small text-warning', '⚠ อ่านไม่สำเร็จ: ' + d.error));
+      status.append(actionButton('btn-sm btn-outline-primary', 'fa-rotate-right', 'อ่านใหม่', () => processDoc(d)));
+    } else if (d.refType !== 'REPORT_EXPORT') {
+      status.append(actionButton('btn-sm btn-outline-primary', 'fa-wand-magic-sparkles', 'ให้ AI อ่านไฟล์นี้', () => processDoc(d)));
+    }
+    if (status.childNodes.length) card.append(status);
+
+    if (d.summary) card.append(el('div', 'task-note text-pre mt-2', d.summary));
+    if (d.keyFacts) card.append(renderKeyFacts(d));
+    return card;
+  }
+
+  // ข้อเท็จจริงที่ AI ดึงไว้: ป้าย AI + ปุ่มเพิ่มบัญชีเข้าคดี (คนยืนยันเอง)
+  function renderKeyFacts(d) {
+    const facts = d.keyFacts || {};
+    const box = el('div', 'key-facts mt-2');
+    const head = el('div', 'small fw-bold mb-1');
+    head.append(el('span', 'report-badge is-ai me-2', 'AI'), document.createTextNode('ข้อมูลที่พบในเอกสาร — ตรวจก่อนใช้'));
+    box.append(head);
+    const existing = new Set(Cases.detail.accounts.map(a => (a.bank || '').toUpperCase() + '|' + a.accountNo));
+    (facts.accounts || []).filter(a => a && a.accountNo).forEach(a => {
+      const row = el('div', 'd-flex flex-wrap align-items-center gap-2 small');
+      row.append(el('i', 'fas fa-building-columns text-secondary'),
+        el('span', 'font-monospace', [a.bank, String(a.accountNo).replace(/\D/g, ''), a.accountName].filter(Boolean).join(' ')),
+        el('span', 'text-secondary', a.role || ''));
+      const key = String(a.bank || '').toUpperCase() + '|' + String(a.accountNo).replace(/\D/g, '');
+      if (existing.has(key)) row.append(el('span', 'text-success', '✓ อยู่ในคดีแล้ว'));
+      else row.append(actionButton('btn-sm btn-outline-primary py-0', 'fa-plus', 'เพิ่มเข้าคดี', () => addDocAccount(d, a)));
+      box.append(row);
+    });
+    const list = (icon, items, format) => items.filter(Boolean).forEach(item => {
+      const text = format(item);
+      if (!text) return;
+      const row = el('div', 'small');
+      row.append(el('i', 'fas ' + icon + ' me-2 text-secondary'), document.createTextNode(text));
+      box.append(row);
+    });
+    list('fa-user', facts.persons || [], p => [p.name, p.role, p.idCard, p.phone, p.address].filter(Boolean).join(' · '));
+    list('fa-globe', facts.websites || [], w => String(w));
+    list('fa-location-dot', facts.locations || [], l => String(l));
+    list('fa-calendar-day', facts.events || [], e => [e.date, e.description].filter(Boolean).join(' — '));
+    list('fa-coins', facts.amounts || [], a => [a.amount, a.description].filter(Boolean).join(' — '));
+    return box.childNodes.length > 1 ? box : el('span');
+  }
+
+  function renderSampleDoc(s) {
+    const card = el('div', 'hub-doc');
+    const top = el('div', 'd-flex align-items-start gap-2');
+    const info = el('div', 'min-w-0 flex-grow-1');
+    const name = el('div', 'fw-bold text-break');
+    name.append(el('i', 'fas ' + docIcon(s.mimeType) + ' me-2 text-secondary'), document.createTextNode(s.fileName));
+    info.append(name, el('div', 'small text-secondary', [s.uploadedBy, formatThaiStamp(s.uploadedAt)].join(' · ')));
+    const actions = el('div', 'd-flex gap-1 flex-shrink-0');
+    if (s.canOpen) actions.append(actionButton('btn-sm btn-outline-light', 'fa-eye', '', () => viewAttachment(s)));
+    if (s.canDelete) actions.append(actionButton('btn-sm btn-outline-danger', 'fa-trash', '', () => deleteHubDoc(s)));
+    top.append(info, actions);
+    card.append(top);
+    if (s.styleNotes) {
+      const notes = el('details', 'mt-2');
+      notes.append(el('summary', 'small text-accent', 'แนวทางที่ AI เรียนรู้จากตัวอย่างนี้'), el('div', 'task-note text-pre', s.styleNotes));
+      card.append(notes);
+    } else if (s.textStatus !== 'อ่านแล้ว') {
+      card.append(actionButton('btn-sm btn-outline-primary mt-2', 'fa-wand-magic-sparkles', 'ให้ AI เรียนรู้ไฟล์นี้', () => processDoc(s)));
+    }
+    return card;
+  }
+
+  /* ================= อัปโหลด ================= */
+  // เดาหมวดจากชื่อไฟล์/ชนิดไฟล์ แก้ได้ก่อนกดอัปโหลด
+  function guessCategory(file) {
+    if (Hub.presetCategory) return Hub.presetCategory;   // มาจากปุ่ม "ทำเลย"
+    const name = file.name;
+    if (/หมาย|คำร้อง/.test(name)) return 'คำร้องขอหมาย';
+    if (/แผนที่|map/i.test(name)) return 'แผนที่';
+    if (/^image\//.test(file.type)) return 'ภาพถ่ายประกอบ';
+    return 'เอกสารอื่นๆ';
+  }
+
+
+  // customPicker: ใช้จากหน้าต่างขั้นตอน (อัปโหลดเอกสารของขั้นนั้นได้ทันที) — คืนรายการไฟล์ที่อัปโหลดสำเร็จ
+  async function uploadHubFiles(kind, customPicker) {
+    Hub.presetCategory = '';
+    const isSample = kind === 'SAMPLE';
+    const picker = customPicker || Hub.picker;
+    const items = picker.items.slice();
+    const tooBig = picker.tooBig();
+    if (tooBig) {
+      Swal.fire({ icon: 'warning', title: 'ไฟล์ใหญ่เกิน ' + HUB_MAX_MB + ' MB', text: tooBig.file.name + ' — กด ✕ เพื่อเอาออก' });
+      return;
+    }
+    const failed = [];
+    const uploaded = [];
+    showLoader(true);
+    try {
+      for (const p of items) {
+        const result = await callApi('apiUploadHubDocument', {
+          kind: kind, caseId: Cases.detail.caseData.caseId, category: p.category,
+          fileName: p.file.name, mimeType: p.file.type || mimeFromName(p.file.name), base64: await readFileBase64(p.file)
+        });
+        if (result && result.success) uploaded.push({ attachmentId: result.attachmentId, fileName: p.file.name });
+        else failed.push(p.file.name + ': ' + (result ? result.message : 'ไม่สำเร็จ'));
+      }
+      showLoader(false);
+      picker.clear();
+      if (failed.length) Swal.fire({ icon: 'warning', title: 'อัปโหลดไม่สำเร็จบางไฟล์', text: failed.join('\n') });
+      await loadHubPane(true);
+      // ให้ AI อ่านทีละไฟล์ต่อจากนี้ (หน้าจอใช้งานต่อได้ ไม่ต้องรอ)
+      for (const u of uploaded) await processDoc(u, true);
+      return uploaded;
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+
+  async function processDoc(d, quiet) {
+    if (!quiet) showLoader(true);
+    try {
+      const result = await callApi('apiProcessDocument', d.attachmentId);
+      if (!quiet) showLoader(false);
+      if (!result || !result.success) {
+        if (!quiet) showApiError(result, 'AI อ่านเอกสารไม่สำเร็จ');
+      }
+      await loadHubPane(true);
+    } catch (error) {
+      if (!quiet) showError(error);
+    }
+  }
+
+  async function addDocAccount(d, account) {
+    showLoader(true);
+    try {
+      const result = await callApi('apiAddAccountFromDocument', Cases.detail.caseData.caseId, d.attachmentId, account);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'เพิ่มบัญชีไม่สำเร็จ');
+      Swal.fire({ icon: 'success', title: result.message, timer: 1600, showConfirmButton: false });
+      await loadCaseDetail();
+      renderHub();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function deleteHubDoc(d) {
+    const confirm = await Swal.fire({
+      icon: 'warning', title: 'ลบไฟล์นี้?', text: d.fileName + ' (ไฟล์จริงยังเก็บใน Drive กู้คืนได้)',
+      showCancelButton: true, confirmButtonText: 'ลบไฟล์', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b'
+    });
+    if (!confirm.isConfirmed) return;
+    showLoader(true);
+    try {
+      const result = await callApi('apiDeleteAttachment', d.attachmentId);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'ลบไฟล์ไม่สำเร็จ');
+      loadHubPane(true);
+    } catch (error) {
+      showError(error);
+    }
+  }
+</script>

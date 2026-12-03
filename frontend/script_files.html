@@ -1,0 +1,172 @@
+<script>
+  /* ================= ตัวเลือกไฟล์: ดูไฟล์ที่เลือก + ลบออกได้ก่อนอัปโหลด ================= */
+  // ใช้ร่วมกันทุกจุดที่อัปโหลด (หลักฐานล่อเล่น, คลังเอกสารคดี, คลังตัวอย่าง)
+  // เลือกเพิ่มได้หลายรอบ ไฟล์ซ้ำ (ชื่อ+ขนาด+เวลาแก้ไขเดียวกัน) ไม่ถูกเพิ่มซ้ำ
+  function createFilePicker(inputId, listId, options) {
+    const opts = options || {};
+    const input = document.getElementById(inputId);
+    const list = document.getElementById(listId);
+    const picker = { items: [] };
+
+    picker.render = () => {
+      picker.items.forEach(item => { if (item.previewUrl) URL.revokeObjectURL(item.previewUrl); item.previewUrl = ''; });
+      if (!picker.items.length) {
+        list.replaceChildren();
+      } else {
+        const total = picker.items.reduce((sum, item) => sum + item.file.size, 0);
+        const head = el('div', 'small text-secondary mb-1', 'เลือกไว้ ' + picker.items.length + ' ไฟล์ · ' + formatFileSize(total) + ' — ตรวจก่อนอัปโหลด กด ✕ เพื่อเอาออก');
+        list.replaceChildren(head, ...picker.items.map(renderItem));
+      }
+      if (opts.onChange) opts.onChange(picker.items);
+    };
+
+    function renderItem(item, index) {
+      const row = el('div', 'file-row pick-row' + (item.file.size > (opts.maxBytes || Infinity) ? ' is-invalid' : ''));
+      const thumb = el('div', 'pick-thumb');
+      if (/^image\//.test(item.file.type)) {
+        item.previewUrl = URL.createObjectURL(item.file);
+        const img = el('img');
+        img.src = item.previewUrl;
+        img.alt = item.file.name;
+        thumb.append(img);
+      } else {
+        thumb.append(el('i', 'fas ' + docIcon(item.file.type || mimeFromName(item.file.name)) + ' fa-lg'));
+      }
+      const info = el('div', 'min-w-0 flex-grow-1');
+      info.append(el('div', 'small text-break', item.file.name));
+      const meta = el('div', 'small text-secondary', formatFileSize(item.file.size));
+      if (item.file.size > (opts.maxBytes || Infinity)) meta.append(el('span', 'text-danger ms-2', 'ใหญ่เกินกำหนด'));
+      info.append(meta);
+      row.append(thumb, info);
+
+      // หมวดอยู่ใต้ชื่อไฟล์ ไม่แย่งที่ชื่อบนจอมือถือ
+      if (opts.categories) {
+        const select = el('select', 'form-select form-select-sm mt-1 pick-category');
+        select.setAttribute('aria-label', 'หมวดเอกสาร');
+        opts.categories().forEach(c => {
+          const option = el('option', '', c);
+          option.value = c;
+          option.selected = c === item.category;
+          select.append(option);
+        });
+        select.addEventListener('change', () => { item.category = select.value; });
+        info.append(select);
+      }
+      const remove = el('button', 'btn btn-sm btn-outline-danger flex-shrink-0');
+      remove.type = 'button';
+      remove.title = 'เอาไฟล์นี้ออก';
+      remove.setAttribute('aria-label', 'เอา ' + item.file.name + ' ออก');
+      remove.append(el('i', 'fas fa-xmark'));
+      remove.addEventListener('click', () => { picker.items.splice(index, 1); picker.render(); });
+      row.append(remove);
+      return row;
+    }
+
+    picker.add = fileList => {
+      [...fileList].forEach(file => {
+        const duplicate = picker.items.some(i => i.file.name === file.name && i.file.size === file.size && i.file.lastModified === file.lastModified);
+        if (!duplicate) picker.items.push({ file: file, category: opts.guessCategory ? opts.guessCategory(file) : '' });
+      });
+      picker.render();
+    };
+
+    picker.clear = () => {
+      picker.items = [];
+      picker.render();
+    };
+
+    picker.tooBig = () => picker.items.find(item => item.file.size > (opts.maxBytes || Infinity));
+
+    input.addEventListener('change', () => {
+      picker.add(input.files);
+      input.value = '';   // ให้เลือกไฟล์เพิ่มรอบต่อไปได้ และเลือกไฟล์เดิมซ้ำหลังลบได้
+    });
+    return picker;
+  }
+
+  function docIcon(mimeType) {
+    if (mimeType === 'application/pdf') return 'fa-file-pdf';
+    if (/wordprocessingml/.test(mimeType || '')) return 'fa-file-word';
+    if (/^image\//.test(mimeType || '')) return 'fa-file-image';
+    return 'fa-file';
+  }
+
+  function mimeFromName(name) {
+    if (/\.docx$/i.test(name)) return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    if (/\.pdf$/i.test(name)) return 'application/pdf';
+    return '';
+  }
+
+  // เลขบัญชีแบบมีขีดตามที่ธนาคารพิมพ์ (กติกาเดียวกับ backend/numbers.js) — เลขที่ปิดบังคงเดิม
+  function formatAccountDisplay(bank, accountNo) {
+    const raw = String(accountNo || '').trim();
+    if (!raw || /[*xX]/.test(raw)) return raw;
+    const digits = raw.replace(/\D/g, '');
+    const groups = digits.length === 10 ? (String(bank || '').toUpperCase() === 'UOB' ? [3, 1, 3, 3] : [3, 1, 5, 1])
+      : digits.length === 12 ? [3, 1, 5, 3] : null;
+    if (!groups) return raw;
+    let at = 0;
+    return groups.map(n => { const part = digits.slice(at, at + n); at += n; return part; }).join('-');
+  }
+
+  function formatFileSize(bytes) {
+    if (bytes >= 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+    return Math.max(1, Math.round(bytes / 1024)) + ' KB';
+  }
+
+  /* ================= คำแนะนำ: ควรแนบภาพ/ไฟล์อะไร (ทุกจุดที่อัปโหลด) ================= */
+  // ภาพที่ใช้เป็นหลักฐานในรายงานสืบสวนได้จริง ต้องเห็นว่า "อะไร ที่ไหน เมื่อไร" ครบในภาพ
+  const PHOTO_TIPS = [
+    'แคปเต็มหน้าจอ ให้เห็นวันเวลาของเครื่อง และ URL บนแถบที่อยู่ (ถ้าเป็นเว็บ)',
+    'อย่าครอปจนตัวเลขสำคัญหาย (ยอดเงิน เลขบัญชี เลขอ้างอิง วันเวลา)',
+    'ปิด/เบลอข้อมูลส่วนตัวของสายลับก่อนแนบ (ชื่อ เลขบัญชี เบอร์โทร)',
+    'แนบเรียงตามลำดับเหตุการณ์ ระบบจะเรียงเลข "ภาพที่ 1, 2, …" ให้ตามเวลาในรายงาน'
+  ];
+  const PHOTO_GUIDE = {
+    bait: {
+      'ลง ปจว.': ['หน้าบันทึกประจำวันที่ลงไว้ เห็นเลขข้อ วันที่ และเวลา', 'คำสั่ง/หนังสือมอบหมายให้สายลับล่อเล่น (ถ้ามี)'],
+      'ตรวจสอบเว็บไซต์': ['หน้าแรกของเว็บ เห็น URL และวันเวลา', 'ข้อความโฆษณา/โปรโมชัน เช่น "ฝาก 49 รับ 100"', 'หน้ารวมเกมที่มีให้เล่น (สล็อต บาคาร่า หวย ฯลฯ)',
+        'ช่องทางติดต่อเว็บ (LINE, Telegram, Facebook)', 'ผลตรวจโดเมน (WHOIS): ผู้รับจด วันที่จด วันหมดอายุ'],
+      'สมัครสมาชิก': ['หน้าฟอร์มสมัครที่กรอกแล้ว (เบลอข้อมูลสายลับ)', 'หน้าสมัครสำเร็จ เห็นชื่อผู้ใช้ (Username)', 'หน้าโปรไฟล์/ยอดเครดิตเริ่มต้นหลังสมัคร'],
+      'ฝากเงิน': ['หน้าคำสั่งฝาก/QR ที่เว็บให้โอน เห็นชื่อบัญชีและเลขบัญชีปลายทาง', 'สลิปโอนเงิน เห็นยอด เลขอ้างอิง วันเวลา', 'หน้าเครดิตเข้าในเว็บหลังฝาก'],
+      'เล่นพนัน': ['ยอดเครดิตก่อนเล่น', 'หน้าวางเดิมพัน: เกม ห้อง ฝั่งที่แทง และยอดเดิมพัน', 'ผลแพ้/ชนะของตานั้น', 'ยอดเครดิตคงเหลือหลังเล่น — เก็บทุกตา'],
+      'ถอนเงิน': ['หน้าคำสั่งถอน เห็นยอดและบัญชีรับเงิน', 'หน้าแจ้งถอนสำเร็จ', 'รายการเงินเข้าบัญชีสายลับ เห็นชื่อ/เลขบัญชีผู้โอน (บัญชีจ่ายของเว็บ)'],
+      'อื่นๆ': ['ภาพที่พิสูจน์สิ่งที่บันทึก ให้เห็นวันเวลา'],
+      'ติดต่อแอดมิน (LINE)': ['หน้าแชต/โปรไฟล์ LINE ของแอดมิน เห็น LINE ID หรือชื่อบัญชี', 'ปุ่ม/ลิงก์เพิ่มเพื่อนที่เว็บให้มา'],
+      'Phishing (ได้ IP)': ['หน้า log ที่บันทึก IP และวันเวลา (วัน เดือน ปี ชั่วโมง นาที วินาที)', 'ข้อความ/ลิงก์ที่ส่งให้แอดมินกด'],
+      'ตรวจ IP / ISP': ['ผลตรวจ IP จาก whois/ipinfo เห็นผู้ให้บริการ (ISP)', 'ระบุว่าเป็นเน็ตบ้านหรือมือถือ']
+    },
+    docs: {
+      'ภาพถ่ายประกอบ': ['ภาพสถานที่ด้านหน้า เห็นเลขที่บ้าน/ป้ายชื่อ', 'ทางเข้า-ออก ป้ายซอย จุดสังเกตใกล้เคียง', 'ยานพาหนะที่เกี่ยวข้อง เห็นทะเบียน', 'ภาพตู้ ATM/กล้องวงจรปิดบริเวณที่เกี่ยวข้อง (ถ้ามี)'],
+      'แผนที่': ['แผนที่สังเขปจาก Google Maps พร้อมพิกัด (ละติจูด/ลองจิจูด)', 'เส้นทางจากถนนหลักถึงสถานที่ และจุดสังเกต', 'ภาพมุมสูง/Street View ของสถานที่'],
+      'รายงานสืบสวน': ['ไฟล์ Word/PDF รายงานฉบับก่อน (มีเลขที่หนังสือ ลงวันที่)'],
+      'คำร้องขอหมาย': ['คำร้องขอหมายจับ/หมายค้น และหมายที่ศาลออกแล้ว (เลขที่ ลงวันที่ ศาล)'],
+      'เอกสารอื่นๆ': ['หนังสือตอบจากธนาคาร/หน่วยงาน (ข้อมูลผู้เปิดบัญชี KYC)', 'ทะเบียนราษฎร/ประวัติบุคคล', 'ข้อมูลนิติบุคคลจาก DBD (กรรมการ ผู้มีอำนาจลงนาม)']
+    },
+    // แนะนำเฉพาะขั้น (ขั้นที่ใช้หมวด "เอกสารอื่นๆ" ร่วมกัน)
+    step: {
+      M02: ['หน้าผลค้น DBD: เลขทะเบียน วันจดทะเบียน ทุน ที่ตั้ง', 'รายชื่อกรรมการ/ผู้ถือหุ้น และผู้มีอำนาจลงนาม', 'หนังสือรับรองบริษัท (ถ้าขอได้)'],
+      P01: ['ผลตรวจทะเบียนราษฎร (ชื่อ เลขประจำตัว ที่อยู่ ภาพบัตร)', 'ประวัติอาชญากรรม/หมายจับเดิม', 'แผนผังความสัมพันธ์ครอบครัว/ผู้เกี่ยวข้อง (ถ้ามี)'],
+      P02: ['ภาพกล้องหน้าตู้ ATM ตามรหัสตู้และเวลาที่กดเงิน (เห็นหน้าคนกด)', 'ภาพรถ/ทะเบียนรถที่ใช้มากดเงิน', 'ภาพจากโซเชียล (Facebook ฯลฯ) ที่ใช้เทียบใบหน้า'],
+      L01: ['ข้อมูลการส่งพัสดุ (ชื่อผู้รับ เบอร์ ที่อยู่จัดส่ง)', 'ทะเบียนบ้าน/ข้อมูลเจ้าบ้าน', 'รายการ ATM ที่กดในพื้นที่ (บอกย่านที่อยู่)']
+    },
+    account: ['หนังสือตอบจากธนาคาร: ข้อมูลผู้เปิดบัญชี (KYC) บัตรประชาชน ที่อยู่ เบอร์โทร', 'ไฟล์ Excel รายการเดินบัญชี (Statement) — เพิ่มที่แท็บเส้นเงิน ไม่ต้องอัปโหลดที่นี่']
+  };
+
+  // กล่อง "ควรแนบภาพอะไร" แบบพับได้ (เปิดไว้เมื่อยังไม่มีไฟล์)
+  function renderPhotoGuide(list, title, open) {
+    const box = el('details', 'photo-guide');
+    if (open) box.open = true;
+    const summary = el('summary', 'small fw-bold');
+    summary.append(el('i', 'fas fa-camera me-2 text-accent'), document.createTextNode(title || 'ควรแนบภาพอะไรบ้าง'));
+    box.append(summary);
+    const ul = el('ul', 'photo-guide-list');
+    (list || []).forEach(t => ul.append(el('li', '', t)));
+    box.append(ul);
+    const tips = el('div', 'photo-guide-tips');
+    tips.append(el('div', 'small fw-bold mb-1', 'เคล็ดลับให้ภาพใช้เป็นหลักฐานได้'));
+    PHOTO_TIPS.forEach(t => tips.append(el('div', 'small', '• ' + t)));
+    box.append(tips);
+    return box;
+  }
+</script>

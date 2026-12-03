@@ -1,0 +1,579 @@
+<script>
+  /* ================= SRS Module 7: ปฏิบัติการภาคสนาม (ออกแบบให้ใช้บนมือถือก่อน) =================
+     เป้าหมาย (สถานที่ นำทาง ภาพ/แผนที่สังเขป · บุคคลตามหมาย) → บันทึกเหตุการณ์ทีละขั้นพร้อมภาพจากกล้องและตำแหน่ง
+     → รายการของกลาง → ให้ AI ร่างบันทึกการจับกุม / ตรวจค้น / ภาพถ่ายประกอบ จากบันทึก → AI เสนอช่องทางขยายผล
+     server ตรวจซ้ำทุกครั้ง (backend/fieldops.js) */
+  const FieldOps = { caseId: '', data: null, loading: false, type: '', editing: null, picker: null, gps: null, proposals: null };
+  const FIELD_TYPE_ICON = {
+    'ประชุมชี้แจง / ออกเดินทาง': 'fa-people-group', 'ถึงที่หมาย': 'fa-location-dot', 'แสดงตัว / แสดงหมาย': 'fa-id-badge', 'ตรวจค้น': 'fa-magnifying-glass',
+    'พบของกลาง': 'fa-box-archive', 'จับกุม': 'fa-handcuffs', 'แจ้งข้อกล่าวหา / แจ้งสิทธิ': 'fa-scale-balanced', 'นำส่งพนักงานสอบสวน': 'fa-building-shield', 'อื่นๆ': 'fa-note-sticky'
+  };
+  const FIELD_DOCS = [
+    { type: 'บันทึกการจับกุม', icon: 'fa-handcuffs' },
+    { type: 'บันทึกการตรวจค้น', icon: 'fa-clipboard-list' },
+    { type: 'ภาพถ่ายประกอบการตรวจค้น', icon: 'fa-images' }
+  ];
+
+  async function loadFieldOpsPane(force) {
+    const host = document.getElementById('fieldOpsPane');
+    if (!host) return;
+    if (!Cases.detail.canSeeBait) return host.replaceChildren(el('div', 'empty-state', 'ข้อมูลปฏิบัติการเห็นได้เฉพาะ Admin และทีมของคดีนี้'));
+    const caseId = Cases.detail.caseData.caseId;
+    if (!force && FieldOps.data && FieldOps.caseId === caseId) return renderFieldOps();
+    if (FieldOps.loading === caseId) return;
+    FieldOps.loading = caseId;
+    if (FieldOps.caseId !== caseId) { FieldOps.data = null; FieldOps.editing = null; FieldOps.proposals = null; host.replaceChildren(el('div', 'empty-state', 'กำลังโหลด...')); }
+    try {
+      const res = await callApi('apiGetFieldOps', caseId);
+      if (Cases.detail.caseData.caseId !== caseId) return;
+      if (!res || !res.success) return host.replaceChildren(el('div', 'empty-state', res ? res.message : 'โหลดไม่สำเร็จ'));
+      Object.assign(FieldOps, { caseId, data: res });
+      renderFieldOps();
+    } catch (error) {
+      host.replaceChildren(el('div', 'empty-state', error && error.message ? error.message : String(error)));
+    } finally {
+      if (FieldOps.loading === caseId) FieldOps.loading = false;
+    }
+  }
+
+  function renderFieldOps() {
+    const d = FieldOps.data;
+    const host = document.getElementById('fieldOpsPane');
+    const head = el('div', 'page-head');
+    const icon = el('span', 'page-icon is-red');
+    icon.append(el('i', 'fas fa-person-walking-arrow-right'));
+    const title = el('div', 'me-auto');
+    const items = d.logs.filter(l => l.itemName).length;
+    title.append(el('h1', 'page-title', 'ปฏิบัติการภาคสนาม'),
+      el('div', 'page-sub', 'บันทึก ' + d.logs.length + ' เหตุการณ์ · ของกลาง ' + items + ' รายการ · ใช้บนมือถือได้ (ถ่ายภาพ / พูดแทนพิมพ์ / ตำแหน่งปัจจุบัน)'));
+    head.append(icon, title, actionButton('btn-sm btn-outline-light', 'fa-rotate-right', 'โหลดใหม่', () => loadFieldOpsPane(true)));
+    host.replaceChildren(head, fieldTargets(d), fieldLogForm(d), fieldTimeline(d), fieldEvidence(d), fieldDocs(d), fieldExpansion());
+  }
+
+  /* ---------- 1) เป้าหมาย ---------- */
+  function navUrl(p) {
+    if (p.lat && p.lng) return 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(p.lat + ',' + p.lng);
+    if (p.mapUrl) return p.mapUrl;
+    return p.address ? 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(p.address) : '';
+  }
+
+  function fieldTargets(d) {
+    const sec = el('section', 'sheet mb-3');
+    const h = el('h2', 'sheet-title mb-2', '');
+    h.append(el('i', 'fas fa-crosshairs me-2 text-accent'), document.createTextNode('เป้าหมาย'));
+    sec.append(h);
+    const targets = d.places.filter(p => p.isTarget);
+    const grid = el('div', 'fo-targets');
+    if (!targets.length) grid.append(el('div', 'small text-secondary', 'ยังไม่มีสถานที่หมวดที่พัก/ที่ทำการ — เพิ่มที่ด่าน 5 บุคคล/สถานที่'));
+    targets.forEach(p => {
+      const card = el('div', 'fo-card');
+      const top = el('div', 'd-flex align-items-start gap-2');
+      const ic = el('span', 'fo-card-ic');
+      ic.append(el('i', 'fas ' + (PLACE_ICON[p.type] || 'fa-location-dot')));
+      const txt = el('div', 'min-w-0 flex-grow-1');
+      txt.append(el('div', 'fw-bold text-break', p.name), el('div', 'small text-secondary text-break', p.address || 'ยังไม่มีที่อยู่'));
+      if (p.lat && p.lng) txt.append(el('div', 'small text-secondary font-monospace', p.lat + ', ' + p.lng));
+      top.append(ic, txt, el('span', 'mf-tag fd-tag qs-' + (p.warrantReady ? 'done' : 'todo'), p.warrantReady ? 'พร้อมค้น' : 'ยังไม่ครบ'));
+      card.append(top);
+      const extra = [p.vehicle ? 'ยานพาหนะ: ' + p.vehicle : '', p.tenant ? 'ผู้เช่า: ' + p.tenant : '', p.casingNote ? 'Casing: ' + p.casingNote : ''].filter(Boolean);
+      if (extra.length) card.append(el('div', 'small fo-card-note text-pre', extra.join('\n')));
+      const acts = el('div', 'd-flex flex-wrap gap-2 mt-2');
+      const url = navUrl(p);
+      if (url) {
+        const a = el('a', 'btn btn-sm btn-accent fw-bold', '');
+        a.href = url;
+        a.target = '_blank';
+        a.rel = 'noopener';
+        a.append(el('i', 'fas fa-route me-1'), document.createTextNode('นำทาง'));
+        acts.append(a);
+      }
+      p.files.forEach(f => acts.append(actionButton('btn-sm btn-outline-light', f.map ? 'fa-map' : 'fa-image', (f.map ? 'แผนที่' : 'ภาพ') + ' ' + truncate(f.fileName, 14), () => viewAttachment(f))));
+      if (Cases.detail.caseData.isMember) acts.append(actionButton('btn-sm btn-outline-light', 'fa-pen', 'บันทึกที่นี่', () => startFieldLog('ถึงที่หมาย', p.placeId)));
+      card.append(acts);
+      grid.append(card);
+    });
+    sec.append(grid);
+    const wanted = d.persons.filter(p => p.warrantStatus === 'มีหมายจับแล้ว' || p.warrantStatus === 'เสนอขอหมายจับแล้ว' || p.warrantStatus === 'จับกุมแล้ว');
+    if (wanted.length) {
+      sec.append(el('div', 'fw-bold small mt-3 mb-1', 'บุคคลตามหมาย'));
+      const list = el('div', 'd-flex flex-column gap-1');
+      wanted.forEach(p => {
+        const row = el('div', 'fo-person');
+        row.append(el('i', 'fas ' + (p.warrantStatus === 'จับกุมแล้ว' ? 'fa-circle-check text-success' : 'fa-user-lock') + ' me-2'),
+          el('span', 'fw-bold me-2', p.fullName), el('span', 'small text-secondary', [p.warrantStatus, p.warrantNo, p.address].filter(Boolean).join(' · ')));
+        if (p.warrantStatus !== 'จับกุมแล้ว' && Cases.detail.caseData.isMember) {
+          const b = actionButton('btn-sm btn-outline-danger ms-auto', 'fa-handcuffs', 'บันทึกจับกุม', () => startFieldLog('จับกุม', '', p.personId));
+          row.append(b);
+        }
+        list.append(row);
+      });
+      sec.append(list);
+    }
+    return sec;
+  }
+
+  /* ---------- 2) บันทึกเหตุการณ์ ---------- */
+  function startFieldLog(type, placeId, personId) {
+    FieldOps.editing = null;
+    FieldOps.type = type;
+    FieldOps.preset = { placeId: placeId || '', personId: personId || '' };
+    renderFieldOps();
+    const f = document.getElementById('foForm');
+    if (f) { scrollCenterTo(f); const t = f.querySelector('textarea, input[name="itemName"]'); if (t) t.focus(); }
+  }
+
+  // ฟอร์มบันทึกเหตุการณ์: หัวข้อกรอบสี (เหตุการณ์ / ของกลาง / ภาพประกอบ / ตำแหน่ง) + แผนภาพหัวข้อด้านบน + ช่องภาพแบบกล่อง
+  function fieldLogForm(d) {
+    if (!Cases.detail.caseData.isMember) return el('span');
+    const sheet = el('section', 'sheet mb-3');
+    const e = FieldOps.editing;
+    const type = e ? e.logType : (FieldOps.type || d.types[1] || d.types[0]);
+    const preset = e || FieldOps.preset || {};
+    const h = el('h2', 'sheet-title mb-2', '');
+    h.append(el('i', 'fas fa-pen-to-square me-2 text-accent'), document.createTextNode(e ? 'แก้ไขบันทึก ' + e.logId : 'บันทึกเหตุการณ์'));
+    sheet.append(h);
+    const form = el('form', 'fo-form');
+    form.id = 'foForm';
+    const field = (label, node, wide) => { const f = el('label', 'inline-field' + (wide ? ' is-wide' : '')); f.append(el('span', 'small fw-bold', label), node); return f; };
+    const isItem = type === 'พบของกลาง';
+    const sections = [];
+    const add = (def, fill) => { const sec = formSection(def, sections.length); fill(sec.body); sections.push({ sec }); return sections[sections.length - 1]; };
+
+    // 1) เหตุการณ์: ชนิด (ปุ่มใหญ่) วันเวลา สถานที่ บุคคล สิ่งที่เกิดขึ้น
+    let at, detail;
+    const s1 = add({ key: 'event', title: 'เหตุการณ์', icon: FIELD_TYPE_ICON[type] || 'fa-flag' }, body => {
+      const chips = el('div', 'fo-types');
+      chips.setAttribute('role', 'radiogroup');
+      chips.setAttribute('aria-label', 'ชนิดเหตุการณ์');
+      d.types.forEach(t => {
+        const b = el('button', 'fo-type' + (t === type ? ' is-on' : ''));
+        b.type = 'button';
+        b.setAttribute('role', 'radio');
+        b.setAttribute('aria-checked', String(t === type));
+        b.append(el('i', 'fas ' + (FIELD_TYPE_ICON[t] || 'fa-circle') + ' d-block mb-1'), document.createTextNode(t));
+        b.addEventListener('click', () => {
+          FieldOps.type = t;
+          if (FieldOps.editing) FieldOps.editing = Object.assign({}, FieldOps.editing, readFieldForm(form), { logType: t });
+          else FieldOps.preset = readFieldForm(form);
+          renderFieldOps();
+        });
+        chips.append(b);
+      });
+      body.append(chips);
+      const grid = el('div', 'inline-form-grid mt-2');
+      at = Object.assign(el('input', 'form-control'), { type: 'datetime-local', name: 'logAt', value: preset.logAt || nowLocalInput() });
+      const place = el('select', 'form-select');
+      place.name = 'placeId';
+      place.append(new Option('— ไม่ระบุสถานที่ —', ''));
+      d.places.forEach(p => place.append(new Option(p.name + (p.isTarget ? ' (เป้าหมาย)' : ''), p.placeId)));
+      place.value = preset.placeId || (d.places.find(p => p.isTarget) || {}).placeId || '';
+      grid.append(field('วันเวลา *', at), field('สถานที่', place));
+      if (type === 'จับกุม' || type === 'แจ้งข้อกล่าวหา / แจ้งสิทธิ' || type === 'นำส่งพนักงานสอบสวน' || preset.personId) {
+        const person = el('select', 'form-select');
+        person.name = 'personId';
+        person.append(new Option('— บุคคล —', ''));
+        d.persons.forEach(p => person.append(new Option(p.fullName + (p.warrantNo ? ' (' + p.warrantNo + ')' : ''), p.personId)));
+        person.value = preset.personId || '';
+        grid.append(field('บุคคล', person));
+      }
+      body.append(grid);
+      detail = Object.assign(el('textarea', 'form-control mt-2'), { name: 'detail', rows: 3, value: preset.detail || '',
+        placeholder: isItem ? 'ลักษณะ / ความเกี่ยวข้องกับคดี (ไม่บังคับ)' : 'เล่าสิ่งที่เกิดขึ้น ใคร ทำอะไร ที่ไหน (กดไมค์พูดแทนพิมพ์ได้)' });
+      body.append(field(isItem ? 'รายละเอียด' : 'เกิดอะไรขึ้น *', detail, true));
+    });
+    s1.status = () => {
+      const ok = [at.value, isItem || detail.value.trim()].filter(Boolean).length;
+      return { text: 'ข้อมูล ' + ok + '/2', state: ok === 2 ? 'done' : ok ? 'part' : 'todo' };
+    };
+
+    // 2) ของกลาง (เฉพาะชนิด "พบของกลาง")
+    if (isItem) {
+      const inputs = [];
+      const s2 = add({ key: 'item', title: 'ของกลาง', icon: 'fa-box-archive' }, body => {
+        const grid = el('div', 'inline-form-grid');
+        const mk = (name, ph) => { const i = Object.assign(el('input', 'form-control'), { name, value: preset[name] || '', placeholder: ph }); inputs.push(i); return i; };
+        grid.append(field('รายการของกลาง *', mk('itemName', 'เช่น โทรศัพท์มือถือ iPhone สีดำ'), true), field('จำนวน', mk('itemQty', 'เช่น 2 เครื่อง')), field('จุดที่พบ', mk('foundAt', 'เช่น ห้องนอนชั้น 2')));
+        body.append(grid);
+      });
+      s2.status = () => { const n = inputs.filter(i => i.value.trim()).length; return { text: 'ข้อมูล ' + n + '/3', state: inputs[0].value.trim() ? (n === 3 ? 'done' : 'part') : 'todo' }; };
+    }
+
+    // 3) ภาพประกอบ: กล่อง "+ เพิ่มรูป" รูปที่ 1–4 (+ เพิ่มอีก 4) — ภาพเดิมของบันทึกแสดงในกล่อง
+    let grid = null;
+    const s3 = add({ key: 'photo', title: isItem ? 'ภาพของกลาง (ถ่ายในจุดที่พบ)' : 'ภาพประกอบ', icon: 'fa-camera' }, body => {
+      grid = photoSlotGrid({ slots: [], existing: e ? e.photos : [], accept: 'image/*', onChange: () => map.refresh(),
+        onDelete: att => deleteFieldPhoto(att), canDelete: () => !!(e && e.canManage) });
+      body.append(grid.node, el('div', 'small text-secondary mt-1', 'บนมือถือ กดกล่องแล้วเลือก "ถ่ายรูป" ได้ทันที · ภาพละไม่เกิน 10 MB'));
+    });
+    s3.status = () => { const c = grid.count(); return { text: 'ภาพ ' + c.extra + ' รูป', state: c.extra ? 'done' : 'todo' }; };
+
+    // 4) ตำแหน่ง (ไม่บังคับ — ใช้เมื่อกดเท่านั้น)
+    let gpsLabel;
+    const s4 = add({ key: 'gps', title: 'ตำแหน่งปัจจุบัน (ไม่บังคับ)', icon: 'fa-location-crosshairs' }, body => {
+      const gps = el('button', 'btn btn-outline-light');
+      gps.type = 'button';
+      const gpsText = () => FieldOps.gps ? 'ตำแหน่ง ' + FieldOps.gps.lat.toFixed(5) + ', ' + FieldOps.gps.lng.toFixed(5) + ' ✕' : 'ใช้ตำแหน่งปัจจุบัน';
+      gpsLabel = el('span', '', e && e.lat && !FieldOps.gps ? 'ตำแหน่งเดิม ' + e.lat + ', ' + e.lng : gpsText());
+      gps.append(el('i', 'fas fa-location-crosshairs me-1'), gpsLabel);
+      gps.addEventListener('click', () => {
+        if (FieldOps.gps) { FieldOps.gps = null; gpsLabel.textContent = gpsText(); map.refresh(); return; }
+        if (!navigator.geolocation) return Swal.fire({ icon: 'info', title: 'อุปกรณ์นี้ไม่รองรับการหาตำแหน่ง' });
+        gpsLabel.textContent = 'กำลังหาตำแหน่ง...';
+        navigator.geolocation.getCurrentPosition(pos => {
+          FieldOps.gps = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+          gpsLabel.textContent = gpsText();
+          map.refresh();
+        }, err => {
+          gpsLabel.textContent = gpsText();
+          Swal.fire({ icon: 'warning', title: 'หาตำแหน่งไม่ได้', text: err && err.code === 1 ? 'ยังไม่ได้อนุญาตให้เว็บใช้ตำแหน่ง' : 'ลองใหม่ในที่โล่ง' });
+        }, { enableHighAccuracy: true, timeout: 15000 });
+      });
+      body.append(gps, el('div', 'small text-secondary mt-1', 'เบราว์เซอร์จะขออนุญาตก่อน และใช้เฉพาะบันทึกนี้'));
+    });
+    s4.status = () => (FieldOps.gps || (e && e.lat)) ? { text: 'มีตำแหน่ง', state: 'done' } : { text: 'ไม่บังคับ', state: 'todo' };
+
+    const map = formSectionMap(sections.map(s => ({ sec: s.sec, status: s.status })));
+    form.append(map.node);
+    sections.forEach(s => form.append(s.sec.node));
+    form.addEventListener('input', () => map.refresh());
+    form.addEventListener('change', () => map.refresh());
+
+    const btns = el('div', 'd-flex flex-wrap gap-2 mt-3');
+    const save = actionButton('btn-accent fw-bold btn-lg-pill', 'fa-floppy-disk', e ? 'บันทึกการแก้ไข' : 'บันทึก', null);
+    save.type = 'submit';
+    btns.append(save);
+    if (e) {
+      const cancel = actionButton('btn-link text-secondary', '', 'ยกเลิก', () => { FieldOps.editing = null; FieldOps.preset = null; renderFieldOps(); });
+      cancel.type = 'button';
+      btns.append(cancel);
+    }
+    form.append(btns);
+    form.addEventListener('submit', ev => { ev.preventDefault(); saveFieldLog(form, type, grid); });
+    sheet.append(form);
+    return sheet;
+  }
+
+  function readFieldForm(form) {
+    const v = name => { const n = form.querySelector('[name="' + name + '"]'); return n ? n.value : ''; };
+    return { logAt: v('logAt'), placeId: v('placeId'), personId: v('personId'), detail: v('detail'), itemName: v('itemName'), itemQty: v('itemQty'), foundAt: v('foundAt') };
+  }
+
+  async function saveFieldLog(form, type, grid) {
+    const f = readFieldForm(form);
+    const e = FieldOps.editing;
+    if (!f.logAt) return Swal.fire({ icon: 'warning', title: 'กรุณาระบุวันเวลา' });
+    if (type === 'พบของกลาง' ? !f.itemName.trim() : !f.detail.trim()) return Swal.fire({ icon: 'warning', title: type === 'พบของกลาง' ? 'กรุณาระบุรายการของกลาง' : 'กรุณาเล่าสิ่งที่เกิดขึ้น' });
+    const big = grid && grid.tooBig();
+    if (big) return Swal.fire({ icon: 'warning', title: 'ไฟล์ใหญ่เกิน 10 MB', text: big.file.name });
+    const photos = grid ? grid.items() : [];
+    const gps = FieldOps.gps;
+    const payload = Object.assign(f, { logId: e ? e.logId : '', logType: type, lat: gps ? gps.lat : (e ? e.lat : ''), lng: gps ? gps.lng : (e ? e.lng : '') });
+    showLoader(true);
+    try {
+      const res = await callApi('apiSaveFieldLog', FieldOps.caseId, payload);
+      if (!res || !res.success) { showLoader(false); return showApiError(res, 'บันทึกไม่สำเร็จ'); }
+      const failed = [];
+      for (const p of photos) {
+        const up = await callApi('apiUploadAttachment', { caseId: FieldOps.caseId, refType: 'FIELD_LOG', refId: res.logId, fileName: p.file.name,
+          mimeType: p.file.type || 'image/jpeg', base64: await readFileBase64(p.file) });
+        if (!up || !up.success) failed.push(p.file.name);
+      }
+      showLoader(false);
+      Object.assign(FieldOps, { editing: null, preset: null, gps: null });
+      Swal.fire({ toast: true, position: 'top', icon: failed.length ? 'warning' : 'success', timer: 1600, showConfirmButton: false,
+        title: failed.length ? 'บันทึกแล้ว แต่ส่งภาพไม่สำเร็จ: ' + failed.join(', ') : res.message + (photos.length ? ' · ภาพ ' + photos.length + ' รูป' : '') });
+      await loadFieldOpsPane(true);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ---------- 3) ลำดับเหตุการณ์ ---------- */
+  function fieldTimeline(d) {
+    const sec = el('section', 'sheet mb-3');
+    const h = el('h2', 'sheet-title mb-2', '');
+    h.append(el('i', 'fas fa-timeline me-2 text-accent'), document.createTextNode('ลำดับเหตุการณ์ (' + d.logs.length + ')'));
+    sec.append(h);
+    if (!d.logs.length) { sec.append(el('div', 'small text-secondary', 'ยังไม่มีบันทึก — เลือกชนิดเหตุการณ์ด้านบนแล้วกดบันทึก')); return sec; }
+    const placeName = id => (d.places.find(p => p.placeId === id) || {}).name || '';
+    const personName = id => (d.persons.find(p => p.personId === id) || {}).fullName || '';
+    const list = el('ol', 'fo-timeline');
+    d.logs.forEach(l => {
+      const li = el('li', 'fo-log');
+      const top = el('div', 'd-flex flex-wrap align-items-center gap-2');
+      const ic = el('span', 'fo-log-ic');
+      ic.append(el('i', 'fas ' + (FIELD_TYPE_ICON[l.logType] || 'fa-circle')));
+      top.append(ic, el('span', 'fw-bold', l.logType), el('span', 'small text-secondary', formatThaiDateTime(l.logAt)));
+      li.append(top);
+      const meta = [placeName(l.placeId), personName(l.personId), l.lat ? '📍 ' + l.lat + ', ' + l.lng : '', 'โดย ' + l.createdByName].filter(Boolean);
+      li.append(el('div', 'small text-secondary', meta.join(' · ')));
+      if (l.itemName) li.append(el('div', 'fw-bold mt-1', 'ของกลาง: ' + l.itemName + (l.itemQty ? ' · ' + l.itemQty : '') + (l.foundAt ? ' · พบที่ ' + l.foundAt : '')));
+      if (l.detail) li.append(el('div', 'text-pre mt-1', l.detail));
+      if (l.photos.length) {
+        const ph = el('div', 'd-flex flex-wrap gap-1 mt-1');
+        l.photos.forEach((f, i) => {
+          const b = actionButton('btn-sm btn-outline-light', 'fa-image', 'ภาพ ' + (i + 1), () => viewAttachment(f));
+          ph.append(b);
+          if (l.canManage) {
+            const del = actionButton('btn-sm btn-outline-danger', 'fa-xmark', '', () => deleteFieldPhoto(f));
+            del.setAttribute('aria-label', 'ลบภาพ ' + (i + 1));
+            ph.append(del);
+          }
+        });
+        li.append(ph);
+      }
+      if (l.canManage) {
+        const acts = el('div', 'd-flex gap-2 mt-1');
+        acts.append(actionButton('btn-sm btn-link link-accent px-0', 'fa-pen', 'แก้ไข', () => { FieldOps.editing = l; FieldOps.type = l.logType; renderFieldOps(); const f = document.getElementById('foForm'); if (f) scrollCenterTo(f); }),
+          actionButton('btn-sm btn-link text-danger px-0', 'fa-trash', 'ลบ', () => deleteFieldLog(l)));
+        li.append(acts);
+      }
+      list.append(li);
+    });
+    sec.append(list);
+    return sec;
+  }
+
+  async function deleteFieldLog(l) {
+    const ok = await Swal.fire({ icon: 'warning', title: 'ลบบันทึกนี้?', text: l.logType + ' · ' + formatThaiDateTime(l.logAt) + ' (ภาพยังเก็บใน Drive)',
+      showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b', focusCancel: true });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiDeleteFieldLog', FieldOps.caseId, l.logId);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'ลบไม่สำเร็จ');
+      await loadFieldOpsPane(true);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function deleteFieldPhoto(f) {
+    const ok = await Swal.fire({ icon: 'warning', title: 'ลบภาพนี้?', text: f.fileName + ' (ไฟล์จริงยังเก็บใน Drive กู้คืนได้)',
+      showCancelButton: true, confirmButtonText: 'ลบภาพ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b' });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiDeleteAttachment', f.attachmentId);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'ลบภาพไม่สำเร็จ');
+      await loadFieldOpsPane(true);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ---------- 4) บัญชีของกลาง ---------- */
+  function fieldEvidence(d) {
+    const items = d.logs.filter(l => l.itemName);
+    if (!items.length) return el('span');
+    const sec = el('section', 'sheet sheet-table mb-3');
+    const h = el('h2', 'sheet-title mb-2', '');
+    h.append(el('i', 'fas fa-box-archive me-2 text-accent'), document.createTextNode('บัญชีของกลาง (' + items.length + ' รายการ)'));
+    sec.append(h);
+    const wrap = el('div', 'table-responsive');
+    const table = el('table', 'table table-sm align-middle mb-0');
+    const thead = el('thead');
+    const hr = el('tr');
+    ['ลำดับ', 'รายการ', 'จำนวน', 'จุดที่พบ', 'เวลา', 'ภาพ'].forEach(t => hr.append(el('th', '', t)));
+    thead.append(hr);
+    const tbody = el('tbody');
+    items.forEach((l, i) => {
+      const tr = el('tr');
+      tr.append(el('td', '', String(i + 1)), el('td', 'text-break', l.itemName), el('td', '', l.itemQty || '-'), el('td', 'text-break', l.foundAt || '-'),
+        el('td', 'small', formatThaiDateTime(l.logAt)), el('td', '', String(l.photos.length)));
+      tbody.append(tr);
+    });
+    table.append(thead, tbody);
+    wrap.append(table);
+    sec.append(wrap);
+    return sec;
+  }
+
+  /* ---------- 5) ให้ AI ร่างเอกสารจากบันทึก ---------- */
+  function fieldDocs(d) {
+    const sec = el('section', 'sheet mb-3');
+    const h = el('h2', 'sheet-title mb-1', '');
+    h.append(el('i', 'fas fa-wand-magic-sparkles me-2 text-accent'), document.createTextNode('ให้ AI ร่างเอกสารจากบันทึกภาคสนาม'));
+    sec.append(h, el('p', 'small text-secondary mb-2', 'AI ใช้ลำดับเหตุการณ์ ของกลาง และภาพด้านบนเป็นข้อเท็จจริงหลัก ไม่แต่งเพิ่ม — ส่วนที่ไม่มีข้อมูลจะเว้น [ระบุ...] ให้ตรวจทาน'));
+    const row = el('div', 'd-flex flex-wrap gap-2');
+    FIELD_DOCS.forEach(doc => {
+      const made = d.reports.filter(r => r.reportType === doc.type);
+      const b = actionButton('btn-outline-light', doc.icon, (made.length ? 'ร่างใหม่: ' : 'ร่าง: ') + doc.type, () => draftFromField(doc.type));
+      if (!d.logs.length || !Cases.detail.caseData.isMember) b.disabled = true;
+      row.append(b);
+      made.slice(-1).forEach(r => row.append(actionButton('btn-link link-accent', 'fa-file-lines', 'เปิด ' + truncate(r.title, 40), () => openOpReport(r))));
+    });
+    sec.append(row);
+    if (!d.logs.length) sec.append(el('div', 'small text-secondary mt-2', 'บันทึกเหตุการณ์อย่างน้อย 1 รายการก่อน'));
+    return sec;
+  }
+
+  function openOpReport(r) {
+    Object.assign(Report, { slotType: r.reportType, selectedId: r.reportId, view: 'report' });
+    goCase('report');
+  }
+
+  async function draftFromField(type) {
+    const ok = await Swal.fire({ icon: 'question', title: 'ให้ AI ร่าง "' + type + '"?', text: 'ใช้บันทึกภาคสนาม ' + FieldOps.data.logs.length + ' เหตุการณ์ + ข้อมูลคดี (ใช้เวลาประมาณ 20–40 วินาที)',
+      showCancelButton: true, confirmButtonText: 'ร่างเลย', cancelButtonText: 'ยกเลิก' });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiGenerateReport', FieldOps.caseId, type, {});
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'AI ร่างไม่สำเร็จ');
+      Report.data = null;
+      Object.assign(Report, { slotType: type, selectedId: res.reportId, view: 'report' });
+      goCase('report');
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2200, showConfirmButton: false, title: 'ร่างเสร็จแล้ว ตรวจทานทีละหัวข้อ' });
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ---------- 6) AI เสนอช่องทางขยายผล ---------- */
+  function fieldExpansion() {
+    const sec = el('section', 'sheet mb-3');
+    const h = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-1');
+    const t = el('h2', 'sheet-title me-auto', '');
+    t.append(el('i', 'fas fa-share-nodes me-2 text-accent'), document.createTextNode('ขยายผลไปยังเจ้าของเว็บ'));
+    h.append(t);
+    if (Cases.detail.caseData.isMember) h.append(actionButton('btn-sm btn-accent fw-bold', 'fa-wand-magic-sparkles', FieldOps.proposals ? 'ให้ AI วิเคราะห์ใหม่' : 'ให้ AI เสนอช่องทาง', askExpansion));
+    sec.append(h, el('p', 'small text-secondary mb-2', 'AI วิเคราะห์ผลทั้งคดี (เส้นเงิน บุคคล ของกลาง บันทึกภาคสนาม) แล้วเสนอช่องทางไปถึงผู้อยู่เบื้องหลัง — เลือกข้อที่เห็นด้วยแล้วเพิ่มเป็นงาน (ด่านขยายผล)'));
+    const p = FieldOps.proposals;
+    if (!p) return sec;
+    if (!p.length) { sec.append(el('div', 'small text-secondary', 'AI ยังไม่พบช่องทางใหม่จากข้อมูลที่มี')); return sec; }
+    const list = el('div', 'd-flex flex-column gap-2');
+    p.forEach((x, i) => {
+      const row = el('label', 'fo-prop');
+      const cb = Object.assign(el('input', 'form-check-input mt-1'), { type: 'checkbox', checked: true, value: String(i) });
+      const body = el('div', 'min-w-0');
+      body.append(el('div', 'fw-bold', x.title + (x.priority !== 'ปกติ' ? ' · ' + x.priority : '')),
+        el('div', 'small', 'มุ่งไปที่: ' + (x.target || '-')), el('div', 'small text-secondary', 'อ้างข้อมูล: ' + (x.basis || '-')), el('div', 'small text-secondary', 'วิธีทำ: ' + (x.how || '-')));
+      row.append(cb, body);
+      list.append(row);
+    });
+    sec.append(list);
+    const add = actionButton('btn-accent fw-bold mt-2', 'fa-plus', 'เพิ่มข้อที่เลือกเป็นงาน', async () => {
+      const picked = [...list.querySelectorAll('input:checked')].map(c => p[Number(c.value)]);
+      if (!picked.length) return Swal.fire({ icon: 'info', title: 'ยังไม่ได้เลือกข้อเสนอ' });
+      showLoader(true);
+      try {
+        const res = await callApi('apiAddExpansionTasks', FieldOps.caseId, picked);
+        showLoader(false);
+        if (!res || !res.success) return showApiError(res, 'เพิ่มงานไม่สำเร็จ');
+        FieldOps.proposals = null;
+        Swal.fire({ icon: 'success', title: res.message, timer: 2200, showConfirmButton: false });
+        await loadCaseDetail();
+      } catch (error) {
+        showError(error);
+      }
+    });
+    sec.append(add);
+    return sec;
+  }
+
+  async function askExpansion() {
+    showLoader(true);
+    try {
+      const res = await callApi('apiAiExpansion', FieldOps.caseId);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'AI วิเคราะห์ไม่สำเร็จ');
+      FieldOps.proposals = res.items;
+      renderFieldOps();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function renderFieldOpsGuide() {
+    setGuide({ icon: 'fa-person-walking-arrow-right', title: 'ปฏิบัติการภาคสนาม', intro: 'ใช้บนมือถือระหว่างตรวจค้น/จับกุม บันทึกทีละเหตุการณ์ตามเวลาจริง',
+      sections: [
+        { title: 'ลำดับที่แนะนำ', items: ['ประชุมชี้แจง / ออกเดินทาง', 'ถึงที่หมาย (กดใช้ตำแหน่งปัจจุบัน)', 'แสดงตัว / แสดงหมาย', 'ตรวจค้น → พบของกลาง ทีละรายการ พร้อมภาพ', 'จับกุม → แจ้งข้อกล่าวหา / แจ้งสิทธิ', 'นำส่งพนักงานสอบสวน'] },
+        { title: 'เคล็ดลับ', items: ['กดไมค์ในช่องข้อความเพื่อพูดแทนพิมพ์', 'ถ่ายภาพของกลางในจุดที่พบก่อนเคลื่อนย้าย', 'ตำแหน่งใช้เมื่อกดเท่านั้น และเบราว์เซอร์จะขออนุญาตก่อน'] },
+        { title: 'หลังปฏิบัติการ', text: 'กด "ให้ AI ร่าง" บันทึกการจับกุม / ตรวจค้น / ภาพถ่ายประกอบ แล้วตรวจทานในหน้าออกรายงาน · ภาพที่ถ่ายนับเป็นภาพถ่ายประกอบการตรวจค้นให้เอง' }] });
+  }
+  /* ================= ปัญหาอุปสรรค (ทุกงานย่อย) → ผู้บังคับบัญชา ================= */
+  // กล่องในหน้างานย่อย: พิมพ์/แก้/ลบ (ลบ = ปิดเรื่อง) · บอกว่าส่งเมื่อไร และหัวหน้ารับทราบหรือยัง
+  function renderObstacleBox(task) {
+    const ob = task.obstacle;
+    const box = el('details', 'obstacle-box mb-3' + (ob ? (ob.acked ? ' is-acked' : ' is-open') : ''));
+    const sum = el('summary', 'rec-head');
+    const t = el('span', 'rec-title');
+    t.append(el('i', 'fas fa-triangle-exclamation'), el('span', '', 'ปัญหาอุปสรรค'));
+    sum.append(t, ob ? recChip(ob.acked ? 'fa-check' : 'fa-hourglass-half', ob.acked ? 'รับทราบแล้ว' : 'รอรับทราบ', ob.acked ? 'ผู้บังคับบัญชารับทราบแล้ว' : 'ส่งถึงผู้บังคับบัญชาแล้ว รอรับทราบ', ob.acked ? 'ok' : 'warn')
+      : recChip('fa-paper-plane', 'แจ้งหัวหน้า', 'พิมพ์แล้วส่งถึงผู้บังคับบัญชา / หัวหน้าคดี'));
+    box.append(sum);
+    if (ob) box.append(el('div', 'small text-secondary mb-1', 'แจ้งโดย ' + (ob.byName || task.assigneeName || '-') + (ob.at ? ' · ' + formatThaiStamp(ob.at) : '') +
+      (ob.acked ? ' · รับทราบโดย ' + ob.ackName + (ob.ackAt ? ' ' + formatThaiStamp(ob.ackAt) : '') : '')));
+    if (!task.canUpdate) {
+      box.append(el('div', 'text-pre', task.obstacleNote || 'ไม่มี'));
+      return box;
+    }
+    const ta = Object.assign(el('textarea', 'form-control form-control-sm'), { rows: 2, value: task.obstacleNote || '', placeholder: 'เช่น ธนาคารยังไม่ตอบหนังสือเกิน 30 วัน / เข้าพื้นที่ไม่ได้ / ต้องการกำลังเสริม' });
+    ta.setAttribute('aria-label', 'ปัญหาอุปสรรค');
+    const btns = el('div', 'd-flex flex-wrap gap-2 mt-2');
+    btns.append(actionButton('btn-sm btn-warning fw-bold', 'fa-paper-plane', ob ? 'ส่งข้อความใหม่' : 'ส่งถึงผู้บังคับบัญชา', () => saveObstacle(task, ta.value)));
+    if (ob) btns.append(actionButton('btn-sm btn-outline-light', 'fa-check', 'แก้ได้แล้ว (ปิดเรื่อง)', () => saveObstacle(task, '')));
+    if (ob && !ob.acked && (Cases.me.isAdmin || Cases.detail.caseData.leadId === Cases.me.userId)) btns.append(actionButton('btn-sm btn-outline-success', 'fa-eye', 'รับทราบ', () => ackObstacle(task.taskId)));
+    box.append(ta, btns);
+    return box;
+  }
+
+  async function saveObstacle(task, note) {
+    if (!note.trim() && !task.obstacleNote) return Swal.fire({ icon: 'info', title: 'พิมพ์ปัญหาอุปสรรคก่อน' });
+    showLoader(true);
+    try {
+      const res = await callApi('apiSaveTask', { taskId: task.taskId, obstacleNote: note });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'ส่งไม่สำเร็จ');
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: note.trim() ? 'ส่งถึงผู้บังคับบัญชาแล้ว' : 'ปิดเรื่องแล้ว' });
+      await loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function ackObstacle(taskId, fromDashboard) {
+    showLoader(true);
+    try {
+      const res = await callApi('apiAckObstacle', taskId);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'รับทราบไม่สำเร็จ');
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1500, showConfirmButton: false, title: res.message });
+      if (fromDashboard) loadDashboard(); else await loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // หน้างานของฉัน: กล่อง "ปัญหาอุปสรรคที่แจ้งมา" (ยังไม่รับทราบขึ้นก่อน)
+  function renderObstacleInbox(list) {
+    const box = document.getElementById('obstacleInbox');
+    if (!box) return;
+    const items = list || [];
+    box.classList.toggle('d-none', !items.length);
+    if (!items.length) return box.replaceChildren();
+    const open = items.filter(o => !o.acked).length;
+    const head = el('div', 'd-flex flex-wrap gap-2 justify-content-between align-items-center mb-2');
+    const h = el('h5', 'fw-bold mb-0', '');
+    h.append(el('i', 'fas fa-triangle-exclamation me-2 text-warning'), document.createTextNode('ปัญหาอุปสรรคที่แจ้งมา'), el('span', 'ms-2 badge text-bg-warning', open ? open + ' รอรับทราบ' : 'รับทราบครบ'));
+    head.append(h, el('small', 'text-secondary', 'แตะเพื่อเปิดงาน · หัวหน้าคดี/Admin กดรับทราบ'));
+    const rows = el('div', 'd-flex flex-column gap-2');
+    items.forEach(o => {
+      const row = el('div', 'obstacle-row' + (o.acked ? ' is-acked' : ''));
+      const txt = el('button', 'obstacle-open text-start');
+      txt.type = 'button';
+      txt.append(el('div', 'fw-bold text-break', o.taskName), el('div', 'small text-secondary', [o.caseName, o.byName, o.at ? formatThaiStamp(o.at) : ''].filter(Boolean).join(' · ')),
+        el('div', 'text-pre small mt-1', o.note));
+      if (o.acked) txt.append(el('div', 'small text-success mt-1', '✓ รับทราบโดย ' + o.ackName + (o.ackAt ? ' ' + formatThaiStamp(o.ackAt) : '')));
+      txt.addEventListener('click', () => openCaseTask({ caseId: o.caseId, taskId: o.taskId, stageCode: o.stageCode }));
+      row.append(txt);
+      if (o.canAck && !o.acked) row.append(actionButton('btn-sm btn-outline-success flex-shrink-0', 'fa-eye', 'รับทราบ', () => ackObstacle(o.taskId, true)));
+      rows.append(row);
+    });
+    box.replaceChildren(head, rows);
+  }
+</script>

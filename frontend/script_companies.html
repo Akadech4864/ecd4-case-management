@@ -1,0 +1,1803 @@
+<script>
+  /* ================= Module 9 นิติบุคคลที่ตรวจสอบ (นอมินี) — ขั้น A =================
+     หน้า companies = ตารางทุกบริษัท (ด่าน / โอกาสผิด % / ตรวจแล้ว % / ความผิดที่เสี่ยง / พิรุธเด่น) · กดจุดด่าน/ชิป = เข้าหัวข้อนั้นตรง
+     หน้า company = ข้อมูลรายบริษัทเรียงตามด่าน 1–8 + ผลวิเคราะห์สด (กติกาใน nomineerules.html ชุดเดียวกับ server)
+     กลับตาราง = ตัวกรอง การเรียง หน้า และตำแหน่งเลื่อนเดิม */
+  const Co = { list: null, lookups: null, me: null, scroll: 0, data: null, doc: null, people: [], dirty: false, focus: null, preview: null, previewSkipped: [], view: { stage: 1, topic: '1.1' }, open: '', seq: 0, whyOpen: false,
+    mode: 'map', evFilter: '', panelOpen: false };
+  const CO_LEVEL_CLASS = { high: 'co-high', mid: 'co-mid', low: 'co-low', wait: 'co-wait' };
+  const CO_ELEMENT = { d: ['fa-circle-check', 'พิสูจน์แล้ว', 'co-el-d'], w: ['fa-circle-exclamation', 'มีพิรุธ', 'co-el-w'], x: ['fa-circle-xmark', 'ไม่เข้า', 'co-el-x'], '': ['fa-circle', 'ยังไม่ตรวจ', 'co-el-n'] };
+
+  /* ---------- ตาราง ---------- */
+  async function loadCompaniesPage() {
+    const host = document.getElementById('coListBody');
+    if (!host) return;
+    if (Co.list) renderCompaniesPage();
+    else host.replaceChildren(el('div', 'small text-secondary', 'กำลังโหลด...'));
+    try {
+      const res = await callApi('apiListCompanies');
+      if (!res || !res.success) return host.replaceChildren(el('div', 'small text-danger', res ? res.message : 'โหลดไม่สำเร็จ'));
+      Object.assign(Co, { list: res.companies, lookups: res.lookups, me: res.me, links: null, weights: res.weights || {} });
+      if (AppNav.page === 'companies') renderCompaniesPage();
+    } catch (error) {
+      host.replaceChildren(el('div', 'small text-danger', error && error.message ? error.message : String(error)));
+    }
+  }
+
+  function coLevelBadge(level, risk) {
+    const b = el('span', 'co-level ' + (CO_LEVEL_CLASS[level.key] || ''));
+    b.append(el('i', 'fas ' + level.icon), document.createTextNode(' ' + (level.key === 'wait' ? 'รอข้อมูล' : risk + '% ' + level.label)));
+    return b;
+  }
+
+  function coStageDots(c, onPick) {
+    const box = el('div', 'co-dots');
+    NOM_STAGES.forEach((s, i) => {
+      const st = c.stages[i];
+      const b = el('button', 'co-dot' + (st === 2 ? ' is-done' : st === 1 ? ' is-part' : ''));
+      b.type = 'button';
+      b.title = 'ด่าน ' + s.no + ' ' + s.title + ' — ' + (st === 2 ? 'ครบ' : st === 1 ? 'กำลังทำ' : 'ยังไม่เริ่ม');
+      b.setAttribute('aria-label', b.title);
+      b.addEventListener('click', e => { e.stopPropagation(); onPick(s.no); });
+      box.append(b);
+    });
+    return box;
+  }
+
+  function renderCompaniesPage() {
+    const host = document.getElementById('coListBody');
+    const list = Co.list || [];
+    const count = key => list.filter(c => c.level.key === key).length;
+    const state = Shell.tables.companies || (Shell.tables.companies = { sort: 'risk', dir: -1, filters: {}, q: '', page: 0 });
+
+    const head = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+    const chips = el('div', 'd-flex flex-wrap gap-2 me-auto');
+    const chip = (label, n, cls, filter) => {
+      const b = el('button', 'pill-chip ' + (cls || '') + (state.filters.risk === filter || (!filter && !state.filters.risk) ? ' is-on' : ''), label + ' (' + n + ')');
+      b.type = 'button';
+      b.addEventListener('click', () => { state.filters.risk = filter || ''; state.page = 0; renderCompaniesPage(); });
+      return b;
+    };
+    chips.append(chip('ทั้งหมด', list.length, '', ''), chip('เสี่ยงสูง', count('high'), 'co-high', 'สูง'), chip('กลาง', count('mid'), 'co-mid', 'กลาง'),
+      chip('ต่ำ', count('low'), 'co-low', 'ต่ำ'), chip('รอข้อมูล', count('wait'), 'co-wait', 'รอข้อมูล'));
+    const file = Object.assign(el('input', 'd-none'), { type: 'file', accept: '.xlsx,.xls,.csv,.txt' });
+    file.addEventListener('change', () => { if (file.files[0]) coImportFile(file.files[0]); file.value = ''; });
+    head.append(chips, actionButton('btn-sm btn-outline-light', 'fa-file-arrow-down', 'แม่แบบ Excel', coTemplate),
+      actionButton('btn-sm btn-outline-primary', 'fa-file-import', 'นำเข้า Excel / CSV', () => file.click()), file);
+
+    const docs = Object.assign(el('input', 'd-none'), { type: 'file', accept: CO_DOC_ACCEPT, multiple: true });
+    docs.addEventListener('change', () => { const fl = [...docs.files]; docs.value = ''; coCreateFromDocs(fl); });
+    head.append(actionButton('btn-sm btn-accent fw-bold', 'fa-wand-magic-sparkles', 'สร้างจากเอกสาร DBD (AI)', () => docs.click()), docs);
+    head.append(actionButton('btn-sm btn-outline-light', 'fa-flask', 'สร้างบริษัทตัวอย่าง', coCreateDemo), actionButton('btn-sm btn-outline-light', 'fa-file-signature', 'หนังสือขอใช้ BDEX', coBdexLetter));
+    if (Co.me && Co.me.isAdmin) head.append(actionButton('btn-sm btn-outline-light', 'fa-plug', 'ตั้งค่าเชื่อม DBD', coDbdSettings));
+    if (Co.me && Co.me.isAdmin) head.append(actionButton('btn-sm btn-outline-light', 'fa-sliders', 'น้ำหนักพิรุธ', coEditWeights));
+    const tabs = el('div', 'co-tabs mb-2');
+    [['table', 'fa-table-list', 'ตารางบริษัท'], ['links', 'fa-diagram-project', 'ตรวจข้ามบริษัท']].forEach(([key, icon, label]) => {
+      const b = el('button', 'co-tab' + ((Co.tab || 'table') === key ? ' is-on' : ''), '');
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String((Co.tab || 'table') === key));
+      b.append(el('i', 'fas ' + icon + ' me-1'), document.createTextNode(label));
+      b.addEventListener('click', () => { Co.tab = key; renderCompaniesPage(); });
+      tabs.append(b);
+    });
+    if (Co.tab === 'links') {
+      const linksHost = el('div');
+      linksHost.id = 'coLinksBody';
+      host.replaceChildren(tabs, linksHost);
+      if (Co.links) renderCompanyLinks(); else loadCompanyLinks();
+      return;
+    }
+    // แผนที่ 3 มิติทั้งประเทศ (ทุกบริษัท) + ตัวกรองจังหวัดจากแผนที่
+    const body = [tabs, pmPanel(list), head];
+    if (Co.prov) {
+      const pf = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+      const n = list.filter(c => pmProv(c) === Co.prov).length;
+      pf.append(el('span', 'small text-secondary', 'กรองจากแผนที่:'), actionButton('btn-sm btn-primary', 'fa-xmark', 'จังหวัด' + Co.prov + ' (' + n + ') — ยกเลิก', () => pmFilter(Co.prov)));
+      body.push(pf);
+    }
+    if (Co.docBatch) body.push(coDocBatchPanel());
+    if (Co.preview) body.push(coImportPreview());
+    const tableHost = el('div');
+    body.push(tableHost);
+    host.replaceChildren(...body);
+    if (!list.length && !Co.preview && !Co.docBatch) {
+      const empty = el('div', 'empty-state');
+      empty.append(el('i', 'fas fa-building fa-2x mb-2 d-block'), document.createTextNode('ยังไม่มีบริษัท — กด "เพิ่มบริษัท" · "สร้างจากเอกสาร DBD (AI)" (เลือกหนังสือรับรอง/บอจ.5 หลายไฟล์ได้) · หรือ "นำเข้า Excel / CSV"'));
+      return tableHost.replaceChildren(empty);
+    }
+    dataTable(tableHost, {
+      state, rows: Co.prov ? list.filter(c => pmProv(c) === Co.prov) : list, pageSize: 50, empty: 'ไม่พบบริษัทตามตัวกรอง', onPage: () => { const c = document.getElementById('shellCenter'); if (c) c.scrollTop = 0; },
+      columns: [
+        { key: 'name', label: 'บริษัท', get: c => c.name, text: c => [c.name, c.regNo, c.companyId, c.province, c.leadName, c.source].join(' '), render: c => {
+          const box = el('div', 'co-name');
+          const top = el('div', 'd-flex align-items-center gap-2');
+          if (c.logoThumb) top.append(coLogoImg(c.logoThumb, 'co-logo-sm'));
+          top.append(el('div', 'fw-bold', c.name));
+          box.append(top, el('div', 'small text-secondary', [c.regNo || c.companyId, c.province].filter(Boolean).join(' · ')),
+            el('div', 'small text-secondary', [c.leadName, c.receivedDate ? 'รับ ' + c.receivedDate : ''].filter(Boolean).join(' · ')));
+          if (c.caseId) box.append(el('span', 'mf-tag fd-tag qs-done', 'เปิดคดี ' + c.caseId));
+          return box;
+        } },
+        { key: 'act', label: 'ธุรกิจ', filter: true, wrap: true, get: c => c.actList == null ? 'ยังไม่ระบุ' : c.actList === 0 ? 'ไม่อยู่ในบัญชี' : 'บัญชี ' + c.actList, render: c => {
+          const box = el('div', 'co-act');
+          const t = el('div', 'small', c.actLabel.length > 46 ? c.actLabel.slice(0, 44) + '…' : c.actLabel);
+          t.title = c.actLabel;
+          box.append(t, el('div', 'small text-secondary', c.foreignPct == null ? 'ยังไม่มีผู้ถือหุ้น' : 'ต่างด้าว ' + c.foreignPct + '%' + (c.foreignPctActual > c.foreignPct ? ' (พฤตินัย ' + c.foreignPctActual + '%)' : '')));
+          return box;
+        } },
+        { key: 'stages', label: 'ด่าน 1–8', get: c => c.stages.reduce((a, b) => a + b, 0), render: c => {
+          const box = el('div');
+          box.append(coStageDots(c, n => openCompany(c.companyId, n)), el('div', 'small text-secondary mt-1', 'ตรวจแล้ว ' + c.coverage + '%'));
+          return box;
+        } },
+        { key: 'risk', label: 'โอกาสผิด', filter: true, get: c => c.level.key === 'wait' ? -1 : c.risk, text: c => c.level.label, render: c => {
+          const box = el('div', 'co-risk');
+          box.title = c.reasons.map(r => '• ' + r.text).join('\n') || 'ยังไม่พบพิรุธ';
+          const bar = el('div', 'co-bar');
+          const fill = el('i', CO_LEVEL_CLASS[c.level.key]);
+          fill.style.width = Math.max(2, c.risk) + '%';
+          bar.append(fill);
+          box.append(coLevelBadge(c.level, c.risk), bar);
+          return box;
+        } },
+        { key: 'law', label: 'ความผิดที่เสี่ยง · พิรุธเด่น', filter: true, wrap: true, get: c => coHotLaws(c).map(o => 'ม.' + o.code).join(' ') || 'ไม่พบ', render: c => {
+          const box = el('div', 'co-chips co-why');
+          coHotLaws(c).forEach(o => {
+            const b = el('button', 'co-chip co-chip-law' + (o.state === 'd' ? ' is-d' : ''), 'ม.' + o.code + ' ' + o.done + '/' + o.total);
+            b.type = 'button';
+            b.title = o.title + ' — องค์ประกอบพิสูจน์แล้ว ' + o.done + ' จาก ' + o.total;
+            b.addEventListener('click', e => { e.stopPropagation(); openCompany(c.companyId, 8, 'law' + o.code); });
+            box.append(b);
+          });
+          c.top.forEach(f => {
+            const b = el('button', 'co-chip co-chip-flag', f.label.length > 28 ? f.label.slice(0, 26) + '…' : f.label);
+            b.type = 'button';
+            b.title = 'ด่าน ' + f.stage + ' · ' + f.label;
+            b.addEventListener('click', e => { e.stopPropagation(); openCompany(c.companyId, f.stage, f.code); });
+            box.append(b);
+          });
+          if (c.found > c.top.length) box.append(el('span', 'small text-secondary', '+' + (c.found - c.top.length)));
+          if (!box.children.length) box.append(el('span', 'small text-secondary', c.coverage < 25 ? 'ยังไม่ตรวจ' : 'ไม่พบพิรุธ'));
+          return box;
+        } },
+        { key: 'status', label: 'สถานะ', filter: true, get: c => c.status }
+      ],
+      onRow: c => openCompany(c.companyId)
+    });
+    if (Co.scroll) {
+      const center = document.getElementById('shellCenter');
+      if (center) center.scrollTop = Co.scroll;
+      window.scrollTo(0, Co.scroll);
+      Co.scroll = 0;
+    }
+  }
+
+  // ความผิดที่แสดงในตาราง: องค์ประกอบครบระดับมีพิรุธขึ้นไป หรือบริษัทเสี่ยงกลาง/สูงและพิสูจน์แล้วบางข้อ
+  function coHotLaws(c) {
+    return c.offences.filter(o => o.state === 'd' || o.state === 'w' || ((c.level.key === 'high' || c.level.key === 'mid') && (o.lead === 'd' || o.lead === 'w')));
+  }
+
+  function openCompany(companyId, stage, focus) {
+    const center = document.getElementById('shellCenter');
+    if (AppNav.page === 'companies') Co.scroll = (center && center.scrollTop) || window.scrollY || 0;
+    Co.focus = { companyId: companyId || '', stage: stage || 0, key: focus || '' };
+    // หน้าแรก = แผนผังการสืบสวน · ลิงก์ตรง (ด่าน/หัวข้อ/พิรุธ) หรือบริษัทใหม่ = หน้ากรอกข้อมูล
+    Co.mode = companyId && !stage && !focus ? 'map' : 'stages';
+    Co.dirty = false;
+    showPage('company');
+  }
+
+  async function backToCompanies() {
+    if (Co.dirty) {
+      const ok = await Swal.fire({ icon: 'question', title: 'ยังไม่ได้บันทึก', text: 'กลับไปตารางโดยไม่บันทึก?', showCancelButton: true, confirmButtonText: 'กลับโดยไม่บันทึก', cancelButtonText: 'อยู่ต่อ' });
+      if (!ok.isConfirmed) return;
+    }
+    Co.dirty = false;
+    const keep = Co.scroll;
+    showPage('companies');
+    Co.scroll = keep;
+    if (Co.list) renderCompaniesPage();
+  }
+
+  /* ---------- นำเข้า Excel / CSV ---------- */
+  const CO_IMPORT_COLS = [
+    ['regNo', /เลขทะเบียน|เลขนิติบุคคล|เลขประจำตัวผู้เสียภาษี|registration|reg\.?\s*no/i, 'เลขทะเบียนนิติบุคคล'],
+    ['name', /^(ชื่อ|ชื่อนิติบุคคล|ชื่อบริษัท|ชื่อห้าง|company|company name|name)$/i, 'ชื่อนิติบุคคล'],
+    ['entityType', /ประเภทนิติบุคคล|^ประเภท$|^type$/i, 'ประเภทนิติบุคคล'],
+    ['regDate', /วันที่จดทะเบียน|วันจดทะเบียน|registered/i, 'วันที่จดทะเบียน'],
+    ['capital', /ทุนจดทะเบียน|^ทุน$|capital/i, 'ทุนจดทะเบียน'],
+    ['address', /ที่ตั้ง|ที่อยู่|address/i, 'ที่ตั้ง'],
+    ['province', /จังหวัด|province/i, 'จังหวัด'],
+    ['objective', /วัตถุประสงค์|ประเภทธุรกิจ|ธุรกิจ|objective|business/i, 'วัตถุประสงค์ / ประเภทธุรกิจ'],
+    ['source', /แหล่งที่มา|ที่มา|source/i, 'แหล่งที่มาของเรื่อง'],
+    ['sourceRef', /เลขหนังสือ|เลขที่หนังสือ|เลขเรื่อง|เลขรับ/i, 'เลขหนังสือ / เลขเรื่อง'],
+    ['receivedDate', /วันที่รับ|รับเรื่อง/i, 'วันที่รับเรื่อง']
+  ];
+
+  function coTemplate() {
+    const head = CO_IMPORT_COLS.map(c => c[2]);
+    const sample = ['0105500000000', 'บริษัท ตัวอย่าง จำกัด', 'บริษัทจำกัด', '2020-01-15', '2000000', '1 ถนนตัวอย่าง แขวงตัวอย่าง เขตตัวอย่าง กรุงเทพมหานคร', 'กรุงเทพมหานคร',
+      'ร้านอาหารและเครื่องดื่ม', 'ร้องเรียน', 'ตช 0000/0000', '2026-10-15'];
+    const ws = XLSX.utils.aoa_to_sheet([head, sample]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'บริษัท');
+    downloadBlob(new Blob([XLSX.write(wb, { type: 'array', bookType: 'xlsx' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'แม่แบบนำเข้านิติบุคคล.xlsx');
+  }
+
+  function coEntityType(text, name) {
+    const t = String(text || '') + ' ' + String(name || '');
+    if (/มหาชน/.test(t)) return 'บริษัทมหาชนจำกัด';
+    if (/ห้างหุ้นส่วนจำกัด|หจก/.test(t)) return 'ห้างหุ้นส่วนจำกัด';
+    if (/ห้างหุ้นส่วนสามัญ/.test(t)) return 'ห้างหุ้นส่วนสามัญนิติบุคคล';
+    if (/บริษัท|บจก|จำกัด|co\.,?\s*ltd/i.test(t)) return 'บริษัทจำกัด';
+    return '';
+  }
+
+  async function coImportFile(f) {
+    if (f.size > 10 * 1024 * 1024) return Swal.fire({ icon: 'warning', title: 'ไฟล์ใหญ่เกิน 10 MB' });
+    try {
+      let rows;
+      if (/\.(csv|txt)$/i.test(f.name)) {
+        const wb = XLSX.read(await f.text(), { type: 'string', raw: true });
+        rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' });
+      } else {
+        const wb = XLSX.read(await f.arrayBuffer(), { type: 'array', cellDates: true });
+        rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '', dateNF: 'yyyy-mm-dd' });
+      }
+      const hi = rows.findIndex(r => r.some(c => /ชื่อ|name/i.test(String(c))));
+      if (hi === -1) return Swal.fire({ icon: 'warning', title: 'ไม่พบแถวหัวคอลัมน์', text: 'ต้องมีคอลัมน์ "ชื่อนิติบุคคล" (กด "แม่แบบ Excel" เพื่อดูตัวอย่าง)' });
+      const head = rows[hi].map(h => String(h || '').trim());
+      const idx = {};
+      CO_IMPORT_COLS.forEach(([key, re]) => {
+        const i = head.findIndex((h, j) => re.test(h) && !Object.values(idx).includes(j));
+        if (i !== -1) idx[key] = i;
+      });
+      if (idx.name === undefined) return Swal.fire({ icon: 'warning', title: 'ไม่พบคอลัมน์ชื่อนิติบุคคล', text: 'หัวคอลัมน์ที่อ่านได้: ' + head.join(', ') });
+      const list = rows.slice(hi + 1).map(r => {
+        const o = { keep: true };
+        Object.keys(idx).forEach(k => { o[k] = String(r[idx[k]] == null ? '' : r[idx[k]]).trim(); });
+        o.regNo = (o.regNo || '').replace(/[\s\-']/g, '');
+        o.entityType = coEntityType(o.entityType, o.name);
+        o.source = NOM_SOURCES.find(s => o.source && (s === o.source || s.indexOf(o.source) === 0)) || '';
+        o.capital = String(o.capital || '').replace(/[,\s]|บาท/g, '');
+        o.problem = !o.name ? 'ไม่มีชื่อ' : o.regNo && !/^\d{13}$/.test(o.regNo) ? 'เลขทะเบียนไม่ใช่ 13 หลัก' : '';
+        if (o.problem) o.keep = false;
+        return o;
+      }).filter(o => o.name || o.regNo);
+      if (!list.length) return Swal.fire({ icon: 'info', title: 'ไม่พบรายการในไฟล์' });
+      Co.preview = list.slice(0, 1000);
+      Co.previewSkipped = [];
+      renderCompaniesPage();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function coImportPreview() {
+    const sec = el('section', 'sheet mb-3');
+    const rows = Co.preview;
+    const keep = rows.filter(r => r.keep).length;
+    const h = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+    const t = el('h2', 'sheet-title me-auto mb-0', '');
+    t.append(el('i', 'fas fa-file-import me-2 text-accent'), document.createTextNode('ตรวจรายการก่อนนำเข้า (' + keep + ' / ' + rows.length + ')'));
+    h.append(t, actionButton('btn-sm btn-primary', 'fa-check', 'นำเข้า ' + keep + ' บริษัท', coSaveImport),
+      actionButton('btn-sm btn-outline-light', 'fa-xmark', 'ยกเลิก', () => { Co.preview = null; renderCompaniesPage(); }));
+    sec.append(h, el('div', 'small text-secondary mb-2', 'เลขทะเบียนที่มีในระบบแล้วจะถูกข้าม · ทุกรายการเริ่มที่สถานะ "รอตรวจ" ผู้รับผิดชอบ = ผู้นำเข้า · แสดง 200 แถวแรก'));
+    if (Co.previewSkipped.length) sec.append(el('div', 'small text-danger mb-2', Co.previewSkipped.join(' · ')));
+    const wrap = el('div', 'dt-scroll');
+    const table = el('table', 'dt-table');
+    const hr = el('tr');
+    ['', 'เลขทะเบียน', 'ชื่อนิติบุคคล', 'ประเภท', 'ทุน', 'จังหวัด', 'วัตถุประสงค์', 'แหล่งเรื่อง', ''].forEach(x => hr.append(el('th', '', x)));
+    const thead = el('thead');
+    thead.append(hr);
+    const tbody = el('tbody');
+    rows.slice(0, 200).forEach(r => {
+      const tr = el('tr');
+      const cb = Object.assign(el('input', 'form-check-input'), { type: 'checkbox', checked: r.keep, disabled: !!r.problem });
+      cb.setAttribute('aria-label', 'นำเข้า ' + r.name);
+      cb.addEventListener('change', () => { r.keep = cb.checked; renderCompaniesPage(); });
+      const td0 = el('td');
+      td0.append(cb);
+      tr.append(td0, el('td', '', r.regNo || '-'), el('td', 'wrap', r.name), el('td', '', r.entityType || '-'), el('td', '', r.capital ? Number(r.capital).toLocaleString('th-TH') : '-'),
+        el('td', '', r.province || '-'), el('td', 'wrap', (r.objective || '').slice(0, 80)), el('td', '', r.source || '-'), el('td', 'small text-danger', r.problem || ''));
+      tbody.append(tr);
+    });
+    table.append(thead, tbody);
+    wrap.append(table);
+    sec.append(wrap);
+    return sec;
+  }
+
+  async function coSaveImport() {
+    const list = Co.preview.filter(r => r.keep).map(r => { const o = Object.assign({}, r); delete o.keep; delete o.problem; return o; });
+    if (!list.length) return Swal.fire({ icon: 'warning', title: 'ไม่ได้เลือกรายการ' });
+    showLoader(true);
+    try {
+      const res = await callApi('apiImportCompanies', list);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'นำเข้าไม่สำเร็จ');
+      Co.preview = null;
+      Swal.fire({ icon: res.skipped ? 'info' : 'success', title: res.message, text: (res.skippedList || []).slice(0, 8).join('\n') });
+      loadCompaniesPage();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ---------- รายบริษัท: ด่าน → หัวข้อย่อย (ขั้น B) ----------
+     Co.view = { stage, topic } · ข้อมูลทั้งบริษัทอยู่ในหน่วยความจำ สลับหัวข้อได้โดยไม่หาย · ปุ่ม "บันทึก" บันทึกทั้งบริษัท
+     รายการ (บุคคล / พยาน) ใช้กติกาแถบบันทึก: ยังไม่มี = ฟอร์มเปิด · มีแล้ว = แถบสรุป กดแถบ = แก้ในที่ */
+  async function loadCompanyPage() {
+    const host = document.getElementById('coBody');
+    if (!host) return;
+    const f = Co.focus || {};
+    if (!f.companyId) {
+      Co.data = { company: null, cross: { person: {}, address: {} }, crossNames: {}, weights: {}, canDelete: false, lookups: Co.lookups || { users: [], units: [] }, me: Co.me || {} };
+      coStartDoc(null);
+      Co.view = { stage: 1, topic: '1.1' };
+      return renderCompanyPage();
+    }
+    host.replaceChildren(el('div', 'small text-secondary', 'กำลังโหลด...'));
+    try {
+      const res = await callApi('apiGetCompany', f.companyId);
+      if (!res || !res.success) return host.replaceChildren(el('div', 'small text-danger', res ? res.message : 'โหลดไม่สำเร็จ'));
+      Co.data = res;
+      coStartDoc(res.company);
+      Co.view = coViewFor(f);
+      Co.focus = Object.assign({}, f, { stage: 0, key: '' });
+      // มาจากงานของคดีนอมินี: เปิดหน้าที่ตรงกับงาน
+      const after = Co.afterLoad || '';
+      Co.afterLoad = '';
+      if (after === 'requests' || after === 'docs') Co.mode = after;
+      if (after === 'witness') { Co.mode = 'map'; Co.cmView = 'evidence'; Co.cmFocus = ''; }
+      renderCompanyPage();
+      if (/^F\d\d$/.test(f.key)) setTimeout(() => coScrollTo('coFlag' + f.key), 60);
+      else if (/^law/.test(f.key)) setTimeout(() => coScrollTo('coLaw' + f.key.slice(3)), 60);
+    } catch (error) {
+      host.replaceChildren(el('div', 'small text-danger', error && error.message ? error.message : String(error)));
+    }
+  }
+
+  // ลิงก์ตรง: พิรุธ → หัวข้อของพิรุธ · law → 8.1 · รหัสหัวข้อ → หัวข้อนั้น · ด่าน → หัวข้อแรกที่ยังไม่ครบ
+  function coViewFor(f) {
+    if (/^F\d\d$/.test(f.key || '')) { const t = nomTopicOfFlag(f.key); if (t) return { stage: t.stage, topic: t.code }; }
+    if (/^law/.test(f.key || '')) return { stage: 8, topic: '8.1' };
+    const byCode = NOM_TOPICS.find(t => t.code === f.key);
+    if (byCode) return { stage: byCode.stage, topic: byCode.code };
+    const stage = f.stage || 1;
+    const a = coAnalysis();
+    const list = NOM_TOPICS.filter(t => t.stage === stage);
+    const open = list.find(t => a.topics[t.code] < 2) || list[0];
+    return { stage: stage, topic: open.code };
+  }
+
+  function coStartDoc(c) {
+    const me = (Co.data && Co.data.me) || {};
+    Co.doc = c ? JSON.parse(JSON.stringify(c)) : { companyId: '', regNo: '', name: '', nameEn: '', entityType: 'บริษัทจำกัด', regDate: '', capital: '', paidCapital: '', address: '', province: '',
+      objective: '', businessActual: '', actItem: '', permit: '', source: '', sourceRef: '', receivedDate: new Date().toISOString().slice(0, 10), status: 'รอตรวจ', opinion: '',
+      leadId: me.userId || '', unitId: me.isAdmin ? '' : me.unitId || '', checks: {}, evidence: [], note: '', people: [] };
+    if (!Array.isArray(Co.doc.evidence)) Co.doc.evidence = [];
+    ['capital', 'paidCapital'].forEach(k => { if (!Number(Co.doc[k])) Co.doc[k] = ''; });
+    Co.people = (Co.doc.people || []).map((p, i) => {
+      const q = Object.assign({ roles: [] }, p, { _k: 'p' + i });
+      ['shares', 'votes', 'paid', 'juristicForeignPct'].forEach(k => { if (!Number(q[k])) q[k] = ''; });
+      return q;
+    });
+    delete Co.doc.people;
+    Co.drafts = Array.isArray(Co.doc.drafts) ? Co.doc.drafts : [];
+    delete Co.doc.drafts;
+    Co.requests = Co.doc.requests && typeof Co.doc.requests === 'object' ? Co.doc.requests : {};
+    delete Co.doc.requests;
+    Co.topicFiles = Co.doc.topicFiles && typeof Co.doc.topicFiles === 'object' ? Co.doc.topicFiles : {};
+    delete Co.doc.topicFiles;
+    Co.draftWork = null;
+    Co.draftDirty = false;
+    Co.open = '';
+    Co.ai = null;
+    Co.seq = Co.people.length;
+  }
+
+  function coBlankPerson(roles) { return { _k: 'p' + (Co.seq++), personId: '', name: '', kind: 'บุคคล', nationality: '', idNo: '', roles: roles || ['ผู้ถือหุ้น'], shares: '', shareClass: '', votes: '', paid: '', juristicForeignPct: '', nominee: false, note: '' }; }
+
+  function coAnalysis() { return nomAnalyze(Co.doc, Co.people, { cross: Co.data.cross, weights: Co.data.weights }); }
+
+  function coChanged() {
+    Co.dirty = true;
+    coRefresh();
+  }
+
+  function coField(obj, key, label, opts) {
+    const o = opts || {};
+    let inp;
+    if (o.options) {
+      inp = el('select', 'form-select form-select-sm');
+      o.options.forEach(op => {
+        if (op.group) {
+          const g = el('optgroup');
+          g.label = op.group;
+          op.items.forEach(x => g.append(new Option(x[1], x[0])));
+          inp.append(g);
+        } else inp.append(new Option(Array.isArray(op) ? op[1] : op, Array.isArray(op) ? op[0] : op));
+      });
+      inp.value = obj[key] == null ? '' : obj[key];
+    } else if (o.area) {
+      inp = el('textarea', 'form-control form-control-sm');
+      inp.rows = o.rows || 2;
+      inp.value = obj[key] || '';
+    } else {
+      inp = el('input', 'form-control form-control-sm');
+      inp.type = o.type || 'text';
+      inp.value = obj[key] == null ? '' : obj[key];
+      if (o.placeholder) inp.placeholder = o.placeholder;
+      if (o.list) inp.setAttribute('list', o.list);
+      if (o.inputmode) inp.inputMode = o.inputmode;
+    }
+    if (o.disabled) inp.disabled = true;
+    inp.addEventListener(o.options ? 'change' : 'input', () => { obj[key] = inp.value; if (o.rerender) { Co.dirty = true; coRenderTopic(); coRefresh(); } else coChanged(); });
+    if (o.refresh) inp.addEventListener('change', () => { coRenderTopic(); coRefresh(); });
+    const wrap = el('label', 'fe-field' + (o.wide ? ' is-wide' : ''));
+    wrap.append(el('span', 'small text-secondary', label), inp);
+    return wrap;
+  }
+
+  // ช่องข้อมูลบริษัทตามชื่อช่อง (หัวข้อแบบ form)
+  function coCompanyField(key) {
+    const d = Co.doc;
+    const lk = Co.data.lookups || { users: [], units: [] };
+    const me = Co.data.me || {};
+    const F = {
+      name: () => coField(d, 'name', 'ชื่อนิติบุคคล *', { wide: true }),
+      regNo: () => coField(d, 'regNo', 'เลขทะเบียนนิติบุคคล (13 หลัก)', { inputmode: 'numeric' }),
+      entityType: () => coField(d, 'entityType', 'ประเภทนิติบุคคล', { options: [['', '-']].concat(NOM_ENTITY_TYPES) }),
+      regDate: () => coField(d, 'regDate', 'วันที่จดทะเบียน', { type: 'date' }),
+      capital: () => coField(d, 'capital', 'ทุนจดทะเบียน (บาท)', { inputmode: 'numeric' }),
+      paidCapital: () => coField(d, 'paidCapital', 'ทุนชำระแล้ว (บาท)', { inputmode: 'numeric' }),
+      nameEn: () => coField(d, 'nameEn', 'ชื่อภาษาอังกฤษ', { wide: true }),
+      address: () => coField(d, 'address', 'ที่ตั้งสำนักงาน', { wide: true }),
+      province: () => coField(d, 'province', 'จังหวัด'),
+      source: () => coField(d, 'source', 'แหล่งที่มาของเรื่อง', { options: [['', '-']].concat(NOM_SOURCES) }),
+      sourceRef: () => coField(d, 'sourceRef', 'เลขหนังสือ / เลขเรื่อง'),
+      receivedDate: () => coField(d, 'receivedDate', 'วันที่รับเรื่อง', { type: 'date' }),
+      leadId: () => coField(d, 'leadId', 'ผู้รับผิดชอบ', { options: [['', '-']].concat(lk.users.map(u => [u.userId, u.name])) }),
+      unitId: () => me.isAdmin ? coField(d, 'unitId', 'กองที่รับผิดชอบ', { options: [['', 'ไม่ระบุกอง (ทุกกองเห็น)']].concat(lk.units.map(u => [u.unitId, u.name])) }) : null,
+      objective: () => coField(d, 'objective', 'วัตถุประสงค์ / ประเภทธุรกิจตามทะเบียน', { area: true, wide: true }),
+      businessActual: () => coField(d, 'businessActual', 'ธุรกิจที่ทำจริง (จากภาพ / โฆษณา / คู่ค้า / พยาน)', { area: true, wide: true }),
+      actItem: () => coField(d, 'actItem', 'ประเภทธุรกิจตามบัญชีท้าย พ.ร.บ.', { wide: true, rerender: true, options: [['', 'ยังไม่ระบุ'], ['none', 'ไม่อยู่ในบัญชีท้าย พ.ร.บ.']].concat([1, 2, 3].map(n => ({
+        group: NOM_ACT_LIST_NAMES[n], items: NOM_ACT_LIST.filter(x => x.list === n).map(x => [x.code, '(' + x.code.replace(/^\d\./, '') + ') ' + x.label]) }))) }),
+      permit: () => coField(d, 'permit', 'ใบอนุญาต / หนังสือรับรอง (ม.11, 12, 17)', { wide: true, rerender: true, options: NOM_PERMITS.map(p => [p.code, p.label]) }),
+      status: () => coField(d, 'status', 'สถานะเรื่อง', { options: NOM_STATUSES }),
+      opinion: () => coField(d, 'opinion', 'ความเห็น / สรุปผลการตรวจสอบ', { area: true, rows: 4, wide: true }),
+      note: () => coField(d, 'note', 'หมายเหตุ', { wide: true })
+    };
+    return F[key] ? F[key]() : null;
+  }
+
+  // พิรุธ 1 ข้อ: ยังไม่ตรวจ / พบ / ไม่พบ + บันทึก · ข้อที่ระบบตรวจเองแสดงผลของระบบ (เจ้าหน้าที่ตั้งทับได้)
+  function coFlagRow(f, a) {
+    const res = a.flags.find(x => x.code === f.code);
+    const chk = Co.doc.checks[f.code] || {};
+    const row = el('div', 'co-flag' + (res.state === 'found' ? ' is-found' : res.state === 'clear' ? ' is-clear' : ''));
+    row.id = 'coFlag' + f.code;
+    const top = el('div', 'd-flex flex-wrap align-items-center gap-2');
+    const label = el('div', 'co-flag-label me-auto', '');
+    label.append(el('span', 'co-flag-w', f.weight >= 0.3 ? 'แรง' : f.weight >= 0.2 ? 'กลาง' : 'เบา'), document.createTextNode(f.label));
+    const seg = el('div', 'btn-group btn-group-sm');
+    seg.setAttribute('role', 'radiogroup');
+    seg.setAttribute('aria-label', f.label);
+    [['', f.auto ? 'ตามระบบ' : 'ยังไม่ตรวจ'], ['found', 'พบ'], ['clear', 'ไม่พบ']].forEach(([v, t]) => {
+      const b = el('button', 'btn btn-outline-secondary' + ((chk.s || '') === v ? ' active' : ''), t);
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String((chk.s || '') === v));
+      b.addEventListener('click', () => {
+        Co.doc.checks[f.code] = Object.assign({}, Co.doc.checks[f.code] || {}, { s: v });
+        Co.dirty = true;
+        coRenderTopic();
+        coRefresh();
+      });
+      seg.append(b);
+    });
+    top.append(label, seg);
+    row.append(top);
+    if (f.auto && !chk.s) row.append(el('div', 'small co-auto', res.state === 'found' ? 'ระบบตรวจพบจากข้อมูลที่กรอก' : res.state === 'clear' ? 'ระบบตรวจแล้วไม่พบ' : 'ระบบยังตรวจไม่ได้ (ข้อมูลไม่พอ)'));
+    if ((f.code === 'F10' || f.code === 'F23') && res.state === 'found') {
+      const names = Object.values(Co.data.crossNames || {});
+      if (names.length) row.append(el('div', 'small text-secondary', 'บริษัทอื่นในระบบ: ' + names.slice(0, 8).join(' · ') + (names.length > 8 ? ' …' : '')));
+    }
+    const note = Object.assign(el('input', 'form-control form-control-sm mt-1'), { value: chk.n || '', placeholder: 'บันทึก / พยานหลักฐานที่อ้าง (ถ้ามี)' });
+    note.setAttribute('aria-label', 'บันทึก ' + f.label);
+    note.addEventListener('input', () => { Co.doc.checks[f.code] = Object.assign({}, Co.doc.checks[f.code] || {}, { n: note.value }); Co.dirty = true; coRefresh(); });
+    row.append(note);
+    return row;
+  }
+
+  function coFlagList(codes, a) {
+    const box = el('div', 'co-flags');
+    (codes || []).forEach(code => { const f = NOM_FLAGS.find(x => x.code === code); if (f) box.append(coFlagRow(f, a)); });
+    return box;
+  }
+
+  /* ---------- รายการแบบแถบบันทึก ---------- */
+  function coRecordBar(icon, title, chips, open, onToggle) {
+    const bar = el('button', 'co-rec' + (open ? ' is-open' : ''));
+    bar.type = 'button';
+    bar.setAttribute('aria-expanded', String(open));
+    const ic = el('i', 'fas ' + icon);
+    ic.setAttribute('aria-hidden', 'true');
+    const t = el('span', 'co-rec-title', title);
+    const c = el('span', 'co-rec-chips');
+    chips.filter(Boolean).forEach(x => c.append(el('span', 'co-tag' + (x.cls ? ' ' + x.cls : ''), x.t || x)));
+    bar.append(ic, t, c, el('i', 'fas ' + (open ? 'fa-chevron-up' : 'fa-chevron-down') + ' co-rec-caret'));
+    bar.addEventListener('click', onToggle);
+    return bar;
+  }
+
+  function coRecordFoot(onDelete) {
+    const foot = el('div', 'd-flex flex-wrap gap-2 mt-2');
+    foot.append(actionButton('btn-sm btn-primary', 'fa-floppy-disk', 'บันทึก', coSave), actionButton('btn-sm btn-outline-light', 'fa-chevron-up', 'ย่อ', () => { Co.open = ''; coRenderTopic(); }));
+    if (onDelete) foot.append(actionButton('btn-sm btn-link text-danger ms-auto', 'fa-trash', 'ลบรายการนี้', onDelete));
+    return foot;
+  }
+
+  function coPersonForm(p) {
+    const box = el('div', 'co-rec-form');
+    const g = el('div', 'fe-grid');
+    g.append(coField(p, 'name', 'ชื่อ (บุคคล / นิติบุคคล)', { wide: true }),
+      coField(p, 'kind', 'ประเภท', { options: ['บุคคล', 'นิติบุคคล'], rerender: true }),
+      coField(p, 'nationality', p.kind === 'นิติบุคคล' ? 'ประเทศที่จดทะเบียน' : 'สัญชาติ', { list: 'coNat', placeholder: 'ไทย', refresh: true }),
+      coField(p, 'idNo', p.kind === 'นิติบุคคล' ? 'เลขนิติบุคคล' : 'เลขบัตร / พาสปอร์ต'));
+    if (p.roles.indexOf('ผู้ถือหุ้น') !== -1) {
+      g.append(coField(p, 'shares', 'จำนวนหุ้น', { inputmode: 'numeric' }), coField(p, 'shareClass', 'ชนิดหุ้น', { options: [['', '-'], 'สามัญ', 'บุริมสิทธิ'] }),
+        coField(p, 'votes', 'จำนวนเสียง (ถ้ารู้)', { inputmode: 'numeric' }), coField(p, 'paid', 'ชำระค่าหุ้นแล้ว (บาท)', { inputmode: 'numeric' }));
+      if (p.kind === 'นิติบุคคล') g.append(coField(p, 'juristicForeignPct', '% ต่างด้าวในนิติบุคคลนี้', { inputmode: 'decimal', refresh: true }));
+    }
+    g.append(coField(p, 'note', 'หมายเหตุ (อาชีพ รายได้ ความสัมพันธ์ ฯลฯ)', { wide: true }));
+    box.append(g);
+    const roles = el('div', 'd-flex flex-wrap gap-1 mt-1');
+    NOM_ROLES.forEach(r => {
+      const on = p.roles.indexOf(r) !== -1;
+      const b = el('button', 'pill-chip' + (on ? ' is-on' : ''), r);
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(on));
+      b.addEventListener('click', () => { p.roles = on ? p.roles.filter(x => x !== r) : p.roles.concat([r]); Co.dirty = true; coRenderTopic(); coRefresh(); });
+      roles.append(b);
+    });
+    box.append(roles);
+    const info = el('div', 'd-flex flex-wrap align-items-center gap-3 mt-1');
+    if (!nomIsAlien(p) && p.roles.indexOf('ผู้ถือหุ้น') !== -1) {
+      const lab = el('label', 'form-check small mb-0');
+      const cb = Object.assign(el('input', 'form-check-input'), { type: 'checkbox', checked: !!p.nominee });
+      cb.addEventListener('change', () => { p.nominee = cb.checked; Co.dirty = true; coRenderTopic(); coRefresh(); });
+      lab.append(cb, el('span', 'form-check-label', 'ถือหุ้นแทนคนต่างด้าว (เจ้าหน้าที่ระบุ)'));
+      info.append(lab);
+    }
+    info.append(el('span', 'small ' + (nomIsAlien(p) ? 'text-danger' : 'text-secondary'), nomIsAlien(p) ? 'นับเป็นคนต่างด้าว (ม.4)' : 'นับเป็นคนไทย'));
+    box.append(info, coRecordFoot(() => { Co.people = Co.people.filter(x => x !== p); Co.open = ''; Co.dirty = true; coRenderTopic(); coRefresh(); }));
+    return box;
+  }
+
+  function coPeopleTopic(t) {
+    const box = el('div', 'co-recs');
+    const holders = t.group === 'holders';
+    const list = Co.people.filter(p => holders ? p.roles.indexOf('ผู้ถือหุ้น') !== -1 : p.roles.some(r => r !== 'ผู้ถือหุ้น'));
+    const total = Co.people.filter(p => p.roles.indexOf('ผู้ถือหุ้น') !== -1).reduce((s, p) => s + (Number(String(p.shares).replace(/,/g, '')) || 0), 0);
+    if (!list.length && !Co.open) {
+      const p = coBlankPerson(holders ? ['ผู้ถือหุ้น'] : ['กรรมการ']);
+      Co.people.push(p);
+      Co.open = p._k;
+      list.push(p);
+    }
+    list.forEach(p => {
+      const open = Co.open === p._k;
+      const sh = Number(String(p.shares).replace(/,/g, '')) || 0;
+      const chips = [nomIsAlien(p) ? { t: 'ต่างด้าว' + (p.nationality ? ' · ' + p.nationality : ''), cls: 'is-alien' } : p.nationality ? p.nationality : { t: 'ยังไม่ระบุสัญชาติ', cls: 'is-miss' },
+        holders && total ? Math.round(sh / total * 10000) / 100 + '%' : '', p.nominee ? { t: 'ถือแทน', cls: 'is-alien' } : '',
+        p.roles.filter(r => holders ? r !== 'ผู้ถือหุ้น' : true).join(' · ')];
+      box.append(coRecordBar(p.kind === 'นิติบุคคล' ? 'fa-building' : 'fa-user', p.name || 'ยังไม่ระบุชื่อ', chips, open, () => { Co.open = open ? '' : p._k; coRenderTopic(); }));
+      if (open) box.append(coPersonForm(p));
+    });
+    const nat = el('datalist');
+    nat.id = 'coNat';
+    ['ไทย', 'จีน', 'รัสเซีย', 'เมียนมา', 'สหรัฐอเมริกา', 'สหราชอาณาจักร', 'เยอรมนี', 'ฝรั่งเศส', 'ญี่ปุ่น', 'เกาหลีใต้', 'อินเดีย', 'ไต้หวัน', 'ฮ่องกง', 'สิงคโปร์', 'มาเลเซีย', 'เวียดนาม', 'ลาว', 'กัมพูชา', 'ออสเตรเลีย', 'อิสราเอล', 'บริติชเวอร์จินไอส์แลนด์']
+      .forEach(n => nat.append(Object.assign(el('option'), { value: n })));
+    box.append(nat, actionButton('btn-sm btn-outline-primary mt-1', 'fa-user-plus', holders ? 'เพิ่มผู้ถือหุ้น' : 'เพิ่มกรรมการ / บุคคล', () => {
+      const p = coBlankPerson(holders ? ['ผู้ถือหุ้น'] : ['กรรมการ']);
+      Co.people.push(p);
+      Co.open = p._k;
+      Co.dirty = true;
+      coRenderTopic();
+    }));
+    return box;
+  }
+
+  function coEvidenceForm(e, kind) {
+    const box = el('div', 'co-rec-form');
+    const g = el('div', 'fe-grid');
+    if (kind === 'witness') g.append(coField(e, 'role', 'บทบาท', { options: [['', '-']].concat(NOM_WITNESS_ROLES), rerender: true }), coField(e, 'name', 'ชื่อพยาน', { wide: true }));
+    else if (kind === 'doc') g.append(coField(e, 'role', 'หน่วยงาน / แหล่ง', { options: [['', '-']].concat(Object.keys(NOM_DOC_SOURCES)) }), coField(e, 'name', 'เอกสาร', { wide: true }));
+    else g.append(coField(e, 'role', 'ชนิด', { options: [['', '-']].concat(NOM_OBJECT_TYPES) }), coField(e, 'name', 'รายการ', { wide: true }));
+    g.append(coField(e, 'status', 'สถานะ', { options: NOM_EV_STATUS[kind], rerender: true }), coField(e, 'date', kind === 'witness' ? 'วันที่สอบ / นัด' : kind === 'doc' ? 'วันที่ขอ / ได้รับ' : 'วันที่ได้', { type: 'date' }),
+      coField(e, 'summary', kind === 'witness' ? 'สาระสำคัญของคำให้การ' : kind === 'doc' ? 'เลขหนังสือ / สาระสำคัญที่พบ' : 'รายละเอียด / ที่เก็บ', { area: true, rows: 3, wide: true }));
+    box.append(g);
+    if (kind === 'witness') box.append(coQuestionBlock(e));
+    box.append(coRecordFoot(() => { Co.doc.evidence = Co.doc.evidence.filter(x => x !== e); Co.open = ''; Co.dirty = true; coRenderTopic(); coRefresh(); }));
+    return box;
+  }
+
+  function coAddEvidence(kind, role, name) {
+    const e = { id: 'E' + Date.now().toString(36) + Math.floor(Math.random() * 1000), kind, role: role || '', name: name || '', date: '', status: NOM_EV_STATUS[kind][0], summary: '' };
+    Co.doc.evidence.push(e);
+    Co.open = e.id;
+    Co.dirty = true;
+    coRenderTopic();
+    coRefresh();
+  }
+
+  function coEvidenceTopic(t, a) {
+    const kind = t.ev;
+    const box = el('div', 'co-recs');
+    if (kind === 'doc') {
+      // รอบ 53.2: พยานเอกสารแยกตามหน่วยงาน — รายการย่อย สถานะ หนังสือที่ส่ง (ร่างในระบบ/นำเข้าไฟล์) ไฟล์ตอบกลับ ในการ์ดเดียวกัน
+      if (Co.evFilter) { Co.reqFocus = Co.evFilter; Co.evFilter = ''; }
+      const host = el('div');
+      crqRender(host, { embedded: true });
+      box.append(host);
+      if (t.flags) box.append(coFlagList(t.flags, a));
+      return box;
+    }
+    const only = kind === 'doc' && Co.evFilter ? Co.evFilter : '';
+    const list = Co.doc.evidence.filter(e => e.kind === kind && (!only || e.role === only));
+    if (only) {
+      const f = el('div', 'd-flex align-items-center gap-2 mb-1');
+      f.append(el('span', 'small', 'เฉพาะหน่วยงาน: '), el('b', 'small', only), actionButton('btn-sm btn-link link-accent p-0', 'fa-filter-circle-xmark', 'แสดงทุกหน่วยงาน', () => { Co.evFilter = ''; coRenderTopic(); }));
+      box.append(f);
+    }
+    // ชิปเพิ่มเร็ว
+    const quick = el('div', 'co-quick');
+    if (kind === 'doc') {
+      Object.keys(NOM_DOC_SOURCES).filter(src => !only || src === only).forEach(src => {
+        const row = el('div', 'co-quick-row');
+        const lab = el('span', 'small fw-bold co-src');
+        const lg = coAgencyLogo(src);
+        if (lg) lab.append(lg);
+        lab.append(document.createTextNode(src));
+        row.append(lab);
+        NOM_DOC_SOURCES[src].forEach(doc => {
+          const have = list.some(e => e.name === doc);
+          const b = el('button', 'co-chip' + (have ? ' is-have' : ''), (have ? '✓ ' : '+ ') + doc);
+          b.type = 'button';
+          b.disabled = have;
+          b.addEventListener('click', () => coAddEvidence('doc', src, doc));
+          row.append(b);
+        });
+        quick.append(row);
+      });
+    } else {
+      const row = el('div', 'co-quick-row');
+      (kind === 'witness' ? NOM_WITNESS_ROLES : NOM_OBJECT_TYPES).forEach(r => {
+        const b = el('button', 'co-chip', '+ ' + r);
+        b.type = 'button';
+        b.addEventListener('click', () => coAddEvidence(kind, r, ''));
+        row.append(b);
+      });
+      quick.append(row);
+    }
+    if (!list.length && !Co.open) box.append(el('div', 'small text-secondary mb-1', 'ยังไม่มีรายการ — กดชิปด้านล่างเพื่อเพิ่ม'));
+    list.forEach(e => {
+      const open = Co.open === e.id;
+      const done = e.status === NOM_EV_DONE[kind];
+      const chips = [e.role, { t: e.status, cls: done ? 'is-done' : 'is-miss' }, e.date];
+      box.append(coRecordBar(kind === 'witness' ? 'fa-user' : kind === 'doc' ? 'fa-file-lines' : 'fa-box', e.name || e.role || 'รายการ', chips, open, () => { Co.open = open ? '' : e.id; coRenderTopic(); }));
+      if (open) box.append(coEvidenceForm(e, kind));
+    });
+    if (kind === 'doc') box.append(coLetterBar(only));
+    box.append(quick);
+    if (t.flags) box.append(coFlagList(t.flags, a));
+    return box;
+  }
+
+  function coOffenceCard(o) {
+    const card = el('div', 'co-law');
+    card.id = 'coLaw' + o.code;
+    const h = el('div', 'd-flex align-items-center gap-2 mb-1');
+    h.append(el('span', 'fw-bold me-auto', o.title), el('span', 'small text-secondary', 'พิสูจน์แล้ว ' + o.done + '/' + o.total));
+    card.append(h);
+    o.elements.forEach((e, i) => {
+      const m = CO_ELEMENT[e.state] || CO_ELEMENT[''];
+      const row = el('div', 'co-el ' + m[2]);
+      const ic = el('i', 'fas ' + m[0]);
+      ic.setAttribute('aria-hidden', 'true');
+      const txt = el('div', 'min-w-0 flex-grow-1');
+      txt.append(el('div', '', e.label), el('div', 'small text-secondary', m[1] + (e.manual ? ' (เจ้าหน้าที่ยืนยัน)' : '') + (e.why ? ' · ' + e.why : '')));
+      const key = 'el:' + o.code + ':' + i;
+      const sel = el('select', 'form-select form-select-sm co-el-set');
+      [['', 'ตามระบบ'], ['d', 'พิสูจน์แล้ว'], ['w', 'มีพิรุธ'], ['x', 'ไม่เข้า']].forEach(([v, t]) => sel.append(new Option(t, v)));
+      sel.value = (Co.doc.checks[key] && Co.doc.checks[key].s) || '';
+      sel.setAttribute('aria-label', 'ยืนยันองค์ประกอบ ' + e.label);
+      sel.addEventListener('change', () => { Co.doc.checks[key] = { s: sel.value, n: '' }; Co.dirty = true; coRenderTopic(); coRefresh(); });
+      row.append(ic, txt, sel);
+      card.append(row);
+    });
+    return card;
+  }
+
+  function coAlienSummary(a) {
+    const stats = el('div', 'co-stats co-stats-4 mb-2');
+    [['ต่างด้าวตามทะเบียน', a.foreignPct == null ? '-' : a.foreignPct + '%'], ['ตามพฤตินัย (รวมถือแทน)', a.foreignPctActual == null ? '-' : a.foreignPctActual + '%'],
+      ['เสียงโหวตต่างด้าว', a.voteForeignPct == null ? '-' : a.voteForeignPct + '%'], ['คนต่างด้าวตามทะเบียน', a.alienDirect ? 'ใช่ (ม.4)' : 'ไม่ใช่ / ยังไม่พอ']]
+      .forEach(([k, v]) => { const d = el('div'); d.append(el('span', 'small text-secondary', k), el('b', '', v)); stats.append(d); });
+    return stats;
+  }
+
+  /* ---------- วาดหน้า ---------- */
+  const CO_TOPIC_ICON = { 2: ['fa-circle-check', 'ครบ', 'co-t-done'], 1: ['fa-circle-half-stroke', 'กำลังทำ', 'co-t-part'], 0: ['fa-circle', 'ยังไม่เริ่ม', 'co-t-none'] };
+
+  function renderCompanyPage() {
+    const host = document.getElementById('coBody');
+    const d = Co.doc;
+    document.getElementById('coTitle').textContent = d.name || 'เพิ่มบริษัท';
+    coHeaderLogo();
+    document.getElementById('coSub').textContent = [d.regNo, d.companyId, d.entityType, d.province].filter(Boolean).join(' · ') || 'เริ่มที่ด่าน 1 กรอกชื่อนิติบุคคลแล้วกดบันทึก';
+
+    // แถบบน: ปุ่มกลับ 1 ปุ่ม (หน้าแผนผัง = กลับตาราง · หน้ากรอก = กลับแผนผังจุดเดิม) · บันทึก · เครื่องมืออื่นรวมในเมนู "⋯"
+    const bar = el('div', 'co-actions d-flex flex-wrap align-items-center gap-2 mb-2');
+    const dirty = el('span', 'small co-dirty');
+    dirty.id = 'coDirty';
+    const mode = Co.mode === 'stages' || Co.mode === 'docs' || Co.mode === 'requests' ? Co.mode : 'map';
+    const back = mode === 'map' ? actionButton('btn-sm btn-outline-light', 'fa-arrow-left', 'ตารางนิติบุคคล', backToCompanies)
+      : actionButton('btn-sm btn-primary', 'fa-arrow-left', 'กลับแผนผังการสืบสวน', async () => {
+        if (Co.mode === 'docs' && Co.draftDirty) {
+          const r = await Swal.fire({ icon: 'question', title: 'ยังไม่ได้บันทึกร่าง', text: 'กลับไปแผนผังโดยไม่บันทึกร่าง?', showCancelButton: true, confirmButtonText: 'กลับโดยไม่บันทึก', cancelButtonText: 'อยู่ต่อ' });
+          if (!r.isConfirmed) return;
+          Co.draftDirty = false;
+          Co.draftWork = null;
+        }
+        cmBackToMap();
+      });
+    back.title = mode === 'map' ? 'กลับตารางนิติบุคคล' : 'กลับหน้าแผนผัง ตรงจุดที่กดเข้ามา';
+    bar.append(back, el('span', 'me-auto'), dirty, actionButton('btn-sm btn-primary fw-bold', 'fa-floppy-disk', 'บันทึก', coSave), coToolsMenu(mode));
+    if (mode === 'requests') {
+      const box = el('div');
+      host.replaceChildren(bar, box);
+      crqRender(box);
+      coRefresh();
+      renderCrumbs();
+      return;
+    }
+    if (mode === 'docs') {
+      const docs = el('div');
+      host.replaceChildren(bar, docs);
+      cmdRender(docs);
+      coRefresh();
+      renderCrumbs();
+      return;
+    }
+    if (mode === 'map') {
+      const map = el('div', 'cm');
+      map.id = 'coMap';
+      host.replaceChildren(bar, map);
+      coRefresh();
+      renderCrumbs();
+      return;
+    }
+    const nav = el('nav', 'co-topics');
+    nav.id = 'coTopics';
+    nav.setAttribute('aria-label', 'หัวข้อย่อยของด่าน');
+    const work = el('section', 'sheet co-work');
+    work.id = 'coWork';
+    const grid = el('div', 'co-stage-grid');
+    grid.append(nav, work);
+    host.replaceChildren(bar, grid);
+    coRenderTopic();
+    coRefresh();
+    renderCrumbs();
+  }
+
+  // ส่วนที่เปลี่ยนตามข้อมูล: สรุปความเสี่ยง · แถบด่าน · รายการหัวข้อย่อย · ป้ายยังไม่บันทึก (ไม่วาดฟอร์มใหม่ ไม่เสีย focus)
+  function coRefresh() {
+    const a = coAnalysis();
+    const v = Co.view;
+    const sum = document.getElementById('coSum');
+    if (sum) {
+      const box = el('div', 'co-sum-in');
+      if (Co.doc.logo) box.append(coLogoImg(Co.doc.logo, 'co-logo-md'));
+      const big = el('div', 'co-sum-risk ' + (CO_LEVEL_CLASS[a.level.key] || ''));
+      big.append(el('span', 'small', 'โอกาสผิดกฎหมาย'), el('b', '', a.level.key === 'wait' ? 'รอข้อมูล' : a.risk + '% ' + a.level.label));
+      const meta = el('div', 'co-sum-meta');
+      [['ตรวจแล้ว', a.coverage + '%'], ['ต่างด้าวตามทะเบียน', a.foreignPct == null ? '-' : a.foreignPct + '%'], ['ตามพฤตินัย', a.foreignPctActual == null ? '-' : a.foreignPctActual + '%'],
+        ['ธุรกิจ', a.actLabel.length > 40 ? a.actLabel.slice(0, 38) + '…' : a.actLabel]].forEach(([k, val]) => { const x = el('span'); x.append(el('span', 'text-secondary', k + ' '), el('b', '', val)); meta.append(x); });
+      const laws = el('div', 'co-chips');
+      a.offences.filter(o => o.state === 'd' || o.state === 'w').forEach(o => {
+        const b = el('button', 'co-chip co-chip-law' + (o.state === 'd' ? ' is-d' : ''), 'ม.' + o.code + ' ' + o.done + '/' + o.total);
+        b.type = 'button';
+        b.title = o.title;
+        b.addEventListener('click', () => coGo(8, '8.1', 'coLaw' + o.code));
+        laws.append(b);
+      });
+      box.append(big, meta, laws);
+      const why = el('details', 'co-why-box');
+      why.append(el('summary', 'small', 'เพราะ (' + a.reasons.length + ')'));
+      if (!a.reasons.length) why.append(el('div', 'small text-secondary', 'ยังไม่พบพิรุธ'));
+      a.reasons.forEach(x => {
+        const r = el('div', 'small' + (x.t === 'cap' ? ' text-success' : x.t === 'gate' ? ' text-danger' : ''), '• ' + x.text + (x.w ? ' (' + (x.w >= 0.3 ? 'แรง' : x.w >= 0.2 ? 'กลาง' : 'เบา') + ')' : ''));
+        if (x.code) {
+          r.classList.add('co-why-link');
+          r.addEventListener('click', () => { const t = nomTopicOfFlag(x.code); if (t) coGo(t.stage, t.code, 'coFlag' + x.code); });
+        }
+        why.append(r);
+      });
+      why.append(el('div', 'small text-secondary mt-1', 'ตัวเลขใช้คัดกรองและจัดลำดับงาน ไม่ใช่ข้อยุติทางกฎหมาย'));
+      if (Co.whyOpen) why.open = true;
+      why.addEventListener('toggle', () => { Co.whyOpen = why.open; });
+      sum.replaceChildren(box, why);
+    }
+    const strip = document.getElementById('coStrip');
+    if (strip) {
+      strip.replaceChildren(...NOM_STAGES.map((s, i) => {
+        const st = a.stages[i];
+        const b = el('button', 'co-step' + (st === 2 ? ' is-done' : st === 1 ? ' is-part' : '') + (v.stage === s.no ? ' is-on' : ''), '');
+        b.type = 'button';
+        b.setAttribute('aria-current', v.stage === s.no ? 'step' : 'false');
+        b.append(el('i', 'fas ' + s.icon), document.createTextNode(' ' + s.no + '. ' + s.title));
+        b.addEventListener('click', () => coGo(s.no));
+        return b;
+      }));
+    }
+    const nav = document.getElementById('coTopics');
+    if (nav) {
+      const st = NOM_STAGES[v.stage - 1];
+      const head = el('div', 'co-topics-head', 'ด่าน ' + st.no + ' · ' + st.title);
+      nav.replaceChildren(head, ...NOM_TOPICS.filter(t => t.stage === v.stage).map(t => {
+        const m = CO_TOPIC_ICON[a.topics[t.code]];
+        const b = el('button', 'co-topic ' + m[2] + (v.topic === t.code ? ' is-on' : ''));
+        b.type = 'button';
+        b.setAttribute('aria-current', v.topic === t.code ? 'true' : 'false');
+        const ic = el('i', 'fas ' + m[0]);
+        ic.title = m[1];
+        const txt = el('span', 'co-topic-txt');
+        txt.append(el('span', '', t.code + ' ' + t.title), el('span', 'small text-secondary', coTopicHint(t, a)));
+        b.append(ic, txt);
+        b.addEventListener('click', () => coGo(t.stage, t.code));
+        return b;
+      }));
+    }
+    const dirty = document.getElementById('coDirty');
+    if (dirty) dirty.textContent = Co.dirty ? '● ยังไม่บันทึก' : '';
+    if (document.getElementById('coMap')) cmRender(a);
+    return a;
+  }
+
+  // บรรทัดสรุปใต้ชื่อหัวข้อย่อย
+  function coTopicHint(t, a) {
+    if (t.kind === 'people') {
+      const n = Co.people.filter(p => String(p.name || '').trim() && (t.group === 'holders' ? p.roles.indexOf('ผู้ถือหุ้น') !== -1 : p.roles.some(r => r !== 'ผู้ถือหุ้น'))).length;
+      return n ? n + ' คน' : 'ยังไม่มี';
+    }
+    if (t.kind === 'evidence') {
+      const list = Co.doc.evidence.filter(e => e.kind === t.ev);
+      return list.length ? list.filter(e => e.status === NOM_EV_DONE[t.ev]).length + '/' + list.length + ' ' + NOM_EV_DONE[t.ev] : 'ยังไม่มี';
+    }
+    if (t.kind === 'laws') return a.offences.map(o => 'ม.' + o.code + ' ' + o.done + '/' + o.total).join(' · ');
+    if (t.flags && t.kind !== 'form') {
+      const f = a.flags.filter(x => t.flags.indexOf(x.code) !== -1);
+      const found = f.filter(x => x.state === 'found').length;
+      return found ? 'พบพิรุธ ' + found : f.every(x => x.state === 'clear') ? 'ไม่พบพิรุธ' : f.some(x => x.state) ? 'ตรวจบางข้อ' : 'ยังไม่ตรวจ';
+    }
+    if (t.code === '3.2') return a.actLabel.length > 30 ? a.actLabel.slice(0, 28) + '…' : a.actLabel;
+    if (t.code === '3.3') return nomPermitLabel(Co.doc.permit).slice(0, 30);
+    if (t.code === '8.2') return Co.doc.status;
+    return '';
+  }
+
+  function coGo(stage, topic, scrollId) {
+    if (!document.getElementById('coWork')) return cmOpenTopic(topic || coViewFor({ stage }).topic, scrollId);   // อยู่หน้าแผนผัง
+    Co.view = topic ? { stage, topic } : coViewFor({ stage });
+    Co.open = '';
+    coRenderTopic();
+    coRefresh();
+    if (scrollId) setTimeout(() => coScrollTo(scrollId), 40);
+    else {
+      const work = document.getElementById('coWork');
+      if (work && work.getBoundingClientRect().top < 0) work.scrollIntoView({ block: 'start' });
+    }
+  }
+
+  function coRenderTopic() {
+    const work = document.getElementById('coWork');
+    if (!work) {
+      if (Co.mode === 'requests' && Co.reqHost) crqRender(Co.reqHost);   // หน้าหนังสือรายหน่วยงาน: แก้/ลบรายการจากฟอร์มย่อย
+      return;
+    }
+    const a = coAnalysis();
+    const t = NOM_TOPICS.find(x => x.code === Co.view.topic) || NOM_TOPICS[0];
+    const st = a.topics[t.code];
+    const m = CO_TOPIC_ICON[st];
+    const h = el('h2', 'sheet-title mb-2', '');
+    h.append(el('i', 'fas ' + t.icon + ' me-2 text-accent'), document.createTextNode(t.code + ' ' + t.title), el('span', 'co-tag ms-2 ' + (st === 2 ? 'is-done' : st === 1 ? 'is-part' : 'is-miss'), m[1]));
+    const how = el('div', 'co-how');
+    how.append(el('div', 'small', t.how || ''));
+    if (t.docs && t.docs.length) {
+      const docs = el('div', 'co-chips mt-1');
+      docs.append(el('span', 'small text-secondary', 'เอกสาร:'));
+      t.docs.forEach(x => docs.append(el('span', 'co-tag', x)));
+      how.append(docs);
+    }
+    const body = Co.ai ? [cmTrail(t), coAiPanel(), h, how] : [cmTrail(t), h, how];
+    if (t.kind === 'form') {
+      const g = el('div', 'fe-grid');
+      t.fields.forEach(k => { const f = coCompanyField(k); if (f) g.append(f); });
+      body.push(g);
+      if (t.code === '3.2') body.push(coActSuggestions());
+      if (t.code === '3.2' || t.code === '3.3') body.push(el('div', 'small text-secondary mt-1', 'รายการบัญชีตามคู่มือ DSI 2558 — ยืนยันกับฉบับปัจจุบัน (พ.ร.ฎ. 2556 / กฎกระทรวงยกเว้นธุรกิจบริการ) ก่อนใช้สรุปความเห็น'));
+      if (t.flags) body.push(coFlagList(t.flags, a));
+      if (t.code === '8.2') body.push(coVerdictActions());
+      if (t.code === '1.1') body.push(coLogoBox());
+    } else if (t.kind === 'people') {
+      if (t.group === 'holders') body.push(coAlienSummary(a));
+      body.push(coPeopleTopic(t));
+    } else if (t.kind === 'summary') {
+      body.push(coAlienSummary(a), coFlagList(t.flags, a));
+    } else if (t.kind === 'flags') {
+      body.push(coFlagList(t.flags, a));
+    } else if (t.kind === 'evidence') {
+      body.push(coEvidenceTopic(t, a));
+    } else if (t.kind === 'laws') {
+      const laws = el('div', 'co-laws');
+      a.offences.forEach(o => laws.append(coOffenceCard(o)));
+      body.push(laws);
+    }
+    body.push(coTopicFiles(t, a));   // รอบ 58: ไฟล์แนบรายหัวข้อ
+    // ไปหัวข้อถัดไป
+    const idx = NOM_TOPICS.indexOf(t);
+    const foot = el('div', 'd-flex flex-wrap gap-2 mt-3 pt-2 co-work-foot');
+    if (idx > 0) { const p = NOM_TOPICS[idx - 1]; foot.append(actionButton('btn-sm btn-outline-light', 'fa-chevron-left', p.code + ' ' + p.title, () => coGo(p.stage, p.code))); }
+    foot.append(el('span', 'me-auto'), actionButton('btn-sm btn-primary', 'fa-floppy-disk', 'บันทึก', coSave));
+    if (idx < NOM_TOPICS.length - 1) { const n = NOM_TOPICS[idx + 1]; foot.append(actionButton('btn-sm btn-outline-primary', 'fa-chevron-right', n.code + ' ' + n.title, () => coGo(n.stage, n.code))); }
+    body.push(foot);
+    work.replaceChildren(...body);
+  }
+
+  function coScrollTo(id) {
+    const node = document.getElementById(id);
+    if (!node) return;
+    node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    node.classList.add('co-flash');
+    setTimeout(() => node.classList.remove('co-flash'), 1600);
+  }
+
+  async function coSave() {
+    const d = Co.doc;
+    if (!String(d.name || '').trim()) {
+      coGo(1, '1.1');
+      Swal.fire({ icon: 'warning', title: 'กรุณาระบุชื่อนิติบุคคล (ด่าน 1.1)' });
+      return false;
+    }
+    const people = Co.people.filter(p => String(p.name || '').trim()).map(p => { const q = Object.assign({}, p); delete q._k; return q; });
+    const form = Object.assign({}, d, { people });
+    delete form.drafts;
+    delete form.requests;
+    delete form.topicFiles;
+    showLoader(true);
+    try {
+      const res = await callApi('apiSaveCompany', form);
+      showLoader(false);
+      if (!res || !res.success) { showApiError(res, 'บันทึกไม่สำเร็จ'); return false; }
+      Co.dirty = false;
+      Co.list = null;
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: res.message });
+      const view = Co.view;
+      const again = await callApi('apiGetCompany', res.companyId);
+      if (!again || !again.success) { showApiError(again, 'โหลดใหม่ไม่สำเร็จ'); return false; }
+      Co.data = again;
+      Co.focus = { companyId: res.companyId, stage: 0, key: '' };
+      coStartDoc(again.company);
+      Co.view = view;
+      renderCompanyPage();
+      return true;
+    } catch (error) {
+      showError(error);
+      return false;
+    }
+  }
+
+  async function coDelete() {
+    const d = Co.doc;
+    const ok = await Swal.fire({ icon: 'warning', title: 'ลบ "' + d.name + '"?', text: 'ข้อมูลบุคคลและผลตรวจของบริษัทนี้จะไม่แสดงอีก', showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b', focusCancel: true });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiDeleteCompany', d.companyId);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'ลบไม่สำเร็จ');
+      Co.dirty = false;
+      Co.list = null;
+      showPage('companies');
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= ขั้น C: AI อ่านเอกสาร · เสนอบัญชีธุรกิจ · ตรวจข้ามบริษัท ================= */
+  const CO_DOC_ACCEPT = '.pdf,.docx,image/*';
+  const CO_OPINION_FLAG = { 'ไม่มีเงื่อนไข': 'clear', 'มีเงื่อนไข': 'found', 'ไม่แสดงความเห็น': 'found', 'ไม่ถูกต้อง': 'found' };
+  const CO_DOC_EVIDENCE = { 'หนังสือรับรอง': 'หนังสือรับรองการจดทะเบียน', 'บอจ.5': 'บอจ.5 ผู้ถือหุ้นและการเปลี่ยนแปลง', 'งบการเงิน': 'งบการเงิน' };
+  const CO_FIELD_LABEL = { name: 'ชื่อนิติบุคคล', nameEn: 'ชื่อภาษาอังกฤษ', regNo: 'เลขทะเบียน', entityType: 'ประเภทนิติบุคคล', regDate: 'วันที่จดทะเบียน', capital: 'ทุนจดทะเบียน',
+    paidCapital: 'ทุนชำระแล้ว', address: 'ที่ตั้ง', province: 'จังหวัด', objective: 'วัตถุประสงค์' };
+
+  async function coReadDocFile(f) {
+    if (f.size > 10 * 1024 * 1024) throw new Error('ไฟล์ใหญ่เกิน 10 MB: ' + f.name);
+    const res = await callApi('apiAiReadCompanyDoc', { fileName: f.name, mimeType: f.type || mimeFromName(f.name), base64: await readFileBase64(f) });
+    if (!res || !res.success) throw Object.assign(new Error(res ? res.message : 'อ่านไม่สำเร็จ'), { res });
+    return res.proposal;
+  }
+
+  // ปุ่มในหน้าบริษัท: อ่านเอกสาร → แผงให้เลือกใช้ทีละช่อง
+  // เมนู "⋯ เครื่องมือ": อ่านเอกสาร AI · ดึงข้อมูล DBD · (หน้าแผนผัง) กรอกรายด่าน · (หน้ากรอก) กลับตาราง · ลบ
+  function coToolsMenu(mode) {
+    const wrap = el('div', 'dropdown');
+    const toggle = actionButton('btn-sm btn-outline-light dropdown-toggle', 'fa-ellipsis', 'เครื่องมือ', () => {});
+    toggle.setAttribute('data-bs-toggle', 'dropdown');
+    toggle.setAttribute('aria-expanded', 'false');
+    const menu = el('ul', 'dropdown-menu dropdown-menu-end');
+    const ai = coAiButton();
+    const aiFile = ai.querySelector('input[type=file]');
+    const item = (icon, text, fn, cls) => {
+      const li = el('li');
+      const b = el('button', 'dropdown-item' + (cls ? ' ' + cls : ''));
+      b.type = 'button';
+      b.append(el('i', 'fas ' + icon + ' me-2'), document.createTextNode(text));
+      b.addEventListener('click', fn);
+      li.append(b);
+      menu.append(li);
+    };
+    const sep = () => { const li = el('li'); li.append(el('hr', 'dropdown-divider')); menu.append(li); };
+    item('fa-wand-magic-sparkles', 'อ่านเอกสาร DBD ด้วย AI', () => aiFile.click());
+    item('fa-building-columns', 'ดึงข้อมูล DBD (BDEX)', coDbdLookup);
+    sep();
+    if (mode !== 'requests') item('fa-building-columns', 'หนังสือขอข้อมูลรายหน่วยงาน (ส่ง/ตอบกลับ)', () => crqOpen(''));
+    item('fa-file-signature', 'ร่างหนังสือทุกหน่วยงานพร้อมกัน', cmdCreateLetters);
+    item('fa-wand-magic-sparkles', 'ร่างรายงานการสืบสวน (AI)', cmdCreateReport);
+    if (mode !== 'docs') item('fa-folder-open', 'เอกสารที่ร่าง (' + (Co.drafts || []).length + ')', cmdOpenDocs);
+    sep();
+    if (mode === 'map') item('fa-list-ol', 'กรอกข้อมูลรายด่าน (ทุกหัวข้อ)', () => cmOpenTopic(Co.view.topic || '1.1'));
+    else item('fa-table-list', 'กลับตารางนิติบุคคล', backToCompanies);
+    if (Co.data.canDelete) { sep(); item('fa-trash', 'ลบบริษัทนี้', coDelete, 'text-danger'); }
+    wrap.append(toggle, menu, aiFile);
+    return wrap;
+  }
+
+  function coAiButton() {
+    const file = Object.assign(el('input', 'd-none'), { type: 'file', accept: CO_DOC_ACCEPT });
+    file.addEventListener('change', async () => {
+      const f = file.files[0];
+      file.value = '';
+      if (!f) return;
+      showLoader(true);
+      try {
+        const prop = await coReadDocFile(f);
+        showLoader(false);
+        coShowAiProposal(prop, f.name);
+      } catch (error) {
+        showLoader(false);
+        if (error.res) showApiError(error.res, 'AI อ่านเอกสารไม่สำเร็จ'); else showError(error);
+      }
+    });
+    const b = actionButton('btn-sm btn-accent fw-bold', 'fa-wand-magic-sparkles', 'อ่านเอกสาร DBD ด้วย AI', () => file.click());
+    b.title = 'หนังสือรับรอง / บอจ.5 / งบการเงิน / ข้อบังคับ (PDF ภาพ Word) — AI กรอกให้ ตรวจก่อนใช้';
+    const wrap = el('span');
+    wrap.append(b, file);
+    return wrap;
+  }
+
+  function coShowAiProposal(prop, fileName) {
+    const d = Co.doc;
+    const c = prop.company;
+    const fields = Object.keys(CO_FIELD_LABEL).filter(k => c[k] !== '' && c[k] !== 0 && c[k] != null && String(c[k]) !== String(d[k] || '')).map(k => ({ key: k, value: c[k], use: !d[k] }));
+    const people = prop.people.map(p => ({ p, match: coFindPerson(Co.people, p), use: true }));
+    const actCode = prop.actSuggest.code || (prop.keywordAct[0] && prop.keywordAct[0].code) || '';
+    const opinion = prop.financial.auditorOpinion;
+    const evName = CO_DOC_EVIDENCE[prop.docType];
+    Co.ai = {
+      fileName, prop, fields, people,
+      act: actCode && actCode !== d.actItem ? { code: actCode, use: !d.actItem, reason: prop.actSuggest.code ? 'AI: ' + (prop.actSuggest.reason || '') : 'คำสำคัญ: ' + prop.keywordAct[0].hits.join(', ') } : null,
+      opinion: opinion ? { s: CO_OPINION_FLAG[opinion], use: !(Co.doc.checks.F18 && Co.doc.checks.F18.s),
+        note: ['งบการเงิน' + (prop.financial.year ? ' ปี ' + prop.financial.year : ''), prop.financial.auditorName ? 'ผู้สอบบัญชี ' + prop.financial.auditorName : '', 'ความเห็น: ' + opinion, prop.financial.notes].filter(Boolean).join(' · ') } : null,
+      evidence: evName && !Co.doc.evidence.some(e => e.name === evName && e.status === 'ได้รับแล้ว') ? { name: evName, use: true } : null,
+      signing: prop.signing ? { text: prop.signing, use: !String(d.note || '').includes(prop.signing.slice(0, 30)) } : null
+    };
+    Co.panelOpen = true;
+    if (!document.getElementById('coWork')) { Co.mode = 'stages'; renderCompanyPage(); } else coRenderTopic();   // จากหน้าแผนผัง = เปิดหน้ากรอก
+    const w = document.getElementById('coWork');
+    if (w) w.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
+
+  function coAiPanel() {
+    const ai = Co.ai;
+    const box = el('div', 'co-ai mb-3');
+    const h = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+    const t = el('div', 'fw-bold me-auto', '');
+    t.append(el('i', 'fas fa-wand-magic-sparkles me-2 text-accent'), document.createTextNode('AI อ่าน ' + (ai.prop.docType || 'เอกสาร') + ' — ' + ai.fileName));
+    h.append(t, actionButton('btn-sm btn-primary', 'fa-check', 'ใช้ข้อมูลที่เลือก', coApplyAi), actionButton('btn-sm btn-outline-light', 'fa-xmark', 'ปิด', () => { Co.ai = null; coRenderTopic(); }));
+    box.append(h, el('div', 'small text-secondary mb-2', 'ตรวจกับต้นฉบับทุกครั้ง (โดยเฉพาะตัวเลขหุ้น สัญชาติ เลขทะเบียน) · ติ๊กเฉพาะที่จะใช้ · ใช้แล้วยังต้องกด "บันทึก"'));
+    const row = (obj, label, now, next) => {
+      const r = el('label', 'co-ai-row');
+      const cb = Object.assign(el('input', 'form-check-input'), { type: 'checkbox', checked: !!obj.use });
+      cb.addEventListener('change', () => { obj.use = cb.checked; });
+      const txt = el('span', 'co-ai-txt');
+      txt.append(el('b', '', label), el('span', 'small', next));
+      if (now) txt.append(el('span', 'small text-secondary', 'เดิม: ' + now));
+      r.append(cb, txt);
+      return r;
+    };
+    if (ai.fields.length) {
+      box.append(el('div', 'small fw-bold mt-1', 'ข้อมูลนิติบุคคล'));
+      ai.fields.forEach(f => box.append(row(f, CO_FIELD_LABEL[f.key], Co.doc[f.key] ? String(Co.doc[f.key]) : '', typeof f.value === 'number' ? f.value.toLocaleString('th-TH') : String(f.value))));
+    }
+    if (ai.people.length) {
+      box.append(el('div', 'small fw-bold mt-2', 'บุคคล (' + ai.people.length + ')'));
+      ai.people.forEach(x => {
+        const p = x.p;
+        box.append(row(x, (x.match ? '↻ ' : '+ ') + p.name, x.match ? 'ตรงกับ "' + x.match.name + '" ในระบบ — อัปเดตช่องที่ AI อ่านได้' : '',
+          [p.kind === 'นิติบุคคล' ? 'นิติบุคคล' : '', p.nationality, p.roles.join(' · '), p.shares ? p.shares.toLocaleString('th-TH') + ' หุ้น' : '', p.shareClass, p.idNo ? 'เลข ' + p.idNo : ''].filter(Boolean).join(' · ')));
+      });
+    }
+    if (ai.act) {
+      const a = NOM_ACT_LIST.find(x => x.code === ai.act.code);
+      box.append(el('div', 'small fw-bold mt-2', 'ประเภทธุรกิจตามบัญชีท้าย'), row(ai.act, ai.act.code === 'none' ? 'ไม่อยู่ในบัญชีท้าย' : 'บัญชี ' + a.list + ' (' + a.code.replace(/^\d\./, '') + ') ' + a.label, Co.doc.actItem ? nomActLabel(Co.doc) : '', ai.act.reason));
+    }
+    if (ai.opinion) box.append(el('div', 'small fw-bold mt-2', 'งบการเงิน → พิรุธ 6.3'), row(ai.opinion, ai.opinion.s === 'found' ? 'ตั้ง "พบ" พิรุธผู้สอบบัญชี (F18)' : 'ตั้ง "ไม่พบ" พิรุธผู้สอบบัญชี (F18)', '', ai.opinion.note));
+    if (ai.evidence) box.append(el('div', 'small fw-bold mt-2', 'พยานเอกสาร (7.2)'), row(ai.evidence, 'บันทึก "' + ai.evidence.name + '" = ได้รับแล้ว', '', 'จากไฟล์ ' + ai.fileName));
+    if (ai.signing) box.append(el('div', 'small fw-bold mt-2', 'อำนาจกรรมการ'), row(ai.signing, 'ใส่ในหมายเหตุ', '', ai.signing.text));
+    if (!ai.fields.length && !ai.people.length && !ai.act && !ai.opinion && !ai.evidence) box.append(el('div', 'small text-secondary', 'ไม่พบข้อมูลใหม่จากเอกสารนี้'));
+    return box;
+  }
+
+  // หาคนเดิม: เลขบัตร/พาสปอร์ตตรงกัน หรือชื่อตรงกัน (ตัดคำนำหน้า/ช่องว่าง)
+  function coFindPerson(list, p) {
+    const nameKey = x => nomPersonKey({ name: x.name });
+    const k = nomPersonKey(p);
+    return list.find(x => k && nomPersonKey(x) === k) || list.find(x => nameKey(x) && nameKey(x) === nameKey(p)) || null;
+  }
+
+  // รวมบุคคล: เลขบัตร/ชื่อตรงกัน = อัปเดตช่องที่ว่างหรือ AI อ่านได้ + รวมบทบาท · ไม่ตรง = เพิ่มใหม่
+  function coMergePerson(list, p, match) {
+    if (match) {
+      ['kind', 'nationality', 'idNo', 'shareClass'].forEach(k => { if (p[k]) match[k] = p[k]; });
+      ['shares', 'paid'].forEach(k => { if (p[k]) match[k] = p[k]; });
+      match.roles = [...new Set((match.roles || []).concat(p.roles))];
+      if (!match.name) match.name = p.name;
+      return match;
+    }
+    const q = coBlankPerson(p.roles.length ? p.roles : ['ผู้ถือหุ้น']);
+    Object.assign(q, { name: p.name, kind: p.kind, nationality: p.nationality, idNo: p.idNo, shares: p.shares || '', shareClass: p.shareClass, paid: p.paid || '' });
+    list.push(q);
+    return q;
+  }
+
+  function coApplyAi() {
+    const ai = Co.ai;
+    const d = Co.doc;
+    ai.fields.filter(f => f.use).forEach(f => { d[f.key] = f.value; });
+    Co.people = Co.people.filter(p => String(p.name || '').trim());
+    ai.people.filter(x => x.use).forEach(x => coMergePerson(Co.people, x.p, x.match));
+    if (ai.act && ai.act.use) d.actItem = ai.act.code;
+    if (ai.opinion && ai.opinion.use) d.checks.F18 = Object.assign({}, d.checks.F18 || {}, { s: ai.opinion.s, n: ai.opinion.note.slice(0, 500) });
+    if (ai.evidence && ai.evidence.use) {
+      const have = d.evidence.find(e => e.name === ai.evidence.name);
+      if (have) have.status = 'ได้รับแล้ว';
+      else d.evidence.push({ id: 'E' + Date.now().toString(36), kind: 'doc', role: 'กรมพัฒนาธุรกิจการค้า', name: ai.evidence.name, date: new Date().toISOString().slice(0, 10), status: 'ได้รับแล้ว', summary: 'AI อ่านจากไฟล์ ' + ai.fileName });
+    }
+    if (ai.signing && ai.signing.use) d.note = [d.note, 'อำนาจกรรมการ: ' + ai.signing.text].filter(Boolean).join(' · ').slice(0, 1000);
+    Co.ai = null;
+    Co.dirty = true;
+    renderCompanyPage();
+    Swal.fire({ toast: true, position: 'top', icon: 'info', timer: 2600, showConfirmButton: false, title: 'ใส่ข้อมูลแล้ว — ตรวจแล้วกด "บันทึก"' });
+  }
+
+  // 3.2: เสนอบัญชีจากคำสำคัญในวัตถุประสงค์ / ธุรกิจที่ทำจริง
+  function coActSuggestions() {
+    const list = nomSuggestAct([Co.doc.objective, Co.doc.businessActual].join(' '));
+    const box = el('div', 'co-chips mt-2');
+    if (!list.length) { box.append(el('span', 'small text-secondary', 'ระบบยังเสนอไม่ได้ — กรอกวัตถุประสงค์/ธุรกิจที่ทำจริงในหัวข้อ 3.1')); return box; }
+    box.append(el('span', 'small text-secondary', 'ระบบเสนอจากคำสำคัญ:'));
+    list.forEach(s => {
+      const on = Co.doc.actItem === s.code;
+      const b = el('button', 'co-chip' + (on ? ' is-have' : ''), (on ? '✓ ' : '') + 'บัญชี ' + s.list + ' (' + s.code.replace(/^\d\./, '') + ') ' + (s.label.length > 34 ? s.label.slice(0, 32) + '…' : s.label));
+      b.type = 'button';
+      b.title = s.label + ' — คำที่พบ: ' + s.hits.join(', ');
+      b.addEventListener('click', () => { Co.doc.actItem = s.code; Co.dirty = true; coRenderTopic(); coRefresh(); });
+      box.append(b);
+    });
+    return box;
+  }
+
+  /* ---------- หน้าตาราง: สร้างจากเอกสารหลายไฟล์ ---------- */
+  async function coCreateFromDocs(files) {
+    const list = [...files].slice(0, 30);
+    if (!list.length) return;
+    const groups = [];
+    const fails = [];
+    for (let i = 0; i < list.length; i++) {
+      showLoader(true);
+      const ld = document.querySelector('#loader .text-secondary');
+      if (ld) ld.textContent = 'AI อ่านเอกสาร ' + (i + 1) + '/' + list.length + ' — ' + list[i].name;
+      try {
+        const prop = await coReadDocFile(list[i]);
+        const c = prop.company;
+        const key = c.regNo || c.name;
+        let g = groups.find(x => key && (x.company.regNo || x.company.name) === key);
+        if (!g) { g = { files: [], company: {}, people: [], prop: [], use: true, act: '', checks: {}, evidence: [] }; groups.push(g); }
+        g.files.push(list[i].name);
+        Object.keys(CO_FIELD_LABEL).forEach(k => { if (!g.company[k] && c[k]) g.company[k] = c[k]; });
+        prop.people.forEach(p => coMergePerson(g.people, p, coFindPerson(g.people, p)));
+        if (!g.act) g.act = prop.actSuggest.code || (prop.keywordAct[0] && prop.keywordAct[0].code) || '';
+        if (prop.financial.auditorOpinion) g.checks.F18 = { s: CO_OPINION_FLAG[prop.financial.auditorOpinion], n: ('งบการเงิน ' + prop.financial.year + ' ความเห็น: ' + prop.financial.auditorOpinion + ' ' + prop.financial.notes).slice(0, 500) };
+        if (CO_DOC_EVIDENCE[prop.docType]) g.evidence.push({ kind: 'doc', role: 'กรมพัฒนาธุรกิจการค้า', name: CO_DOC_EVIDENCE[prop.docType], date: new Date().toISOString().slice(0, 10), status: 'ได้รับแล้ว', summary: 'AI อ่านจากไฟล์ ' + list[i].name });
+      } catch (error) {
+        fails.push(list[i].name + ': ' + (error.message || error));
+      }
+    }
+    showLoader(false);
+    const ld = document.querySelector('#loader .text-secondary');
+    if (ld) ld.textContent = 'กำลังโหลด...';
+    const known = Co.list || [];
+    groups.forEach(g => {
+      const ex = known.find(c => g.company.regNo && c.regNo === g.company.regNo);
+      if (ex) { g.exists = ex; g.use = false; }
+      if (!g.company.name) { g.problem = 'AI อ่านชื่อนิติบุคคลไม่ได้'; g.use = false; }
+    });
+    Co.docBatch = { groups, fails, useAct: true };
+    renderCompaniesPage();
+  }
+
+  function coDocBatchPanel() {
+    const b = Co.docBatch;
+    const sec = el('section', 'sheet mb-3');
+    const n = b.groups.filter(g => g.use).length;
+    const h = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+    const t = el('h2', 'sheet-title me-auto mb-0', '');
+    t.append(el('i', 'fas fa-wand-magic-sparkles me-2 text-accent'), document.createTextNode('AI อ่านเอกสาร → สร้างบริษัท (' + n + ' / ' + b.groups.length + ')'));
+    h.append(t, actionButton('btn-sm btn-primary', 'fa-check', 'สร้าง ' + n + ' บริษัท', coSaveDocBatch), actionButton('btn-sm btn-outline-light', 'fa-xmark', 'ยกเลิก', () => { Co.docBatch = null; renderCompaniesPage(); }));
+    const opt = el('label', 'form-check small mb-2');
+    const cb = Object.assign(el('input', 'form-check-input'), { type: 'checkbox', checked: b.useAct });
+    cb.addEventListener('change', () => { b.useAct = cb.checked; });
+    opt.append(cb, el('span', 'form-check-label', 'ใช้ประเภทธุรกิจตามบัญชีที่ AI/ระบบเสนอ (ตรวจอีกครั้งในหัวข้อ 3.2)'));
+    sec.append(h, el('div', 'small text-secondary mb-1', 'ไฟล์ของบริษัทเดียวกัน (เลขทะเบียนเดียวกัน) รวมเป็นรายการเดียว · ตรวจกับต้นฉบับก่อนสร้าง · สถานะเริ่มต้น "รอตรวจ"'), opt);
+    if (b.fails.length) sec.append(el('div', 'small text-danger mb-2', 'อ่านไม่สำเร็จ: ' + b.fails.join(' · ')));
+    b.groups.forEach(g => {
+      const row = el('label', 'co-ai-row');
+      const c2 = Object.assign(el('input', 'form-check-input'), { type: 'checkbox', checked: g.use, disabled: !!g.exists || !!g.problem });
+      c2.addEventListener('change', () => { g.use = c2.checked; renderCompaniesPage(); });
+      const txt = el('span', 'co-ai-txt');
+      const a = NOM_ACT_LIST.find(x => x.code === g.act);
+      const holders = g.people.filter(p => p.roles.indexOf('ผู้ถือหุ้น') !== -1);
+      txt.append(el('b', '', g.company.name || '(ไม่มีชื่อ)'), el('span', 'small', [g.company.regNo, g.company.entityType, g.company.province, g.people.length + ' บุคคล (' + holders.length + ' ผู้ถือหุ้น)',
+        g.act === 'none' ? 'ไม่อยู่ในบัญชี' : a ? 'บัญชี ' + a.list + ' (' + a.code.replace(/^\d\./, '') + ')' : ''].filter(Boolean).join(' · ')), el('span', 'small text-secondary', 'ไฟล์: ' + g.files.join(', ')));
+      if (g.exists) txt.append(el('span', 'small text-danger', 'มีในระบบแล้ว (' + g.exists.companyId + ') — เปิดบริษัทนั้นแล้วใช้ปุ่ม "อ่านเอกสาร DBD ด้วย AI"'));
+      if (g.problem) txt.append(el('span', 'small text-danger', g.problem));
+      row.append(c2, txt);
+      sec.append(row);
+    });
+    return sec;
+  }
+
+  async function coSaveDocBatch() {
+    const b = Co.docBatch;
+    const list = b.groups.filter(g => g.use);
+    if (!list.length) return Swal.fire({ icon: 'warning', title: 'ไม่ได้เลือกรายการ' });
+    const done = [];
+    const fails = [];
+    for (let i = 0; i < list.length; i++) {
+      const g = list[i];
+      showLoader(true);
+      try {
+        const people = g.people.map(p => { const q = Object.assign({}, p); delete q._k; return q; });
+        const res = await callApi('apiSaveCompany', Object.assign({ status: 'รอตรวจ', permit: '' }, g.company, { actItem: b.useAct ? g.act : '', checks: g.checks, evidence: g.evidence, people }));
+        if (res && res.success) done.push(g.company.name); else fails.push(g.company.name + ': ' + (res ? res.message : 'ไม่สำเร็จ'));
+      } catch (error) {
+        fails.push(g.company.name + ': ' + (error.message || error));
+      }
+    }
+    showLoader(false);
+    Co.docBatch = null;
+    Swal.fire({ icon: fails.length ? 'warning' : 'success', title: 'สร้าง ' + done.length + ' บริษัท', text: fails.join('\n') });
+    loadCompaniesPage();
+  }
+
+  /* ---------- หน้าตาราง: ตรวจข้ามบริษัท ---------- */
+  const CO_LINK_TYPES = [
+    ['', 'ทั้งหมด', 'fa-diagram-project'], ['alien', 'ต่างด้าวคนเดียวกันหลายบริษัท', 'fa-passport'], ['person', 'คนไทยถือหุ้นหลายบริษัท', 'fa-user'],
+    ['service', 'ผู้ทำบัญชี / ผู้สอบบัญชี / ผู้ยื่นจดทะเบียนซ้ำ', 'fa-user-tie'], ['address', 'ที่ตั้งเดียวกัน', 'fa-location-dot']
+  ];
+
+  async function loadCompanyLinks() {
+    const host = document.getElementById('coLinksBody');
+    if (!host) return;
+    host.replaceChildren(el('div', 'small text-secondary', 'กำลังวิเคราะห์...'));
+    try {
+      const res = await callApi('apiCompanyLinks');
+      if (!res || !res.success) return host.replaceChildren(el('div', 'small text-danger', res ? res.message : 'โหลดไม่สำเร็จ'));
+      Co.links = res;
+      renderCompanyLinks();
+    } catch (error) {
+      host.replaceChildren(el('div', 'small text-danger', error && error.message ? error.message : String(error)));
+    }
+  }
+
+  function renderCompanyLinks() {
+    const host = document.getElementById('coLinksBody');
+    if (!host || !Co.links) return;
+    const f = Co.linkFilter || (Co.linkFilter = { type: '', min: 2, q: '' });
+    const all = Co.links.groups;
+    const bar = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+    CO_LINK_TYPES.forEach(([type, label, icon]) => {
+      const n = type ? all.filter(g => g.type === type).length : all.length;
+      const b = el('button', 'pill-chip' + (f.type === type ? ' is-on' : ''), '');
+      b.type = 'button';
+      b.append(el('i', 'fas ' + icon + ' me-1'), document.createTextNode(label + ' (' + n + ')'));
+      b.addEventListener('click', () => { f.type = type; renderCompanyLinks(); });
+      bar.append(b);
+    });
+    const min = el('select', 'form-select form-select-sm w-auto');
+    [[2, '2 บริษัทขึ้นไป'], [3, '3 บริษัทขึ้นไป'], [5, '5 บริษัทขึ้นไป']].forEach(([v, t]) => min.append(new Option(t, v)));
+    min.value = f.min;
+    min.setAttribute('aria-label', 'จำนวนบริษัทขั้นต่ำ');
+    min.addEventListener('change', () => { f.min = Number(min.value); renderCompanyLinks(); });
+    const q = Object.assign(el('input', 'form-control form-control-sm w-auto'), { type: 'search', placeholder: 'ค้นชื่อ / ที่ตั้ง / บริษัท', value: f.q });
+    q.addEventListener('input', () => { f.q = q.value; drawList(); });
+    bar.append(min, q);
+    const listHost = el('div', 'co-links');
+    host.replaceChildren(bar, el('div', 'small text-secondary mb-2', 'นับเฉพาะบริษัทที่มีต่างด้าวเกี่ยวข้อง · คนไทยถือหุ้น/ผู้ทำบัญชี/ที่ตั้งซ้ำตั้งแต่ 3 บริษัท = พิรุธ F10 / F23 อัตโนมัติ · บริษัทของกองอื่นแสดงเฉพาะจำนวน'), listHost);
+    function drawList() {
+      const kw = f.q.trim().toLowerCase();
+      const rows = all.filter(g => (!f.type || g.type === f.type) && g.count >= f.min &&
+        (!kw || [g.label.name, g.label.nationality].concat(g.companies.map(c => c.name + ' ' + (c.regNo || ''))).join(' ').toLowerCase().includes(kw)));
+      if (!rows.length) return listHost.replaceChildren(el('div', 'empty-state', 'ไม่พบความเชื่อมโยงตามตัวกรอง'));
+      listHost.replaceChildren(...rows.slice(0, 200).map(g => {
+        const card = el('div', 'co-link');
+        const tp = CO_LINK_TYPES.find(x => x[0] === g.type);
+        const head = el('div', 'd-flex flex-wrap align-items-center gap-2');
+        const ic = el('i', 'fas ' + tp[2] + ' text-accent');
+        ic.setAttribute('aria-hidden', 'true');
+        head.append(ic, el('b', 'me-auto', g.label.name || '-'), el('span', 'co-tag' + (g.count >= 3 ? ' is-alien' : ''), g.count + ' บริษัท'));
+        const sub = el('div', 'small text-secondary', [tp[1], g.label.nationality, g.label.idTail ? 'เลข ' + g.label.idTail : '', (g.label.roles || []).join(' · ')].filter(Boolean).join(' · '));
+        const chips = el('div', 'co-chips mt-1');
+        g.companies.forEach(c => {
+          if (c.hidden) return chips.append(el('span', 'co-tag is-miss', c.name));
+          const b = el('button', 'co-chip', c.name + ' · ' + (c.level.key === 'wait' ? 'รอข้อมูล' : c.risk + '%'));
+          b.type = 'button';
+          b.classList.add(c.level.key === 'high' ? 'co-chip-law' : c.level.key === 'mid' ? 'co-chip-flag' : 'co-chip');
+          b.addEventListener('click', () => openCompany(c.companyId, 4, '4.3'));
+          chips.append(b);
+        });
+        card.append(head, sub, chips);
+        return card;
+      }));
+    }
+    drawList();
+  }
+
+  /* ================= ขั้น D: ชุดคำถาม · ร่างหนังสือ · รายงาน · เปิดเป็นคดี · น้ำหนักพิรุธ ================= */
+  // เอกสารสร้างจากข้อมูลที่บันทึกแล้ว: ยังไม่บันทึก = บันทึกให้ก่อน
+  async function coEnsureSaved() {
+    if (!Co.doc.companyId || Co.dirty) {
+      const ok = await coSave();
+      if (!ok) return '';
+    }
+    return Co.doc.companyId;
+  }
+
+  async function coDownload(kind, opts) {
+    const id = await coEnsureSaved();
+    if (!id) return false;
+    showLoader(true);
+    try {
+      const res = await callApi('apiNomineeDocx', id, kind, opts || {});
+      showLoader(false);
+      if (!res || !res.success) { showApiError(res, 'สร้างเอกสารไม่สำเร็จ'); return false; }
+      downloadBase64(res.base64, res.mimeType, res.fileName);
+      return true;
+    } catch (error) {
+      showError(error);
+      return false;
+    }
+  }
+
+  // ชุดคำถามในฟอร์มพยานบุคคล: ติ๊กถามแล้ว + คำตอบสั้น · ดาวน์โหลดแนวคำถาม (Word)
+  function coQuestionBlock(e) {
+    const qs = nomQuestionsFor(e.role, Co.doc.name);
+    const box = el('details', 'co-qs mt-2');
+    if (!qs.length) {
+      box.append(el('summary', 'small text-secondary', 'เลือก "บทบาท" ของพยานเพื่อดูชุดคำถามสอบปากคำ'));
+      return box;
+    }
+    e.qa = e.qa || {};
+    const asked = () => qs.filter((q, i) => e.qa[i] && e.qa[i].done).length;
+    const sum = el('summary', 'small fw-bold', 'ชุดคำถามสอบปากคำ · ' + e.role + ' (' + qs.length + ' ข้อ · ถามแล้ว ' + asked() + ')');
+    box.append(sum);
+    Co.qOpen = Co.qOpen || {};
+    if (Co.qOpen[e.id]) box.open = true;
+    box.addEventListener('toggle', () => { Co.qOpen[e.id] = box.open; });
+    qs.forEach((q, i) => {
+      const row = el('div', 'co-q');
+      const cb = Object.assign(el('input', 'form-check-input'), { type: 'checkbox', checked: !!(e.qa[i] && e.qa[i].done) });
+      cb.setAttribute('aria-label', 'ถามแล้ว ข้อ ' + (i + 1));
+      const ans = Object.assign(el('input', 'form-control form-control-sm'), { value: (e.qa[i] && e.qa[i].a) || '', placeholder: 'คำตอบโดยย่อ' });
+      ans.setAttribute('aria-label', 'คำตอบข้อ ' + (i + 1));
+      const upd = () => { e.qa[i] = { a: ans.value, done: cb.checked }; Co.dirty = true; sum.textContent = 'ชุดคำถามสอบปากคำ · ' + e.role + ' (' + qs.length + ' ข้อ · ถามแล้ว ' + asked() + ')'; coRefresh(); };
+      cb.addEventListener('change', upd);
+      ans.addEventListener('input', () => { if (ans.value && !cb.checked) cb.checked = true; upd(); });
+      const txt = el('div', 'co-q-txt');
+      txt.append(el('span', 'small', (i + 1) + '. ' + q), ans);
+      row.append(cb, txt);
+      box.append(row);
+    });
+    const acts = el('div', 'd-flex flex-wrap gap-2 mt-2');
+    acts.append(actionButton('btn-sm btn-primary', 'fa-microphone-lines', 'สอบปากคำ / บันทึกคำให้การ (อัดเสียง + AI)', () => ivOpenWitness(e)),
+      actionButton('btn-sm btn-outline-primary', 'fa-file-word', 'ดาวน์โหลดแนวคำถาม (Word)', () => coDownload('questions', { evId: e.id })));
+    box.append(acts);
+    return box;
+  }
+
+  // 7.2 / ภาพรวม: หนังสือขอข้อมูล = 1 ฉบับต่อหน่วยงาน รวมทุกประเด็น (ร่างเก็บในหน้า "เอกสารที่ร่าง" แก้/พิมพ์/Word ได้)
+  function coLetterBar(only) {
+    const docs = Co.doc.evidence.filter(e => e.kind === 'doc' && (!only || e.role === only));
+    const bar = el('div', 'co-letters');
+    if (!docs.length && !(Co.drafts || []).length && !Object.keys(Co.requests || {}).length) return bar;
+    const pending = docs.filter(e => e.status !== NOM_EV_DONE.doc);
+    const agencies = [...new Set(pending.map(e => e.role).filter(Boolean))];
+    const make = actionButton('btn-sm btn-primary', 'fa-building-columns', 'หนังสือขอข้อมูลรายหน่วยงาน (' + crqAgencies().length + ')', () => crqOpen(only || ''));
+    make.title = 'เลือกหน่วยงาน · + รายการย่อยที่ขอ · ร่างหนังสือ · แนบหนังสือที่ส่ง/ไฟล์ตอบกลับ · AI สรุปไฟล์ตอบกลับ';
+    const logos = el('span', 'co-letter-logos');
+    agencies.forEach(ag => { const lg = coAgencyLogo(ag, 'co-ag-logo-btn'); if (lg) { lg.title = ag; lg.style.cursor = 'pointer'; lg.addEventListener('click', () => crqOpen(ag)); logos.append(lg); } });
+    bar.append(make, logos);
+    if ((Co.drafts || []).length) bar.append(actionButton('btn-sm btn-outline-primary', 'fa-folder-open', 'เอกสารที่ร่าง (' + Co.drafts.length + ')', cmdOpenDocs));
+    return bar;
+  }
+
+  // 8.2: รายงานผลการตรวจสอบ + เปิดเป็นคดี
+  function coVerdictActions() {
+    const box = el('div', 'co-verdict mt-3');
+    box.append(el('div', 'small fw-bold mb-1', 'เอกสารและการดำเนินการต่อ'));
+    const row = el('div', 'd-flex flex-wrap gap-2');
+    row.append(actionButton('btn-sm btn-primary', 'fa-wand-magic-sparkles', 'ร่างรายงานการสืบสวน (แก้ไขก่อนพิมพ์)', cmdCreateReport));
+    if (Co.doc.caseId) {
+      row.append(actionButton('btn-sm btn-outline-success', 'fa-folder-open', 'ไปที่คดี ' + Co.doc.caseId, () => openCase(Co.doc.caseId)));
+    } else {
+      row.append(actionButton('btn-sm btn-outline-danger', 'fa-gavel', 'เปิดเป็นคดี (เพื่อขอหมาย)', coOpenCase));
+    }
+    box.append(row, el('div', 'small text-secondary mt-1', 'รายงานการสืบสวนแบบบันทึกข้อความ: ให้ AI เรียบเรียงจากข้อมูลที่บันทึก หรือไม่ใช้ AI ก็ได้ แล้วแก้ไขในหน้าเอกสารที่ร่างก่อนพิมพ์/Word · เปิดเป็นคดี = สร้างคดีประเภทนอมินี คัดต่างด้าว/ผู้ถือหุ้นแทน/กรรมการเข้าทะเบียนบุคคลของคดี แล้วใช้ด่านหมายค้น-หมายจับ-ตรวจค้น และแบบฟอร์ม ส.56 ของคดี'));
+    return box;
+  }
+
+  async function coOpenCase() {
+    const ok = await Swal.fire({ icon: 'question', title: 'เปิด "' + Co.doc.name + '" เป็นคดี?', text: 'สร้างคดีประเภทนอมินี + เพิ่มบุคคลสำคัญเข้าคดี · บริษัทนี้จะผูกกับคดีนั้น', showCancelButton: true, confirmButtonText: 'เปิดเป็นคดี', cancelButtonText: 'ยกเลิก' });
+    if (!ok.isConfirmed) return;
+    const id = await coEnsureSaved();
+    if (!id) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiOpenCompanyCase', id);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'เปิดเป็นคดีไม่สำเร็จ');
+      Co.doc.caseId = res.caseId;
+      if (Co.data.company) Co.data.company.caseId = res.caseId;
+      Co.list = null;
+      if (typeof loadCases === 'function') Cases.list = Cases.list || [];
+      const go = await Swal.fire({ icon: 'success', title: res.message, showCancelButton: true, confirmButtonText: 'ไปที่คดี', cancelButtonText: 'อยู่ที่นี่' });
+      if (go.isConfirmed) openCase(res.caseId); else { coRenderTopic(); coRefresh(); }
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // Admin: น้ำหนักพิรุธ
+  async function coEditWeights() {
+    const cur = Co.weights || {};
+    const box = el('div', 'co-weights');
+    const inputs = {};
+    NOM_STAGES.forEach(s => {
+      const flags = NOM_FLAGS.filter(f => f.stage === s.no);
+      if (!flags.length) return;
+      box.append(el('div', 'small fw-bold mt-2 text-start', 'ด่าน ' + s.no + ' ' + s.title));
+      flags.forEach(f => {
+        const row = el('label', 'co-w-row');
+        const inp = Object.assign(el('input', 'form-control form-control-sm'), { type: 'number', min: 0.05, max: 0.6, step: 0.05, value: cur[f.code] != null ? cur[f.code] : f.weight });
+        inp.setAttribute('aria-label', 'น้ำหนัก ' + f.label);
+        inputs[f.code] = inp;
+        row.append(el('span', 'small text-start', f.code + ' ' + f.label + ' (เริ่มต้น ' + f.weight + ')'), inp);
+        box.append(row);
+      });
+    });
+    const r = await Swal.fire({ title: 'น้ำหนักพิรุธ (0.05 – 0.6)', html: box, width: 720, showCancelButton: true, confirmButtonText: 'บันทึก', cancelButtonText: 'ยกเลิก',
+      footer: 'แรง ≈ 0.35–0.4 · กลาง ≈ 0.2–0.3 · เบา ≈ 0.1–0.15 · ทุกบริษัทคำนวณใหม่ทันที' });
+    if (!r.isConfirmed) return;
+    const w = {};
+    Object.keys(inputs).forEach(k => { w[k] = Number(inputs[k].value); });
+    showLoader(true);
+    try {
+      const res = await callApi('apiSetNomineeWeights', w);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'บันทึกไม่สำเร็จ');
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2000, showConfirmButton: false, title: res.message });
+      Co.list = null;
+      loadCompaniesPage();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= โลโก้บริษัท · บริษัทตัวอย่าง ================= */
+  // ย่อภาพในเบราว์เซอร์: โลโก้ ≤ 220 px (PNG ถ้าเกินขนาดใช้ JPEG พื้นขาว) · ภาพย่อ 56 px สำหรับตาราง
+  function coDrawFit(src, max, bg) {
+    const k = Math.min(1, max / Math.max(src.width, src.height));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(src.width * k));
+    c.height = Math.max(1, Math.round(src.height * k));
+    const g = c.getContext('2d');
+    if (bg) { g.fillStyle = bg; g.fillRect(0, 0, c.width, c.height); }
+    g.drawImage(src, 0, 0, c.width, c.height);
+    return c;
+  }
+  function coEncodeLogo(src, limit, sizes) {
+    for (const size of sizes) {
+      const png = coDrawFit(src, size).toDataURL('image/png');
+      if (png.length <= limit) return png;
+      const jpg = coDrawFit(src, size, '#ffffff').toDataURL('image/jpeg', 0.85);
+      if (jpg.length <= limit) return jpg;
+    }
+    return '';
+  }
+  function coLogoFrom(src) {
+    const logo = coEncodeLogo(src, 44000, [220, 180, 140, 110]);
+    const thumb = coEncodeLogo(src, 7800, [56, 44, 36]);
+    if (!logo || !thumb) throw new Error('ย่อโลโก้ไม่ได้ ลองใช้ไฟล์ภาพที่เรียบง่ายกว่านี้');
+    return { logo, thumb };
+  }
+  function coLoadImage(file) {
+    return new Promise((ok, fail) => {
+      const url = URL.createObjectURL(file);
+      const im = new Image();
+      im.onload = () => { URL.revokeObjectURL(url); ok(im); };
+      im.onerror = () => { URL.revokeObjectURL(url); fail(new Error('เปิดไฟล์ภาพนี้ไม่ได้ (ใช้ PNG / JPG / WebP / SVG)')); };
+      im.src = url;
+    });
+  }
+
+  function coLogoImg(src, cls) {
+    const im = el('img', cls || 'co-logo');
+    im.src = src;
+    im.alt = 'โลโก้บริษัท';
+    return im;
+  }
+
+  async function coSetLogo(pair) {
+    const id = await coEnsureSaved();
+    if (!id) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiSetCompanyLogo', id, pair.logo, pair.thumb);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'บันทึกโลโก้ไม่สำเร็จ');
+      Co.doc.logo = pair.logo;
+      Co.doc.logoThumb = pair.thumb;
+      if (Co.data.company) Object.assign(Co.data.company, { logo: pair.logo, logoThumb: pair.thumb });
+      Co.list = null;
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1600, showConfirmButton: false, title: res.message });
+      renderCompanyPage();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function coLogoBox() {
+    const box = el('div', 'co-logo-box mt-2');
+    const pv = el('div', 'co-logo-pv');
+    if (Co.doc.logo) pv.append(coLogoImg(Co.doc.logo, 'co-logo-lg'));
+    else pv.append(el('i', 'fas fa-building'));
+    const file = Object.assign(el('input', 'd-none'), { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/svg+xml' });
+    file.addEventListener('change', async () => {
+      const f = file.files[0];
+      file.value = '';
+      if (!f) return;
+      if (f.size > 5 * 1024 * 1024) return Swal.fire({ icon: 'warning', title: 'ไฟล์ใหญ่เกิน 5 MB' });
+      try { coSetLogo(coLogoFrom(await coLoadImage(f))); } catch (error) { showError(error); }
+    });
+    const txt = el('div', 'd-flex flex-column gap-1');
+    txt.append(el('b', 'small', 'โลโก้บริษัท'), el('span', 'small text-secondary', 'แสดงในตาราง หน้าบริษัท ภาพ 3 มิติ และรายงานผลการตรวจสอบ (ย่อให้อัตโนมัติ)'));
+    const btns = el('div', 'd-flex flex-wrap gap-2');
+    btns.append(actionButton('btn-sm btn-outline-primary', 'fa-image', Co.doc.logo ? 'เปลี่ยนโลโก้' : 'อัปโหลดโลโก้', () => file.click()));
+    if (Co.doc.logo) btns.append(actionButton('btn-sm btn-link text-danger', 'fa-trash', 'ลบโลโก้', async () => {
+      const ok = await Swal.fire({ icon: 'question', title: 'ลบโลโก้บริษัท?', showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก' });
+      if (ok.isConfirmed) coSetLogo({ logo: '', thumb: '' });
+    }));
+    txt.append(btns);
+    box.append(pv, txt, file);
+    return box;
+  }
+
+  // หัวหน้าบริษัท: โลโก้แทนไอคอน
+  function coHeaderLogo() {
+    const icon = document.querySelector('#companyPage .page-icon');
+    if (!icon) return;
+    icon.classList.toggle('has-logo', !!(Co.doc && Co.doc.logo));
+    if (Co.doc && Co.doc.logo) icon.replaceChildren(coLogoImg(Co.doc.logo, 'co-logo-head'));
+    else { const i = el('i', 'fas fa-building'); icon.replaceChildren(i); }
+  }
+
+  // โลโก้สมมุติของบริษัทตัวอย่าง (วาดเอง ไม่ใช่ตราของบริษัทจริง)
+  function coDemoLogo() {
+    const c = document.createElement('canvas');
+    c.width = c.height = 240;
+    const g = c.getContext('2d');
+    const bg = g.createLinearGradient(0, 0, 0, 240);
+    bg.addColorStop(0, '#0ea5e9'); bg.addColorStop(1, '#1e3a8a');
+    g.fillStyle = bg;
+    g.beginPath(); g.arc(120, 120, 116, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#fbbf24';
+    g.beginPath(); g.arc(120, 128, 46, Math.PI, 0); g.fill();
+    g.strokeStyle = '#fde68a'; g.lineWidth = 6;
+    for (let k = 0; k < 7; k++) { const an = Math.PI + (k + 0.5) * Math.PI / 7; g.beginPath(); g.moveTo(120 + Math.cos(an) * 56, 128 + Math.sin(an) * 56); g.lineTo(120 + Math.cos(an) * 74, 128 + Math.sin(an) * 74); g.stroke(); }
+    g.strokeStyle = '#ffffff'; g.lineWidth = 7; g.lineCap = 'round';
+    [140, 158].forEach(y => { g.beginPath(); for (let x = 46; x <= 194; x += 2) { const yy = y + Math.sin((x - 46) / 18) * 6; x === 46 ? g.moveTo(x, yy) : g.lineTo(x, yy); } g.stroke(); });
+    g.fillStyle = '#ffffff'; g.font = 'bold 34px Sarabun, sans-serif'; g.textAlign = 'center';
+    g.fillText('ASR', 120, 204);
+    g.strokeStyle = 'rgba(255,255,255,0.8)'; g.lineWidth = 4;
+    g.beginPath(); g.arc(120, 120, 110, 0, Math.PI * 2); g.stroke();
+    return c;
+  }
+
+  // โลโก้สมมุติของบริษัทตัวอย่างครบทุกหัวข้อ: durian = ผลทุเรียนบนพื้นเขียว · samui = วิลล่าริมทะเล
+  function coSampleLogo(kind) {
+    const c = document.createElement('canvas');
+    c.width = c.height = 240;
+    const g = c.getContext('2d');
+    const round = (fill) => { g.fillStyle = fill; g.beginPath(); g.arc(120, 120, 116, 0, Math.PI * 2); g.fill(); };
+    if (kind === 'durian') {
+      const bg = g.createLinearGradient(0, 0, 0, 240); bg.addColorStop(0, '#16a34a'); bg.addColorStop(1, '#14532d'); round(bg);
+      g.fillStyle = '#facc15';
+      g.beginPath(); g.ellipse(120, 118, 56, 66, 0, 0, Math.PI * 2); g.fill();
+      g.fillStyle = '#a16207';
+      for (let y = 66; y <= 172; y += 16) for (let x = 76; x <= 164; x += 16) { if (((x - 120) / 56) ** 2 + ((y - 118) / 66) ** 2 > 0.85) continue; g.beginPath(); g.moveTo(x, y - 6); g.lineTo(x + 5, y + 4); g.lineTo(x - 5, y + 4); g.closePath(); g.fill(); }
+      g.strokeStyle = '#78350f'; g.lineWidth = 7; g.beginPath(); g.moveTo(120, 52); g.lineTo(128, 34); g.stroke();
+      g.fillStyle = '#fff'; g.font = 'bold 30px Sarabun, sans-serif'; g.textAlign = 'center'; g.fillText('DTC', 120, 214);
+    } else {
+      const bg = g.createLinearGradient(0, 0, 0, 240); bg.addColorStop(0, '#38bdf8'); bg.addColorStop(1, '#0c4a6e'); round(bg);
+      g.fillStyle = '#fde68a'; g.beginPath(); g.arc(168, 70, 22, 0, Math.PI * 2); g.fill();
+      g.fillStyle = '#fff'; g.fillRect(70, 104, 100, 52);
+      g.fillStyle = '#ea580c'; g.beginPath(); g.moveTo(60, 106); g.lineTo(120, 70); g.lineTo(180, 106); g.closePath(); g.fill();
+      g.fillStyle = '#0ea5e9'; g.fillRect(84, 118, 22, 18); g.fillRect(134, 118, 22, 18); g.fillStyle = '#92400e'; g.fillRect(111, 124, 18, 32);
+      g.strokeStyle = '#fff'; g.lineWidth = 6; g.lineCap = 'round';
+      [168, 184].forEach(y => { g.beginPath(); for (let x = 40; x <= 200; x += 2) { const yy = y + Math.sin((x - 40) / 14) * 5; x === 40 ? g.moveTo(x, yy) : g.lineTo(x, yy); } g.stroke(); });
+      g.fillStyle = '#fff'; g.font = 'bold 30px Sarabun, sans-serif'; g.textAlign = 'center'; g.fillText('SSV', 120, 220);
+    }
+    g.strokeStyle = 'rgba(255,255,255,0.85)'; g.lineWidth = 4; g.beginPath(); g.arc(120, 120, 110, 0, Math.PI * 2); g.stroke();
+    return c;
+  }
+
+  // สร้างบริษัทตัวอย่าง: ครบทุกหัวข้อ 2 บริษัท (แนะนำ) หรือแบบเดิมที่กรอกบางส่วน — ข้อมูลสมมุติทั้งหมด
+  async function coCreateDemo() {
+    const ok = await Swal.fire({ icon: 'info', title: 'สร้างบริษัทตัวอย่าง', width: 640,
+      html: '<div class="text-start small"><b>ครบทุกหัวข้อ 2 บริษัท</b> (ตรวจครบ 24 หัวข้อ มีมูลความผิดชัด ส่งดำเนินคดีแล้ว)<br>' +
+        '• บริษัท ทุเรียนทองจันท์ อินเตอร์เทรด จำกัด — ทำสวนทุเรียน + ล้งส่งออก จันทบุรี (บัญชีหนึ่ง 1.2)<br>' +
+        '• บริษัท สมุย ซีวิว วิลล่า เอสเตท จำกัด — ค้าที่ดินวิลล่า เกาะสมุย (บัญชีหนึ่ง 1.9) โครงสร้างโฮลดิ้งซ้อนชั้น<br><br>' +
+        '<b>แบบกรอกบางส่วน 1 บริษัท</b> — รีสอร์ทอันดามัน (ฝึกกรอกต่อ)<br><span class="text-secondary">ข้อมูลสมมุติทั้งหมด ลบได้ภายหลัง · กดซ้ำ = เปิดบริษัทเดิม</span></div>',
+      showDenyButton: true, showCancelButton: true, confirmButtonText: 'ครบทุกหัวข้อ 2 บริษัท', denyButtonText: 'แบบกรอกบางส่วน', cancelButtonText: 'ยกเลิก' });
+    if (ok.isDismissed) return;
+    showLoader(true);
+    try {
+      if (ok.isConfirmed) {
+        const logos = [coLogoFrom(coSampleLogo('durian')), coLogoFrom(coSampleLogo('samui'))];
+        const res = await callApi('apiCreateFullSampleCompanies', logos);
+        showLoader(false);
+        if (!res || !res.success) return showApiError(res, 'สร้างไม่สำเร็จ');
+        Co.list = null;
+        Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2200, showConfirmButton: false, title: res.message });
+        return loadCompaniesPage();
+      }
+      const pair = coLogoFrom(coDemoLogo());
+      const res = await callApi('apiCreateDemoCompany', pair.logo, pair.thumb);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'สร้างไม่สำเร็จ');
+      Co.list = null;
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2000, showConfirmButton: false, title: res.message });
+      openCompany(res.companyId);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= ดึงข้อมูลจาก DBD (BDEX) · หนังสือขอใช้บริการ · ตั้งค่า (Admin) ================= */
+  function coAgencyLogo(name, cls) {
+    const src = (typeof NOM_AGENCY_LOGOS !== 'undefined' && NOM_AGENCY_LOGOS[name]) || '';
+    if (!src) return null;
+    const im = el('img', cls || 'co-ag-logo');
+    im.src = src;
+    im.alt = '';
+    return im;
+  }
+
+  function coDbdButton() {
+    const b = actionButton('btn-sm btn-outline-primary', 'fa-building-columns', 'ดึงข้อมูล DBD', coDbdLookup);
+    const logo = coAgencyLogo('กรมพัฒนาธุรกิจการค้า', 'co-ag-logo-btn');
+    if (logo) b.prepend(logo);
+    b.title = 'ดึงข้อมูลทะเบียน กรรมการ ผู้ถือหุ้น จากกรมพัฒนาธุรกิจการค้า (BDEX) ตามเลขทะเบียน — ใช้ได้เมื่อหน่วยงานได้รับอนุมัติแล้ว';
+    return b;
+  }
+
+  async function coDbdLookup() {
+    const r = await Swal.fire({ title: 'ดึงข้อมูลจาก DBD', input: 'text', inputLabel: 'เลขทะเบียนนิติบุคคล 13 หลัก', inputValue: Co.doc.regNo || '', inputAttributes: { inputmode: 'numeric', maxlength: 17 },
+      showCancelButton: true, confirmButtonText: 'ดึงข้อมูล', cancelButtonText: 'ยกเลิก',
+      inputValidator: v => String(v || '').replace(/\D/g, '').length === 13 ? undefined : 'ต้องเป็นตัวเลข 13 หลัก' });
+    if (!r.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiDbdLookup', r.value);
+      showLoader(false);
+      if (res && res.code === 'NOT_CONFIGURED') return coDbdNotReady();
+      if (!res || !res.success) return showApiError(res, 'ดึงข้อมูล DBD ไม่สำเร็จ');
+      coShowAiProposal(res.proposal, 'DBD (BDEX) เลขทะเบียน ' + String(r.value).replace(/\D/g, ''));
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // ยังไม่ได้เชื่อม: อธิบายขั้นตอน + ร่างหนังสือ + ทางเลือกระหว่างรอ
+  async function coDbdNotReady() {
+    const isAdmin = Co.data && Co.data.me && Co.data.me.isAdmin;
+    const box = el('div', 'text-start small');
+    box.append(el('p', '', 'การดึงข้อมูลอัตโนมัติใช้ระบบ BDEX ของกรมพัฒนาธุรกิจการค้า ผ่าน GDX ของ สพร. — หน่วยงานต้องขอใช้บริการและได้รับอนุมัติก่อน'));
+    const ol = el('ol', 'ps-3');
+    ['ลงทะเบียนหน่วยงานที่ bdex.dbd.go.th และยืนยันตัวตนผู้ประสานงาน (Laser Code)', 'ดาวน์โหลดแบบฟอร์มขอใช้บริการ ให้หัวหน้าส่วนราชการลงนาม', 'ส่งหนังสือ (ร่างได้จากปุ่มด้านล่าง) พร้อมแบบฟอร์มถึงกรมพัฒนาธุรกิจการค้า',
+      'รออนุมัติทางอีเมล แล้วประสาน สพร. ขอช่องทาง GDX', 'Admin นำ URL และรหัสที่ได้มาใส่ใน "ตั้งค่าเชื่อม DBD"'].forEach(t => ol.append(el('li', '', t)));
+    box.append(ol, el('p', 'text-secondary', 'ระหว่างรอ: ดาวน์โหลดหนังสือรับรอง / บอจ.5 จาก DBD DataWarehouse+ แล้วใช้ปุ่ม "อ่านเอกสาร DBD ด้วย AI" · สอบถาม bdex@dbd.go.th โทร 1570'));
+    const r = await Swal.fire({ icon: 'info', title: 'ยังไม่ได้เชื่อม DBD (BDEX)', html: box, width: 620, showDenyButton: !!isAdmin, showCancelButton: true,
+      confirmButtonText: 'ร่างหนังสือขอใช้ BDEX', denyButtonText: 'ตั้งค่าเชื่อม DBD', cancelButtonText: 'ปิด' });
+    if (r.isConfirmed) coBdexLetter();
+    else if (r.isDenied) coDbdSettings();
+  }
+
+  async function coBdexLetter() {
+    const r = await Swal.fire({ title: 'ร่างหนังสือขอใช้บริการ BDEX', html: '<div class="text-start small mb-2">ถึงอธิบดีกรมพัฒนาธุรกิจการค้า · ส่วนราชการผู้ส่ง = กองของท่าน · ระบุผู้ประสานงาน (ว่าง = ชื่อท่าน)</div>' +
+      '<input id="bdexCoord" class="swal2-input" placeholder="ยศ ชื่อ สกุล ผู้ประสานงาน"><input id="bdexPhone" class="swal2-input" placeholder="โทรศัพท์ผู้ประสานงาน">',
+      showCancelButton: true, confirmButtonText: 'สร้าง Word', cancelButtonText: 'ยกเลิก',
+      preConfirm: () => ({ coordinator: document.getElementById('bdexCoord').value, phone: document.getElementById('bdexPhone').value }) });
+    if (!r.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiBdexLetter', r.value);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'สร้างหนังสือไม่สำเร็จ');
+      downloadBase64(res.base64, res.mimeType, res.fileName);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // Admin: URL / Header / การจับคู่ช่องข้อมูล ที่ได้จาก GDX (ค่าลับไม่แสดงกลับ)
+  async function coDbdSettings() {
+    showLoader(true);
+    let st;
+    try { st = await callApi('apiDbdStatus'); } catch (error) { showLoader(false); return showError(error); }
+    showLoader(false);
+    if (!st || !st.success) return showApiError(st, 'โหลดการตั้งค่าไม่สำเร็จ');
+    if (!st.isAdmin) return Swal.fire({ icon: 'info', title: 'ตั้งค่าได้เฉพาะ Admin', text: st.configured ? 'เชื่อมแล้ว: ' + st.host : 'ยังไม่ได้เชื่อม' });
+    const r = await Swal.fire({ title: 'ตั้งค่าเชื่อม DBD (BDEX/GDX)', width: 680,
+      html: '<div class="text-start small mb-2">' + (st.configured ? 'เชื่อมอยู่: <b>' + st.host + '</b> · header: ' + (st.headerNames.join(', ') || '-') + (st.hasMap ? ' · มีการจับคู่ช่อง' : '') + ' · แก้ไขล่าสุด ' + st.updatedAt : 'ยังไม่ได้เชื่อม') +
+        '<br>ช่องที่เว้นว่าง = คงค่าเดิม · ค่ารหัสเก็บใน Script Properties ไม่แสดงกลับ</div>' +
+        '<input id="dbdUrl" class="swal2-input" placeholder="https://…/{regNo} (จากเอกสาร GDX)">' +
+        '<textarea id="dbdHeaders" class="swal2-textarea" placeholder=\'Header JSON เช่น {"Consumer-Key":"…","Authorization":"Bearer …"}\'></textarea>' +
+        '<textarea id="dbdMap" class="swal2-textarea" placeholder=\'จับคู่ช่อง (ไม่บังคับ) เช่น {"name":"data.juristicNameTH","directors":"data.committees","shareholders":"data.shareholders"}\'></textarea>',
+      showCancelButton: true, showDenyButton: st.configured, confirmButtonText: 'บันทึก', denyButtonText: 'ลบการเชื่อมต่อ', cancelButtonText: 'ยกเลิก',
+      preConfirm: () => ({ url: document.getElementById('dbdUrl').value, headers: document.getElementById('dbdHeaders').value, map: document.getElementById('dbdMap').value }) });
+    if (!r.isConfirmed && !r.isDenied) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiSetDbdConfig', r.isDenied ? { clear: true } : r.value);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'บันทึกไม่สำเร็จ');
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2000, showConfirmButton: false, title: res.message });
+    } catch (error) {
+      showError(error);
+    }
+  }
+</script>

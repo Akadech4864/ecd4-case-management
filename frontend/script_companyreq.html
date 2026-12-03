@@ -1,0 +1,412 @@
+<script>
+  /* ================= Module 9 หนังสือขอข้อมูลรายหน่วยงาน (รอบ 53.1) =================
+     1 การ์ดต่อหน่วยงาน: รายการย่อยที่ขอ (+ เพิ่มรายการย่อย) → ร่าง/เปิดหนังสือ → เลขที่ วันที่ส่ง + ไฟล์หนังสือที่ส่ง → ไฟล์ที่หน่วยงานตอบกลับ + AI สรุป
+     - รายการย่อย = พยานเอกสาร (Co.doc.evidence kind doc · role = หน่วยงาน) ใช้ชุดเดียวกับมุมมองพยานหลักฐาน/หัวข้อ 7.2 และหนังสือที่ร่าง (ไม่กรอกซ้ำ)
+     - เลขที่/วันที่/ไฟล์/ผล AI เก็บทันทีที่ backend (Requests_JSON) · รายการย่อยเก็บเมื่อกด "บันทึก" ของหน้าบริษัท
+     - ผล AI: สรุป · ได้รับตามที่ขอ · ยังขาด · ข้อเท็จจริงสำคัญ · ผลต่อประเด็น · ควรทำต่อ → "ใช้ผล" = ทำเครื่องหมายได้รับแล้ว + ใส่สาระสำคัญในรายการ */
+  const CRQ_MIME = /^(image\/(jpeg|png|gif|webp|heic|heif)|application\/pdf|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document)$/i;
+
+  function crqAgencies() {
+    const req = Co.requests || {};
+    const fromEv = Co.doc.evidence.filter(e => e.kind === 'doc' && e.role).map(e => e.role);
+    return [...new Set(fromEv.concat(Object.keys(req)))];
+  }
+  function crqKnownAgencies() { return [...new Set(Object.keys(NOM_DOC_SOURCES).concat(Object.keys(NOM_LETTER_TO)))]; }
+  function crqItems(ag) { return Co.doc.evidence.filter(e => e.kind === 'doc' && e.role === ag); }
+  function crqDraft(ag) { return crqDrafts(ag)[0]; }
+  // ร่างหนังสือของหน่วยงาน (ฉบับล่าสุดก่อน) — ร่างได้หลายฉบับ
+  function crqDrafts(ag) { return (Co.drafts || []).filter(d => d.kind === 'letter' && d.agency === ag).sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))); }
+
+  // ขั้นของหน่วยงาน: 0 เลือกรายการ · 1 ร่างหนังสือ · 2 ส่งแล้ว · 3 ตอบกลับแล้ว · 4 ได้ครบ
+  function crqStep(ag) {
+    const r = (Co.requests || {})[ag] || {};
+    const files = r.files || [];
+    const items = crqItems(ag);
+    if (items.length && items.every(e => e.status === NOM_EV_DONE.doc)) return 4;
+    if (files.some(f => f.kind === 'reply') || r.replyDate) return 3;
+    if (files.some(f => f.kind === 'sent') || r.sentDate || r.letterNo) return 2;
+    if (crqDraft(ag)) return 1;
+    return 0;
+  }
+  const CRQ_STEPS = ['เลือกรายการที่ขอ', 'ร่างหนังสือแล้ว', 'ส่งหนังสือแล้ว', 'หน่วยงานตอบกลับแล้ว', 'ได้รับครบ'];
+
+  function crqOpen(agency) {
+    Co.mode = 'requests';
+    Co.reqFocus = agency || '';
+    renderCompanyPage();
+    window.scrollTo(0, 0);
+    const center = document.getElementById('shellCenter');
+    if (center) center.scrollTop = 0;
+  }
+
+  function crqRender(host, opts) {
+    if (opts) Co.reqOpts = opts;
+    else if (Co.reqHost !== host) Co.reqOpts = {};
+    Co.reqHost = host;
+    const embedded = !!(Co.reqOpts && Co.reqOpts.embedded);
+    const wrap = el('div', 'crq' + (embedded ? ' is-embedded' : ''));
+    const head = el('div', 'crq-head');
+    const ags = crqAgencies();
+    const steps = ags.map(crqStep);
+    const t = el('div', 'crq-title');
+    t.append(el(embedded ? 'b' : 'h5', 'mb-0', embedded ? 'แยกตามหน่วยงาน (1 การ์ด = 1 หน่วยงาน = หนังสือ 1 ฉบับ)' : 'หนังสือขอข้อมูลรายหน่วยงาน'),
+      el('span', 'small text-secondary', ags.length ? ags.length + ' หน่วยงาน · ส่งแล้ว ' + steps.filter(s => s >= 2).length + ' · ตอบกลับ ' + steps.filter(s => s >= 3).length + ' · ได้ครบ ' + steps.filter(s => s === 4).length
+        : 'เลือกหน่วยงานที่จะขอข้อมูล แล้วกด + เพิ่มรายการย่อยที่ต้องขอ'));
+    head.append(t, crqAgencyPicker(ags));
+    wrap.append(head);
+    if (!ags.length) {
+      const empty = el('div', 'empty-state');
+      empty.append(el('i', 'fas fa-building-columns fa-2x mb-2 d-block'), document.createTextNode('ยังไม่ได้เลือกหน่วยงาน — กด "เลือกหน่วยงานที่จะขอข้อมูล" ด้านบน'));
+      wrap.append(empty);
+    }
+    const grid = el('div', 'crq-grid');
+    ags.forEach(ag => grid.append(crqCard(ag)));
+    wrap.append(grid);
+    wrap.append(el('div', 'small text-secondary mt-2', 'ลำดับงาน: เลือกหน่วยงาน → + รายการย่อยที่ขอ → ร่างหนังสือ (1 ฉบับต่อหน่วยงาน) → ใส่เลขที่/วันที่ส่ง แนบหนังสือที่ส่ง → แนบไฟล์ที่หน่วยงานตอบกลับ ให้ AI สรุป → ใช้ผล · ไฟล์เก็บใน Drive ของระบบ เปิดได้เฉพาะผู้ที่เห็นบริษัทนี้'));
+    host.replaceChildren(wrap);
+    if (Co.reqFocus) {
+      const card = host.querySelector('[data-agency="' + CSS.escape(Co.reqFocus) + '"]');
+      if (card) requestAnimationFrame(() => requestAnimationFrame(() => { card.scrollIntoView({ block: 'start', behavior: 'smooth' }); card.classList.add('is-focus'); }));
+      Co.reqFocus = '';
+    }
+  }
+
+  function crqAgencyPicker(ags) {
+    const box = el('div', 'crq-pick');
+    const sel = el('select', 'form-select form-select-sm');
+    sel.setAttribute('aria-label', 'เลือกหน่วยงานที่จะขอข้อมูล');
+    const first = el('option', '', '＋ เลือกหน่วยงานที่จะขอข้อมูล…');
+    first.value = '';
+    sel.append(first);
+    crqKnownAgencies().filter(a => ags.indexOf(a) === -1).forEach(a => { const o = el('option', '', a); o.value = a; sel.append(o); });
+    const other = el('option', '', 'หน่วยงานอื่น (พิมพ์ชื่อ)…');
+    other.value = '*';
+    sel.append(other);
+    sel.addEventListener('change', async () => {
+      let ag = sel.value;
+      sel.value = '';
+      if (!ag) return;
+      if (ag === '*') {
+        const r = await Swal.fire({ title: 'ชื่อหน่วยงาน', input: 'text', inputPlaceholder: 'เช่น สำนักงานเขต… / ธนาคาร…', showCancelButton: true, confirmButtonText: 'เพิ่ม', cancelButtonText: 'ยกเลิก' });
+        ag = r.isConfirmed ? String(r.value || '').trim() : '';
+        if (!ag) return;
+      }
+      await crqCall('apiSaveCompanyRequest', [ag, {}], '');
+      Co.reqFocus = ag;
+      crqRender(Co.reqHost);
+    });
+    box.append(sel);
+    return box;
+  }
+
+  // เรียก API ที่คืน requests แล้ววาดใหม่ (บริษัทใหม่ = บันทึกก่อน)
+  async function crqCall(name, args, okText) {
+    const id = await coEnsureSaved();
+    if (!id) return null;
+    showLoader(true);
+    try {
+      const res = await callApi(name, id, ...args);
+      showLoader(false);
+      if (!res || !res.success) { showApiError(res, 'ทำรายการไม่สำเร็จ'); return null; }
+      Co.requests = res.requests || Co.requests;
+      if (okText !== '') Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: okText || res.message });
+      return res;
+    } catch (error) {
+      showError(error);
+      return null;
+    }
+  }
+
+  function crqCard(ag) {
+    const r = (Co.requests || {})[ag] || {};
+    const files = r.files || [];
+    const step = crqStep(ag);
+    const card = el('section', 'crq-card is-s' + step);
+    card.dataset.agency = ag;
+    const h = el('div', 'crq-card-h');
+    const lg = typeof coAgencyLogo === 'function' ? coAgencyLogo(ag, 'crq-logo') : null;
+    h.append(lg || el('i', 'fas fa-building-columns crq-logo-ic'));
+    const ht = el('div', 'crq-card-t');
+    ht.append(el('b', '', ag));
+    const bar = el('div', 'crq-steps');
+    CRQ_STEPS.forEach((s, i) => { const d = el('span', 'crq-step' + (i <= step ? ' is-on' : '')); d.title = s; bar.append(d); });
+    const its = crqItems(ag);
+    const got = its.filter(e => e.status === NOM_EV_DONE.doc).length;
+    ht.append(bar, el('small', 'text-secondary', CRQ_STEPS[step] + (its.length ? ' · ได้รับ ' + got + '/' + its.length + ' รายการ' : '') +
+      (files.length ? ' · ไฟล์ ' + files.length : '')));
+    h.append(ht);
+    const items = crqItems(ag);
+    if (!items.length && !files.length) {
+      const rm = el('button', 'btn btn-sm btn-link text-danger crq-rm');
+      rm.type = 'button';
+      rm.title = 'เอาหน่วยงานนี้ออก';
+      rm.setAttribute('aria-label', 'เอาหน่วยงานนี้ออก');
+      rm.append(el('i', 'fas fa-xmark'));
+      rm.addEventListener('click', async () => { if ((Co.requests || {})[ag]) await crqCall('apiSaveCompanyRequest', [ag, { remove: true }], ''); else { delete Co.requests[ag]; } crqRender(Co.reqHost); });
+      h.append(rm);
+    }
+    card.append(h, crqItemsBlock(ag, items), crqSentBlock(ag, r, files), crqReplyBlock(ag, files));
+    return card;
+  }
+
+  /* ---------- 1) รายการย่อยที่ขอ ---------- */
+  function crqItemsBlock(ag, items) {
+    const box = el('div', 'crq-sec');
+    box.append(el('div', 'crq-sec-t', 'รายการที่ขอ (' + items.length + ')'));
+    const list = el('div', 'crq-items');
+    items.forEach(e => {
+      const row = el('div', 'crq-item' + (e.status === NOM_EV_DONE.doc ? ' is-done' : ''));
+      const st = el('button', 'crq-st');
+      st.type = 'button';
+      const ic = e.status === NOM_EV_DONE.doc ? 'fa-circle-check' : e.status === NOM_EV_STATUS.doc[0] ? 'fa-circle' : 'fa-circle-half-stroke';
+      st.append(el('i', 'fas ' + ic), document.createTextNode(' ' + e.status));
+      st.title = 'กดเพื่อเปลี่ยนสถานะ (ยังไม่ขอ → ขอแล้ว → ได้รับแล้ว)';
+      st.addEventListener('click', () => {
+        const l = NOM_EV_STATUS.doc;
+        e.status = l[(l.indexOf(e.status) + 1) % l.length];
+        if (!e.date && e.status !== l[0]) e.date = new Date().toISOString().slice(0, 10);
+        crqChanged();
+      });
+      const name = el('button', 'crq-item-n');
+      name.type = 'button';
+      name.title = 'กดเพื่อแก้รายละเอียด (ชื่อรายการ วันที่ สาระสำคัญ)';
+      name.addEventListener('click', () => { Co.open = Co.open === e.id ? '' : e.id; crqRender(Co.reqHost); });
+      name.append(document.createTextNode(e.name || '(ไม่มีชื่อ)'));
+      if (e.summary) name.append(el('small', 'd-block text-secondary', e.summary.length > 140 ? e.summary.slice(0, 138) + '…' : e.summary));
+      const del = el('button', 'crq-x');
+      del.type = 'button';
+      del.title = 'ลบรายการนี้';
+      del.setAttribute('aria-label', 'ลบรายการ ' + (e.name || ''));
+      del.append(el('i', 'fas fa-trash'));
+      del.addEventListener('click', () => { Co.doc.evidence.splice(Co.doc.evidence.indexOf(e), 1); crqChanged(); });
+      row.append(st, name, del);
+      list.append(row);
+      if (Co.open === e.id && typeof coEvidenceForm === 'function') list.append(coEvidenceForm(e, 'doc'));
+    });
+    box.append(list);
+    // + รายการย่อย: รายการมาตรฐานของหน่วยงาน หรือพิมพ์เอง
+    const add = el('div', 'crq-add');
+    const sel = el('select', 'form-select form-select-sm');
+    sel.setAttribute('aria-label', 'เพิ่มรายการย่อยที่ขอจาก ' + ag);
+    const o0 = el('option', '', '＋ เพิ่มรายการย่อยที่ขอ…');
+    o0.value = '';
+    sel.append(o0);
+    (NOM_DOC_SOURCES[ag] || []).filter(n => !items.some(e => e.name === n)).forEach(n => { const o = el('option', '', n); o.value = n; sel.append(o); });
+    const own = el('option', '', 'พิมพ์รายการเอง…');
+    own.value = '*';
+    sel.append(own);
+    sel.addEventListener('change', async () => {
+      let name = sel.value;
+      sel.value = '';
+      if (!name) return;
+      if (name === '*') {
+        const r = await Swal.fire({ title: 'รายการที่ขอจาก ' + ag, input: 'text', inputPlaceholder: 'เช่น สำเนาคำขอจดทะเบียนเพิ่มทุน ปี 2567', showCancelButton: true, confirmButtonText: 'เพิ่ม', cancelButtonText: 'ยกเลิก' });
+        name = r.isConfirmed ? String(r.value || '').trim() : '';
+        if (!name) return;
+      }
+      Co.doc.evidence.push({ id: 'E' + Date.now().toString(36) + Math.floor(Math.random() * 1000), kind: 'doc', role: ag, name, date: '', status: NOM_EV_STATUS.doc[0], summary: '' });
+      crqChanged();
+    });
+    add.append(sel);
+    box.append(add);
+    return box;
+  }
+
+  function crqChanged() {
+    Co.dirty = true;
+    crqRender(Co.reqHost);
+    coRefresh();
+  }
+
+  /* ---------- 2) หนังสือที่ส่ง ---------- */
+  function crqSentBlock(ag, r, files) {
+    const box = el('div', 'crq-sec');
+    box.append(el('div', 'crq-sec-t', 'หนังสือที่ส่ง'));
+    const acts = el('div', 'crq-acts');
+    const dr = crqDraft(ag);
+    const pending = crqItems(ag).filter(e => e.status !== NOM_EV_DONE.doc).length;
+    if (dr) {
+      acts.append(actionButton('btn-sm btn-outline-primary', 'fa-file-lines', 'เปิดร่างหนังสือ', () => { Co.draftSel = dr.id; Co.draftWork = null; cmdOpenDocs(); }));
+      const re = actionButton('btn-sm btn-outline-light', 'fa-rotate', 'ร่างใหม่จากรายการล่าสุด', () => crqCreateLetter(ag, true));
+      re.disabled = !pending;
+      acts.append(re);
+    } else {
+      const mk = actionButton('btn-sm btn-primary', 'fa-file-signature', 'ร่างหนังสือหน่วยงานนี้', () => crqCreateLetter(ag, false));
+      mk.disabled = !pending;
+      mk.title = pending ? 'ร่างหนังสือภายนอกขอข้อมูล ' + pending + ' รายการ' : 'เพิ่มรายการที่ยังไม่ได้รับก่อน';
+      acts.append(mk);
+    }
+    box.append(acts);
+    const form = el('div', 'crq-form');
+    const no = el('input', 'form-control form-control-sm');
+    no.placeholder = 'ที่ ตช …';
+    no.value = r.letterNo || '';
+    no.setAttribute('aria-label', 'เลขที่หนังสือที่ส่ง');
+    const dt = el('input', 'form-control form-control-sm');
+    dt.type = 'date';
+    dt.value = r.sentDate || '';
+    dt.setAttribute('aria-label', 'วันที่ส่ง');
+    const sv = actionButton('btn-sm btn-outline-primary', 'fa-check', 'บันทึก', async () => {
+      if (await crqCall('apiSaveCompanyRequest', [ag, { letterNo: no.value, sentDate: dt.value }], 'บันทึกเลขที่/วันที่ส่งแล้ว')) {
+        crqItems(ag).forEach(e => { if (e.status === NOM_EV_STATUS.doc[0] && dt.value) { e.status = NOM_EV_STATUS.doc[1]; e.date = e.date || dt.value; Co.dirty = true; } });
+        crqRender(Co.reqHost);
+        coRefresh();
+      }
+    });
+    const l1 = el('label', 'crq-f'); l1.append(el('span', '', 'เลขที่'), no);
+    const l2 = el('label', 'crq-f'); l2.append(el('span', '', 'วันที่ส่ง'), dt);
+    form.append(l1, l2, sv);
+    box.append(form);
+    crqDrafts(ag).forEach(dr => {
+      const row = el('div', 'crq-file is-draft');
+      const open = el('button', 'crq-file-n');
+      open.type = 'button';
+      open.append(el('i', 'fas fa-file-signature'), document.createTextNode(' ' + dr.title + ' (ร่างในระบบ)'));
+      open.title = 'เปิดร่างหนังสือ (แก้ไข/พิมพ์)';
+      open.addEventListener('click', () => { Co.draftSel = dr.id; Co.draftWork = null; cmdOpenDocs(); });
+      const word = actionButton('btn-sm btn-outline-light', 'fa-file-word', 'Word', async () => {
+        showLoader(true);
+        try {
+          const res = await callApi('apiCompanyDraftDocx', Co.doc.companyId, dr);
+          showLoader(false);
+          if (!res || !res.success) return showApiError(res, 'สร้างไฟล์ Word ไม่สำเร็จ');
+          downloadBase64(res.base64, res.mimeType, res.fileName);
+        } catch (error) { showError(error); }
+      });
+      row.append(open, el('small', 'text-secondary crq-who', cmdWhoWhen(dr.createdBy, dr.createdAt, dr.by, dr.updatedAt)), word);
+      box.append(row);
+    });
+    box.append(crqFileList(files.filter(f => f.kind === 'sent')), crqUploadButton(ag, 'sent', 'นำเข้าไฟล์หนังสือที่ส่ง (ฉบับลงนาม / ร่างนอกระบบ)'));
+    return box;
+  }
+
+  async function crqCreateLetter(ag, replace) {
+    const id = await coEnsureSaved();
+    if (!id) return;
+    const one = cmdComposeLetters().find(x => x.agency === ag);
+    if (!one) return Swal.fire({ icon: 'info', title: 'ไม่มีรายการที่ต้องขอ', text: 'รายการของ ' + ag + ' ได้รับครบแล้ว หรือยังไม่ได้เพิ่ม' });
+    if (replace) {
+      const ok = await Swal.fire({ icon: 'question', title: 'ร่างใหม่ทับร่างเดิม?', text: 'ข้อความที่แก้ไว้ในร่างเดิมของ ' + ag + ' จะถูกแทนที่', showCancelButton: true, confirmButtonText: 'ร่างใหม่', cancelButtonText: 'ยกเลิก' });
+      if (!ok.isConfirmed) return;
+    }
+    showLoader(true);
+    try {
+      const res = await callApi('apiSaveCompanyDrafts', id, [one]);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'บันทึกร่างไม่สำเร็จ');
+      Co.drafts = res.drafts;
+      Co.draftSel = res.saved[0];
+      Co.draftWork = null;
+      cmdOpenDocs();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ---------- 3) หน่วยงานตอบกลับ + AI ---------- */
+  function crqReplyBlock(ag, files) {
+    const box = el('div', 'crq-sec');
+    box.append(el('div', 'crq-sec-t', 'หน่วยงานตอบกลับ'));
+    const replies = files.filter(f => f.kind === 'reply');
+    box.append(crqFileList(replies, ag), crqUploadButton(ag, 'reply', 'แนบไฟล์ที่หน่วยงานตอบกลับ (AI สรุปให้)'));
+    return box;
+  }
+
+  function crqFileList(files, ag) {
+    const list = el('div', 'crq-files');
+    files.forEach(f => {
+      const row = el('div', 'crq-file');
+      const open = el('button', 'crq-file-n');
+      open.type = 'button';
+      open.append(el('i', 'fas ' + (/pdf/.test(f.mimeType) ? 'fa-file-pdf' : /image/.test(f.mimeType) ? 'fa-file-image' : 'fa-file-word')), document.createTextNode(' ' + f.fileName));
+      open.title = 'เปิดไฟล์';
+      open.addEventListener('click', () => viewAttachment({ attachmentId: f.id }));
+      row.append(open, el('small', 'text-secondary', cmDate(f.date)));
+      if (f.kind === 'reply') {
+        const ai = actionButton('btn-sm ' + (f.ai ? 'btn-outline-light' : 'btn-warning'), 'fa-wand-magic-sparkles', f.ai ? 'สรุปใหม่' : 'AI สรุป', () => crqAnalyze(f.id));
+        row.append(ai);
+      }
+      const del = el('button', 'crq-x');
+      del.type = 'button';
+      del.title = 'ลบไฟล์';
+      del.setAttribute('aria-label', 'ลบไฟล์ ' + f.fileName);
+      del.append(el('i', 'fas fa-trash'));
+      del.addEventListener('click', async () => {
+        const ok = await Swal.fire({ icon: 'warning', title: 'ลบไฟล์ ' + f.fileName + '?', showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b' });
+        if (ok.isConfirmed && await crqCall('apiDeleteCompanyFile', [f.id])) crqRender(Co.reqHost);
+      });
+      row.append(del);
+      list.append(row);
+      if (f.ai) list.append(crqAiBox(ag, f.ai));
+    });
+    return list;
+  }
+
+  function crqUploadButton(ag, kind, label) {
+    const wrap = el('label', 'btn btn-sm ' + (kind === 'reply' ? 'btn-outline-warning' : 'btn-outline-light') + ' crq-up');
+    wrap.append(el('i', 'fas fa-paperclip me-1'), document.createTextNode(label));
+    const input = el('input', 'd-none');
+    input.type = 'file';
+    input.accept = '.pdf,.docx,image/*';
+    input.addEventListener('change', async () => {
+      const file = input.files && input.files[0];
+      input.value = '';
+      if (!file) return;
+      if (!CRQ_MIME.test(file.type)) return Swal.fire({ icon: 'warning', title: 'รองรับ PDF / ภาพ / Word (.docx)' });
+      if (file.size > 10 * 1024 * 1024) return Swal.fire({ icon: 'warning', title: 'ไฟล์ใหญ่เกิน 10 MB' });
+      const base64 = await readFileBase64(file);
+      const res = await crqCall('apiUploadCompanyFile', [{ agency: ag, kind, fileName: file.name, mimeType: file.type, base64 }]);
+      if (!res) return;
+      crqRender(Co.reqHost);
+      if (kind === 'reply') crqAnalyze(res.fileId);
+    });
+    wrap.append(input);
+    return wrap;
+  }
+
+  async function crqAnalyze(fileId) {
+    const res = await crqCall('apiAnalyzeCompanyReply', [fileId], '');
+    if (!res) { crqRender(Co.reqHost); return; }
+    Co.reqFocus = res.agency;
+    crqRender(Co.reqHost);
+    Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2400, showConfirmButton: false, title: res.message });
+  }
+
+  function crqAiBox(ag, ai) {
+    const box = el('div', 'crq-ai');
+    const h = el('div', 'crq-ai-h');
+    h.append(el('i', 'fas fa-wand-magic-sparkles'), el('b', '', ' AI สรุปไฟล์ตอบกลับ'), el('small', 'text-secondary ms-auto', String(ai.at || '').replace('T', ' ')));
+    box.append(h, el('p', 'mb-1', ai.summary));
+    const line = (label, arr, cls) => {
+      if (!arr || !arr.length) return;
+      const d = el('div', 'crq-ai-l ' + (cls || ''));
+      d.append(el('b', '', label + ' '));
+      arr.forEach(x => d.append(el('span', 'crq-ai-chip', x)));
+      box.append(d);
+    };
+    line('ได้รับตามที่ขอ:', ai.provided, 'is-ok');
+    line('ยังขาด:', ai.missing, 'is-miss');
+    if (ai.facts && ai.facts.length) {
+      const ul = el('ul', 'crq-ai-facts');
+      ai.facts.forEach(f => ul.append(el('li', '', f)));
+      box.append(el('b', 'small', 'ข้อเท็จจริงสำคัญ'), ul);
+    }
+    if (ai.relevance) { const p = el('div', 'small'); p.append(el('b', '', 'ผลต่อประเด็น: '), document.createTextNode(ai.relevance)); box.append(p); }
+    if (ai.next) { const p = el('div', 'small'); p.append(el('b', '', 'ควรทำต่อ: '), document.createTextNode(ai.next)); box.append(p); }
+    const todo = crqItems(ag).filter(e => (ai.provided || []).indexOf(e.name) !== -1 && e.status !== NOM_EV_DONE.doc);
+    if (todo.length) {
+      box.append(actionButton('btn-sm btn-success mt-1', 'fa-check-double', 'ใช้ผล: ทำเครื่องหมาย "ได้รับแล้ว" ' + todo.length + ' รายการ + ใส่สาระสำคัญ', () => {
+        const today = new Date().toISOString().slice(0, 10);
+        todo.forEach(e => {
+          e.status = NOM_EV_DONE.doc;
+          e.date = today;
+          if (!e.summary) e.summary = String(ai.summary || '').slice(0, 1900);
+        });
+        crqChanged();
+        Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2200, showConfirmButton: false, title: 'ใช้ผลแล้ว — อย่าลืมกด "บันทึก"' });
+      }));
+    }
+    box.append(el('div', 'small text-secondary', 'สรุปโดย AI — ตรวจกับต้นฉบับก่อนใช้เป็นพยานหลักฐาน'));
+    return box;
+  }
+</script>

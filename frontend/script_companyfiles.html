@@ -1,0 +1,118 @@
+<script>
+  /* ================= ไฟล์แนบรายหัวข้อ (รอบ 58) — เตรียมทำรายงานการสืบสวน =================
+     ท้ายหน้ากรอกแต่ละหัวข้อ: แนบรูป/PDF/Word ได้หลายไฟล์ · เห็นไฟล์ที่แนบแล้ว (ผู้แนบ วันเวลา คำอธิบาย) · แก้ชื่อ/คำอธิบาย · แทนที่ไฟล์ · ลบ
+     ปุ่มร่างเอกสาร: ร่างรายงานการสืบสวน / เปิดเอกสารที่ร่าง — ร่างใหม่ได้ตลอด (backend: nomtopicfiles.js) */
+  function coTopicFiles(t, a) {
+    const files = (Co.topicFiles || {})[t.code] || [];
+    const hasData = (a.topics[t.code] || 0) > 0;
+    const box = el('details', 'co-tfiles');
+    box.open = files.length > 0 || hasData;
+    const sum = el('summary', 'co-tfiles-h');
+    sum.append(el('i', 'fas fa-paperclip'), document.createTextNode(' ไฟล์แนบของหัวข้อนี้ (' + files.length + ')'), el('span', 'co-tfiles-sub', 'รูป · เอกสาร ประกอบรายงานการสืบสวน'));
+    box.append(sum);
+    const list = el('div', 'co-tfiles-list');
+    if (!files.length) list.append(el('div', 'small text-secondary', hasData ? 'ยังไม่มีไฟล์ — แนบรูปถ่าย เอกสาร หรือบันทึกที่เกี่ยวกับหัวข้อนี้ได้' : 'กรอกข้อมูลหัวข้อนี้ แล้วแนบรูป/เอกสารประกอบได้'));
+    files.forEach(f => list.append(coTopicFileRow(f)));
+    box.append(list);
+    const acts = el('div', 'co-tfiles-acts');
+    acts.append(coTopicUpload(t.code, '', 'btn-sm btn-outline-primary', 'fa-plus', 'แนบไฟล์'),
+      actionButton('btn-sm btn-outline-secondary', 'fa-wand-magic-sparkles', 'ร่างรายงานการสืบสวน', cmdCreateReport),
+      actionButton('btn-sm btn-outline-secondary', 'fa-folder-open', 'เอกสารที่ร่าง (' + (Co.drafts || []).length + ')', cmdOpenDocs));
+    box.append(acts);
+    return box;
+  }
+
+  function coTopicFileRow(f) {
+    const row = el('div', 'co-tfile');
+    const img = /^image\//.test(f.mimeType);
+    const open = el('button', 'co-tfile-n');
+    open.type = 'button';
+    open.append(el('i', 'fas ' + (/pdf/.test(f.mimeType) ? 'fa-file-pdf' : img ? 'fa-file-image' : 'fa-file-word')));
+    const tt = el('span', 'co-tfile-t');
+    tt.append(el('b', '', f.fileName));
+    if (f.note) tt.append(el('span', 'co-tfile-note', f.note));
+    const who = typeof cmdWhoWhen === 'function' ? cmdWhoWhen(f.by, f.at || f.date, f.editedBy || f.by, f.editedAt || f.at || f.date).replace('ร่างโดย', 'แนบโดย') : f.date;
+    tt.append(el('small', '', who));
+    open.append(tt);
+    open.title = 'เปิดไฟล์';
+    open.addEventListener('click', () => viewAttachment({ attachmentId: f.id }));
+    const tools = el('span', 'co-tfile-tools');
+    const edit = el('button', 'cmd-tool');
+    edit.type = 'button';
+    edit.title = 'แก้ชื่อ/คำอธิบาย';
+    edit.setAttribute('aria-label', 'แก้ไข ' + f.fileName);
+    edit.append(el('i', 'fas fa-pen'));
+    edit.addEventListener('click', () => coTopicFileEdit(f));
+    const del = el('button', 'cmd-tool');
+    del.type = 'button';
+    del.title = 'ลบไฟล์';
+    del.setAttribute('aria-label', 'ลบ ' + f.fileName);
+    del.append(el('i', 'fas fa-trash'));
+    del.addEventListener('click', async () => {
+      const ok = await Swal.fire({ icon: 'warning', title: 'ลบไฟล์ ' + f.fileName + '?', showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b' });
+      if (ok.isConfirmed) coTopicCall('apiDeleteTopicFile', [f.id]);
+    });
+    tools.append(edit, coTopicUpload('', f.id, 'cmd-tool', 'fa-arrow-right-arrow-left', '', 'แทนที่ไฟล์'), del);
+    row.append(open, tools);
+    return row;
+  }
+
+  async function coTopicFileEdit(f) {
+    const r = await Swal.fire({ title: 'แก้ไขไฟล์แนบ', html: '<label class="d-block text-start small mb-1">ชื่อไฟล์</label><input id="coTfName" class="swal2-input m-0 w-100">' +
+      '<label class="d-block text-start small mt-2 mb-1">คำอธิบาย (ใช้ประกอบรายงาน)</label><textarea id="coTfNote" class="swal2-textarea m-0 w-100" rows="3"></textarea>',
+      showCancelButton: true, confirmButtonText: 'บันทึก', cancelButtonText: 'ยกเลิก',
+      didOpen: () => { document.getElementById('coTfName').value = f.fileName || ''; document.getElementById('coTfNote').value = f.note || ''; },
+      preConfirm: () => ({ fileName: document.getElementById('coTfName').value, note: document.getElementById('coTfNote').value }) });
+    if (r.isConfirmed) coTopicCall('apiUpdateTopicFile', [f.id, r.value]);
+  }
+
+  // ปุ่มเลือกไฟล์: code = แนบใหม่ (เลือกได้หลายไฟล์) · replaceId = แทนที่ไฟล์เดิม
+  function coTopicUpload(code, replaceId, cls, icon, label, tip) {
+    const wrap = el('label', (cls.indexOf('cmd-tool') === 0 ? '' : 'btn ') + cls + ' co-tfile-up');
+    wrap.append(el('i', 'fas ' + icon + (label ? ' me-1' : '')));
+    if (label) wrap.append(document.createTextNode(label));
+    wrap.title = tip || label;
+    wrap.tabIndex = 0;
+    wrap.setAttribute('role', 'button');
+    wrap.setAttribute('aria-label', tip || label);
+    const input = el('input', 'd-none');
+    input.type = 'file';
+    input.accept = '.pdf,.docx,image/*';
+    input.multiple = !replaceId;
+    wrap.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
+    input.addEventListener('change', async () => {
+      const picked = [...(input.files || [])];
+      input.value = '';
+      for (const file of picked) {
+        if (!CRQ_MIME.test(file.type)) { Swal.fire({ icon: 'warning', title: file.name + ': รองรับ PDF / ภาพ / Word (.docx)' }); return; }
+        if (file.size > 10 * 1024 * 1024) { Swal.fire({ icon: 'warning', title: file.name + ' ใหญ่เกิน 10 MB' }); return; }
+      }
+      for (const file of picked) {
+        const base64 = await readFileBase64(file);
+        const payload = { fileName: file.name, mimeType: file.type, base64 };
+        const ok = replaceId ? await coTopicCall('apiUpdateTopicFile', [replaceId, payload]) : await coTopicCall('apiUploadTopicFile', [Object.assign({ topic: code }, payload)]);
+        if (!ok) return;
+      }
+    });
+    wrap.append(input);
+    return wrap;
+  }
+
+  async function coTopicCall(name, args) {
+    const id = await coEnsureSaved();
+    if (!id) return null;
+    showLoader(true);
+    try {
+      const res = await callApi(name, id, ...args);
+      showLoader(false);
+      if (!res || !res.success) { showApiError(res, 'ทำรายการไม่สำเร็จ'); return null; }
+      Co.topicFiles = res.topicFiles || Co.topicFiles;
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1600, showConfirmButton: false, title: res.message });
+      coRenderTopic();
+      return res;
+    } catch (error) {
+      showError(error);
+      return null;
+    }
+  }
+</script>

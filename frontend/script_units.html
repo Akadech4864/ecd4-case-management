@@ -1,0 +1,265 @@
+<script>
+  /* ================= กองของฉัน — backend/units.js =================
+     ตารางที่ทำงาน (กอง/หน่วย) → เลือกกอง → ตารางรายชื่อเจ้าหน้าที่ (เพิ่ม / แก้ / ลบรายบุคคล)
+     นำเข้ารายชื่อจากไฟล์อะไรก็ได้: Excel/CSV อ่านเป็นตารางในเบราว์เซอร์ · Word/PDF/ภาพ/ข้อความ ให้ AI ถอด → ตรวจแก้ในตารางก่อนบันทึก
+     รายชื่อของกองใช้เติมเจ้าพนักงานในแบบฟอร์ม ส.56 ได้ทั้งกองหรือทั้งชุด (script_formdocs) */
+  const Units = { data: null, selected: '', editUnit: null, editStaff: null, preview: null, previewMethod: '' };
+
+  async function loadUnitPage() {
+    const host = document.getElementById('unitBody');
+    if (!host) return;
+    host.replaceChildren(el('div', 'small text-secondary', 'กำลังโหลด...'));
+    try {
+      const res = await callApi('apiGetUnits');
+      if (!res || !res.success) return host.replaceChildren(el('div', 'small text-danger', res ? res.message : 'โหลดไม่สำเร็จ'));
+      Units.data = res;
+      if (!res.units.some(u => u.unitId === Units.selected)) Units.selected = res.units.length ? res.units[0].unitId : '';
+      renderUnitPage();
+    } catch (error) {
+      host.replaceChildren(el('div', 'small text-danger', error && error.message ? error.message : String(error)));
+    }
+  }
+
+  function unitInput(obj, key, label, opts) {
+    const o = opts || {};
+    const inp = el('input', 'form-control form-control-sm');
+    inp.value = obj[key] || '';
+    if (o.placeholder) inp.placeholder = o.placeholder;
+    if (o.list) inp.setAttribute('list', o.list);
+    inp.addEventListener('input', () => { obj[key] = inp.value; });
+    const wrap = el('label', 'fe-field' + (o.wide ? ' is-wide' : ''));
+    wrap.append(el('span', 'small text-secondary', label), inp);
+    return wrap;
+  }
+
+  function renderUnitPage() {
+    const host = document.getElementById('unitBody');
+    const { units, staff } = Units.data;
+    const unit = units.find(u => u.unitId === Units.selected);
+
+    // ---- ที่ทำงาน ----
+    const unitSec = el('section', 'sheet');
+    const uh = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+    const ut = el('h2', 'sheet-title me-auto mb-0', '');
+    ut.append(el('i', 'fas fa-building-shield me-2 text-accent'), document.createTextNode('สถานที่ทำงาน (' + units.length + ')'));
+    uh.append(ut, actionButton('btn-sm btn-outline-primary', 'fa-plus', 'เพิ่มที่ทำงาน', () => { Units.editUnit = { unitId: '', name: '', parent: '', address: '', phone: '', note: '' }; renderUnitPage(); }));
+    unitSec.append(uh);
+    if (Units.editUnit) unitSec.append(unitForm(Units.editUnit));
+    const ulist = el('div', 'd-flex flex-column gap-1');
+    if (!units.length && !Units.editUnit) ulist.append(el('div', 'small text-secondary', 'ยังไม่มีที่ทำงาน — กด "เพิ่มที่ทำงาน" เช่น กก.4 บก.ปอศ.'));
+    units.forEach(u => {
+      const row = el('div', 'file-row' + (u.unitId === Units.selected ? ' is-picked' : ''));
+      row.style.cursor = 'pointer';
+      const info = el('div', 'min-w-0 flex-grow-1');
+      const nameRow = el('div', 'd-flex flex-wrap align-items-center gap-2');
+      nameRow.append(el('span', 'fw-bold', u.name));
+      if (Units.data.me && Units.data.me.unitId === u.unitId) nameRow.append(el('span', 'mf-tag fd-tag qs-done', 'กองของฉัน'));
+      const seeNames = (u.canSee || []).map(id => (units.find(x => x.unitId === id) || {}).name).filter(Boolean);
+      info.append(nameRow, el('div', 'small text-secondary', [u.parent, u.address, u.phone ? 'โทร. ' + u.phone : '', u.count + ' คน',
+        seeNames.length ? 'เห็นคดีของ: ' + seeNames.join(', ') : ''].filter(Boolean).join(' · ')));
+      const acts = el('div', 'd-flex gap-1 flex-shrink-0');
+      const edit = actionButton('btn-sm btn-outline-light', 'fa-pen', '', e => { e.stopPropagation(); Units.editUnit = Object.assign({}, u); renderUnitPage(); });
+      edit.setAttribute('aria-label', 'แก้ไข ' + u.name);
+      acts.append(edit);
+      if (Units.data.me && Units.data.me.isAdmin && units.length > 1) {
+        const vis = actionButton('btn-sm btn-outline-light', 'fa-eye', '', e => { e.stopPropagation(); editUnitVisibility(u); });
+        vis.title = 'ให้สิทธิ์กองนี้มองเห็นคดีของกองอื่น';
+        vis.setAttribute('aria-label', 'สิทธิ์มองเห็นคดีของ ' + u.name);
+        acts.append(vis);
+      }
+      if (u.canDelete) {
+        const del = actionButton('btn-sm btn-outline-danger', 'fa-trash', '', e => { e.stopPropagation(); deleteUnit(u); });
+        del.setAttribute('aria-label', 'ลบ ' + u.name);
+        acts.append(del);
+      }
+      row.append(info, acts);
+      row.addEventListener('click', () => { Units.selected = u.unitId; Units.editStaff = null; Units.preview = null; renderUnitPage(); });
+      ulist.append(row);
+    });
+    unitSec.append(ulist);
+
+    host.replaceChildren(unitSec);
+    if (!unit) return;
+
+    // ---- รายชื่อเจ้าหน้าที่ของกองที่เลือก ----
+    const members = staff.filter(s => s.unitId === unit.unitId);
+    const teams = [...new Set(members.map(s => s.team).filter(Boolean))];
+    const staffSec = el('section', 'sheet mt-3');
+    const sh = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+    const st = el('h2', 'sheet-title me-auto mb-0', '');
+    st.append(el('i', 'fas fa-users me-2 text-accent'), document.createTextNode('เจ้าหน้าที่ ' + unit.name + ' (' + members.length + ' คน' + (teams.length ? ' · ' + teams.length + ' ชุด' : '') + ')'));
+    const file = Object.assign(el('input', 'd-none'), { type: 'file', accept: '.xlsx,.xls,.csv,.txt,.docx,.pdf,image/*' });
+    file.addEventListener('change', () => { if (file.files[0]) importStaffFile(file.files[0]); file.value = ''; });
+    sh.append(st, actionButton('btn-sm btn-outline-primary', 'fa-user-plus', 'เพิ่มรายชื่อ', () => { Units.editStaff = { staffId: '', unitId: unit.unitId, rank: '', first: '', last: '', position: '', team: '', phone: '', note: '' }; renderUnitPage(); }),
+      actionButton('btn-sm btn-accent fw-bold', 'fa-file-import', 'นำเข้าจากไฟล์ (AI ช่วยกรอก)', () => file.click()),
+      actionButton('btn-sm btn-outline-light', 'fa-paste', 'วางข้อความ', importStaffPaste), file);
+    staffSec.append(sh, el('div', 'small text-secondary mb-2', 'นำเข้าได้จาก Excel / CSV (มีหัวคอลัมน์ ยศ ชื่อ สกุล ตำแหน่ง ชุด อ่านเองไม่ต้องใช้ AI) · Word / PDF / ภาพ / ข้อความ ให้ AI ถอดรายชื่อ — ตรวจแก้ก่อนบันทึกทุกครั้ง · ไม่เก็บไฟล์ไว้ในระบบ'));
+    const teamList = el('datalist');
+    teamList.id = 'unitTeams';
+    teams.forEach(t => teamList.append(Object.assign(el('option'), { value: t })));
+    staffSec.append(teamList);
+    if (Units.preview) staffSec.append(staffPreview(unit));
+    if (Units.editStaff) staffSec.append(staffForm(Units.editStaff));
+    const tableHost = el('div');
+    if (!Shell.tables['unit:staff']) Shell.tables['unit:staff'] = { sort: 'team', dir: 1, filters: {}, q: '' };
+    dataTable(tableHost, {
+      state: Shell.tables['unit:staff'], rows: members, empty: 'ยังไม่มีรายชื่อ — กด "เพิ่มรายชื่อ" หรือ "นำเข้าจากไฟล์"',
+      columns: [
+        { key: 'rank', label: 'ยศ', get: s => s.rank },
+        { key: 'name', label: 'ชื่อ-สกุล', get: s => s.first + ' ' + s.last },
+        { key: 'position', label: 'ตำแหน่ง', wrap: true, get: s => s.position },
+        { key: 'team', label: 'ชุด', filter: true, get: s => s.team || '-' },
+        { key: 'phone', label: 'โทร.', get: s => s.phone },
+        { key: 'act', label: '', noSort: true, render: s => {
+          const box = el('div', 'd-flex gap-1');
+          const ed = actionButton('btn-sm btn-outline-light', 'fa-pen', '', () => { Units.editStaff = Object.assign({}, s); renderUnitPage(); });
+          ed.setAttribute('aria-label', 'แก้ไข ' + s.first);
+          box.append(ed);
+          if (s.canDelete) {
+            const del = actionButton('btn-sm btn-outline-danger', 'fa-trash', '', () => deleteStaff(s));
+            del.setAttribute('aria-label', 'ลบ ' + s.first);
+            box.append(del);
+          }
+          return box;
+        } }
+      ]
+    });
+    staffSec.append(tableHost);
+    host.append(staffSec);
+  }
+
+  function unitForm(u) {
+    const box = el('div', 'fe-card');
+    const g = el('div', 'fe-grid');
+    g.append(unitInput(u, 'name', 'ชื่อกอง / ที่ทำงาน', { placeholder: 'เช่น กก.4 บก.ปอศ.', wide: true }), unitInput(u, 'parent', 'สังกัด', { placeholder: 'เช่น บก.ปอศ.' }),
+      unitInput(u, 'address', 'ที่ตั้ง', { wide: true }), unitInput(u, 'phone', 'โทรศัพท์'), unitInput(u, 'note', 'หมายเหตุ'));
+    const bar = el('div', 'd-flex gap-2 mt-2');
+    bar.append(actionButton('btn-sm btn-primary', 'fa-floppy-disk', 'บันทึก', () => saveUnit(u)), actionButton('btn-sm btn-outline-light', 'fa-xmark', 'ยกเลิก', () => { Units.editUnit = null; renderUnitPage(); }));
+    box.append(g, bar);
+    return box;
+  }
+
+  function staffForm(s) {
+    const box = el('div', 'fe-card');
+    const g = el('div', 'fe-grid');
+    g.append(unitInput(s, 'rank', 'ยศ', { placeholder: 'เช่น ร.ต.อ.' }), unitInput(s, 'first', 'ชื่อ'), unitInput(s, 'last', 'สกุล'),
+      unitInput(s, 'position', 'ตำแหน่ง', { placeholder: 'เช่น รอง สว.กก.4 บก.ปอศ.', wide: true }), unitInput(s, 'team', 'ชุด', { list: 'unitTeams', placeholder: 'เช่น ชุดสืบสวน 1' }),
+      unitInput(s, 'phone', 'โทร.'), unitInput(s, 'note', 'หมายเหตุ'));
+    const bar = el('div', 'd-flex gap-2 mt-2');
+    bar.append(actionButton('btn-sm btn-primary', 'fa-floppy-disk', s.staffId ? 'บันทึกการแก้ไข' : 'เพิ่มรายชื่อ', () => saveStaff(s)),
+      actionButton('btn-sm btn-outline-light', 'fa-xmark', 'ยกเลิก', () => { Units.editStaff = null; renderUnitPage(); }));
+    box.append(g, bar);
+    return box;
+  }
+
+  // ตารางตรวจแก้ก่อนบันทึก (นำเข้า)
+  function staffPreview(unit) {
+    const rows = Units.preview;
+    const box = el('div', 'fe-card');
+    box.append(el('div', 'fw-bold mb-1', 'ตรวจรายชื่อก่อนบันทึก (' + rows.length + ' คน · ' + (Units.previewMethod === 'AI' ? 'AI ถอดจากไฟล์ — ตรวจชื่อ/ยศทุกคน' : 'อ่านจากตาราง') + ')'));
+    const wrap = el('div', 'dt-scroll');
+    const table = el('table', 'table table-sm align-middle mb-2');
+    const head = el('tr');
+    ['', 'ยศ', 'ชื่อ', 'สกุล', 'ตำแหน่ง', 'ชุด', 'โทร.'].forEach(h => head.append(el('th', 'small', h)));
+    table.append(head);
+    rows.forEach(r => {
+      const tr = el('tr');
+      const keep = Object.assign(el('input', 'form-check-input'), { type: 'checkbox', checked: r.keep !== false });
+      keep.setAttribute('aria-label', 'นำเข้า ' + r.first);
+      keep.addEventListener('change', () => { r.keep = keep.checked; });
+      const td0 = el('td');
+      td0.append(keep);
+      tr.append(td0);
+      ['rank', 'first', 'last', 'position', 'team', 'phone'].forEach(k => {
+        const td = el('td');
+        const inp = el('input', 'form-control form-control-sm');
+        inp.value = r[k] || '';
+        inp.addEventListener('input', () => { r[k] = inp.value; });
+        td.append(inp);
+        tr.append(td);
+      });
+      table.append(tr);
+    });
+    wrap.append(table);
+    const bar = el('div', 'd-flex gap-2');
+    bar.append(actionButton('btn-sm btn-primary fw-bold', 'fa-floppy-disk', 'บันทึกเข้า ' + unit.name, () => saveImport(unit)),
+      actionButton('btn-sm btn-outline-light', 'fa-xmark', 'ยกเลิก', () => { Units.preview = null; renderUnitPage(); }));
+    box.append(wrap, bar);
+    return box;
+  }
+
+  // Admin: สมาชิกกองนี้เห็นคดีของกองใดเพิ่มได้ (ค่าเริ่มต้น = กองตัวเอง)
+  async function editUnitVisibility(u) {
+    const others = Units.data.units.filter(x => x.unitId !== u.unitId);
+    const html = others.map(x => '<label class="d-flex gap-2 align-items-center text-start mb-1"><input type="checkbox" value="' + x.unitId + '"' +
+      ((u.canSee || []).indexOf(x.unitId) !== -1 ? ' checked' : '') + '> <span></span></label>').join('');
+    const r = await Swal.fire({ title: 'กอง "' + u.name + '" เห็นคดีของกองใดเพิ่ม', html: '<div id="visBox">' + html + '</div>', showCancelButton: true, confirmButtonText: 'บันทึก', cancelButtonText: 'ยกเลิก',
+      didOpen: () => { document.querySelectorAll('#visBox span').forEach((sp, i) => { sp.textContent = others[i].name; }); },
+      preConfirm: () => [...document.querySelectorAll('#visBox input:checked')].map(x => x.value) });
+    if (r.isConfirmed) unitCall('apiSetUnitVisibility', [u.unitId, r.value], 'บันทึกแล้ว', () => loadUnitPage());
+  }
+
+  async function unitCall(name, args, okMsg, after) {
+    showLoader(true);
+    try {
+      const res = await callApi(name, ...args);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'ไม่สำเร็จ');
+      if (okMsg !== false) Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: res.message || okMsg });
+      if (after) after(res);
+      return res;
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function saveUnit(u) {
+    return unitCall('apiSaveUnit', [u], 'บันทึกแล้ว', res => { Units.editUnit = null; Units.selected = res.unitId; loadUnitPage(); });
+  }
+  function saveStaff(s) {
+    return unitCall('apiSaveUnitStaff', [s], 'บันทึกแล้ว', () => { Units.editStaff = null; loadUnitPage(); });
+  }
+  async function deleteUnit(u) {
+    const ok = await Swal.fire({ icon: 'warning', title: 'ลบ "' + u.name + '"?', text: 'รายชื่อเจ้าหน้าที่ในกองนี้ (' + u.count + ' คน) จะถูกลบด้วย', showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b', focusCancel: true });
+    if (ok.isConfirmed) unitCall('apiDeleteUnit', [u.unitId], 'ลบแล้ว', () => loadUnitPage());
+  }
+  async function deleteStaff(s) {
+    const ok = await Swal.fire({ icon: 'warning', title: 'ลบรายชื่อนี้?', text: [s.rank, s.first, s.last].filter(Boolean).join(' '), showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b', focusCancel: true });
+    if (ok.isConfirmed) unitCall('apiDeleteUnitStaff', [s.staffId], 'ลบแล้ว', () => loadUnitPage());
+  }
+
+  function showStaffPreview(res) {
+    if (!res.staff.length) return Swal.fire({ icon: 'info', title: 'ไม่พบรายชื่อในไฟล์นี้' });
+    Units.preview = res.staff.map(s => Object.assign({ keep: true }, s));
+    Units.previewMethod = res.method;
+    renderUnitPage();
+  }
+
+  // Excel / CSV → ข้อความตาราง (แท็บ) ในเบราว์เซอร์ · Word / PDF / ภาพ ส่งไฟล์ให้ server
+  async function importStaffFile(f) {
+    if (f.size > 10 * 1024 * 1024) return Swal.fire({ icon: 'warning', title: 'ไฟล์ใหญ่เกิน 10 MB' });
+    const name = f.name.toLowerCase();
+    if (/\.(xlsx|xls|csv|txt)$/.test(name)) {
+      let text = '';
+      if (/\.(csv|txt)$/.test(name)) text = await f.text();
+      else {
+        const wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
+        text = wb.SheetNames.map(n => XLSX.utils.sheet_to_csv(wb.Sheets[n], { FS: '\t', blankrows: false })).join('\n');
+      }
+      return unitCall('apiParseUnitStaff', [{ text: text }], false, showStaffPreview);
+    }
+    const mime = f.type || mimeFromName(f.name);
+    return unitCall('apiParseUnitStaff', [{ fileName: f.name, mimeType: mime, base64: await readFileBase64(f) }], false, showStaffPreview);
+  }
+
+  async function importStaffPaste() {
+    const r = await Swal.fire({ title: 'วางรายชื่อเจ้าหน้าที่', input: 'textarea', inputPlaceholder: 'คัดลอกตารางหรือรายชื่อมาวาง (บรรทัดละคน)', showCancelButton: true, confirmButtonText: 'อ่านรายชื่อ', cancelButtonText: 'ยกเลิก' });
+    if (r.isConfirmed && String(r.value || '').trim()) unitCall('apiParseUnitStaff', [{ text: r.value }], false, showStaffPreview);
+  }
+
+  function saveImport(unit) {
+    const list = Units.preview.filter(r => r.keep !== false);
+    if (!list.length) return Swal.fire({ icon: 'warning', title: 'ไม่ได้เลือกรายชื่อ' });
+    return unitCall('apiImportUnitStaff', [unit.unitId, list], 'บันทึกแล้ว', () => { Units.preview = null; loadUnitPage(); });
+  }
+</script>

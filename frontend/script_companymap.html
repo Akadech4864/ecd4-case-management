@@ -1,0 +1,431 @@
+<script>
+  /* ================= Module 9 หน้าแรกของการตรวจสอบบริษัท: ภาพรวม + แผนผังประเด็นการสืบสวน =================
+     1) ภาพรวม (Overview): เกริ่นนำเรื่องบริษัท · ตรวจแล้ว · รอตรวจสอบ · ขั้นตอนต่อไป + หลักฐานที่ต้องรวบรวม (คำนวณใหม่ทุกครั้งที่ข้อมูลเปลี่ยน)
+     2) แผนผังประเด็นการสืบสวน (Mind Map ตามสไลด์ "ประเด็นการสืบสวน"): นิติบุคคล → ความเป็นคนต่างด้าว · บุคคล · งบการเงิน (บน)
+        ประเภทธุรกิจ · ทุนของบริษัท · เงินปันผล (ล่าง) — ไอคอนนูน 3 มิติ · แต่ละข้อย่อยผูกกับหัวข้อกรอกข้อมูลเดิม (NOM_TOPICS)
+     3) เส้นทางพยานหลักฐาน → สรุป (7.1 7.2 7.3 → 8.1 8.2)
+     คลิกข้อใด = เปิดหน้ากรอกข้อมูลหัวข้อนั้น (มุมมองด่านเดิม) · หน้ากรอกมีแถบ "ประเด็น" และปุ่มกลับแผนผัง */
+  const CM_BRANCHES = [
+    { key: 'alien', title: 'ความเป็นคนต่างด้าว', icon: 'fa-passport', color: '#f59e0b', row: 'top', topics: ['2.3', '5.1'],
+      groups: [
+        { title: 'นิติบุคคลที่จดทะเบียนในประเทศไทย', items: [
+          { text: 'ห้างหุ้นส่วนจำกัด/สามัญ: หุ้นส่วนผู้จัดการหรือผู้จัดการเป็นคนต่างด้าว', topic: '2.3', na: x => !/ห้าง/.test(x.d.entityType || ''), fact: x => x.alienPartners + ' คนต่างด้าวเป็นหุ้นส่วนผู้จัดการ' },
+          { text: 'คนต่างด้าวถือหุ้น หรือลงทุนตั้งแต่ 50%', topic: '2.3', fact: x => 'ตามทะเบียน ' + cmPct(x.a.foreignPct) + ' · พฤตินัย ' + cmPct(x.a.foreignPctActual) },
+          { text: 'ชนิดหุ้น / สิทธิออกเสียง (คุมเสียงแทนการถือหุ้น)', topic: '5.1' }] },
+        { title: 'นิติบุคคลที่ไม่ได้จดทะเบียนในประเทศไทย', items: [
+          { text: 'ผู้ถือหุ้นที่เป็นนิติบุคคลต่างประเทศ / มีต่างด้าวถือหุ้นข้างมาก', topic: '2.1', fact: x => x.foreignJuristic ? x.foreignJuristic + ' ราย' : 'ไม่พบ' }] },
+        { title: 'บุคคลธรรมดาที่ไม่มีสัญชาติไทย', items: [
+          { text: 'ผู้ถือหุ้น / กรรมการที่ไม่มีสัญชาติไทย', topic: '2.1', fact: x => x.alienPeople.length ? x.alienPeople.length + ' คน: ' + x.alienPeople.slice(0, 2).map(p => p.name).join(', ') + (x.alienPeople.length > 2 ? ' …' : '') : 'ไม่พบ' }] }
+      ] },
+    { key: 'people', title: 'บุคคล', sub: 'กรรมการ / ผู้ถือหุ้น', icon: 'fa-users', color: '#38bdf8', row: 'top', topics: ['2.1', '2.2', '4.1', '4.2', '4.3', '5.3'],
+      groups: [
+        { title: 'กรรมการ / ผู้บริหาร', items: [
+          { text: 'สัญชาติของกรรมการ', topic: '2.2', fact: x => x.directors.length ? x.directors.length + ' คน · ต่างด้าว ' + x.directors.filter(nomIsAlien).length : 'ยังไม่มีรายชื่อ' },
+          { text: 'เป็นตัวแทนหรือผู้ถือหุ้นของนิติบุคคลต่างด้าวหรือไม่', topic: '4.2' },
+          { text: 'มีความสัมพันธ์กับคนต่างด้าวอย่างไร', topic: '4.2' },
+          { text: 'มีความรู้ความสามารถในธุรกิจอย่างไร', topic: '4.2' }] },
+        { title: 'ผู้ถือหุ้น', items: [
+          { text: 'หลักฐานการชำระค่าหุ้น / ลงทุน', topic: '6.1' },
+          { text: 'เป็นผู้ถือหุ้นที่แท้จริงหรือไม่ (ถือแทน)', topic: '4.1', fact: x => x.nominees ? 'ระบุถือแทน ' + x.nominees + ' คน' : '' },
+          { text: 'สัดส่วนการถือหุ้นเท่าไหร่', topic: '2.1', fact: x => x.holders.length ? x.holders.length + ' ราย' : 'ยังไม่มีรายชื่อ' },
+          { text: 'ใบหุ้น & การโอนหุ้น', topic: '5.3' }] },
+        { title: 'เชื่อมโยงบริษัทอื่น', items: [
+          { text: 'บุคคล / ที่ตั้งซ้ำกับบริษัทอื่น', topic: '4.3', fact: x => x.links ? x.links + ' บริษัทที่เกี่ยวข้อง' : '' }] }
+      ] },
+    { key: 'finance', title: 'งบการเงิน', icon: 'fa-file-invoice-dollar', color: '#a78bfa', row: 'top', topics: ['6.3'],
+      groups: [{ items: [{ text: 'ความผิดปกติของงบการเงิน', topic: '6.3' }, { text: 'ความเห็นของผู้สอบบัญชี', topic: '6.3' }] }] },
+    { key: 'business', title: 'ประเภทธุรกิจ', icon: 'fa-store', color: '#34d399', row: 'bottom', topics: ['3.1', '3.2', '3.3'],
+      groups: [
+        { items: [{ text: 'ธุรกิจที่ประกอบจริง', topic: '3.1', fact: x => String(x.d.businessActual || '').slice(0, 40) }] },
+        { title: 'เป็นประเภทธุรกิจตามบัญชีท้ายหรือไม่', items: [
+          { text: 'บัญชี 1 ต้องห้ามเด็ดขาด', topic: '3.2', list: 1 },
+          { text: 'บัญชี 2 รัฐมนตรีอนุญาต', topic: '3.2', list: 2 },
+          { text: 'บัญชี 3 อธิบดีอนุญาต', topic: '3.2', list: 3 }] },
+        { items: [{ text: 'ใบอนุญาต / ข้อยกเว้น (BOI ฯลฯ)', topic: '3.3', fact: x => x.d.permit ? nomPermitLabel(x.d.permit).slice(0, 40) : '' }] }
+      ] },
+    { key: 'capital', title: 'ทุนของบริษัท', icon: 'fa-sack-dollar', color: '#fbbf24', row: 'bottom', topics: ['6.1', '6.2', '6.5'],
+      groups: [{ items: [
+        { text: 'ทุนจดทะเบียนสอดคล้องกับธุรกิจหรือไม่', topic: '6.2', fact: x => Number(x.d.capital) ? 'ทุน ' + cmMoney(x.d.capital) + ' บาท' : 'ยังไม่ระบุทุน' },
+        { text: 'มูลค่าและที่มาของทุน', topic: '6.1', fact: x => Number(x.d.paidCapital) ? 'ชำระแล้ว ' + cmMoney(x.d.paidCapital) + ' บาท' : '' },
+        { text: 'แหล่งที่มาของเงินทุนหมุนเวียนอื่น ๆ (เงินกู้)', topic: '6.2' },
+        { text: 'เงินโอนจากต่างประเทศ', topic: '6.5' }] }] },
+    { key: 'dividend', title: 'เงินปันผล', icon: 'fa-hand-holding-dollar', color: '#f472b6', row: 'bottom', topics: ['6.4', '5.2'],
+      groups: [{ items: [{ text: 'หลักฐานการจ่ายเงินปันผล', topic: '6.4' }, { text: 'ข้อบังคับในการจ่ายเงินปันผล', topic: '5.2' }] }] }
+  ];
+  const CM_PATH = [
+    { title: 'รวบรวมพยานหลักฐาน', icon: 'fa-box-archive', topics: ['7.1', '7.2', '7.3'] },
+    { title: 'สรุปองค์ประกอบ & ความเห็น', icon: 'fa-gavel', topics: ['8.1', '8.2'] }
+  ];
+  // สถานะ → ไอคอน (คลาสเต็ม) · รอบ 58: ยังไม่กรอก = วงกลมโปร่ง (แสดงจาง) · ครบไม่พบพิรุธ = ✓ เขียว · พบพิรุธ = ⚠ แดง
+  const CM_ST = { done: ['fas fa-circle-check', 'ครบ ไม่พบพิรุธ'], part: ['fas fa-circle-half-stroke', 'กรอกบางส่วน'], none: ['far fa-circle', 'ยังไม่กรอก'], found: ['fas fa-triangle-exclamation', 'พบพิรุธ'] };
+  // คำอธิบายสัญลักษณ์ (ใช้ทั้งสองมุมมอง)
+  function cmLegend(items) {
+    const box = el('div', 'cm-legend');
+    items.forEach(([cls, icon, text]) => { const s = el('span', cls ? 'is-' + cls : 'cm-legend-t'); if (icon) s.append(el('i', icon)); s.append(document.createTextNode((icon ? ' ' : '') + text)); box.append(s); });
+    return box;
+  }
+
+  function cmPct(v) { return v == null ? '-' : v + '%'; }
+  function cmMoney(v) { return Number(v || 0).toLocaleString('th-TH'); }
+  function cmDate(k) {
+    if (!k) return '';
+    const d = new Date(String(k).slice(0, 10) + 'T00:00:00');
+    return isNaN(d.getTime()) ? String(k) : d.toLocaleDateString('th-TH', { day: 'numeric', month: 'long', year: 'numeric' });
+  }
+  // สถานะหัวข้อ: พบพิรุธ > ครบ > กำลังทำ > ยังไม่ตรวจ
+  function cmStatus(a, code) {
+    const t = NOM_TOPICS.find(x => x.code === code);
+    const found = t && t.flags ? a.flags.some(f => t.flags.indexOf(f.code) !== -1 && f.state === 'found') : false;
+    const st = a.topics[code];
+    return found ? 'found' : st === 2 ? 'done' : st === 1 ? 'part' : 'none';
+  }
+  function cmBranchesOf(code) { return CM_BRANCHES.filter(b => b.groups.some(g => g.items.some(i => i.topic === code))); }
+
+  // ข้อมูลประกอบที่ใช้ทั้งเกริ่นนำและข้อย่อย
+  function cmContext(a) {
+    const named = Co.people.filter(p => String(p.name || '').trim());
+    const holders = named.filter(p => p.roles.indexOf('ผู้ถือหุ้น') !== -1);
+    const directors = named.filter(p => p.roles.some(r => r === 'กรรมการ' || r === 'ผู้มีอำนาจลงนาม' || r === 'หุ้นส่วนผู้จัดการ' || r === 'ผู้บริหาร / ผู้จัดการ'));
+    const alienPeople = named.filter(p => p.kind !== 'นิติบุคคล' && nomIsAlien(p));
+    return {
+      a, d: Co.doc, named, holders, directors, alienPeople,
+      alienPartners: named.filter(p => p.roles.indexOf('หุ้นส่วนผู้จัดการ') !== -1 && nomIsAlien(p)).length,
+      foreignJuristic: named.filter(p => p.kind === 'นิติบุคคล' && nomIsAlien(p)).length,
+      nominees: named.filter(p => p.nominee).length,
+      links: Object.keys(Co.data.crossNames || {}).length
+    };
+  }
+
+  // เปิดหน้ากรอกข้อมูลของหัวข้อ (มุมมองด่านเดิม)
+  function cmOpenTopic(code, scrollId) {
+    const t = NOM_TOPICS.find(x => x.code === code);
+    if (!t) return;
+    Co.mode = 'stages';
+    Co.view = { stage: t.stage, topic: t.code };
+    Co.open = '';
+    renderCompanyPage();
+    const center = document.getElementById('shellCenter');
+    if (center) center.scrollTop = 0;
+    window.scrollTo(0, 0);
+    if (scrollId) setTimeout(() => coScrollTo(scrollId), 60);
+  }
+  // จำรายการที่กดในหน้าแผนผัง (data-cmkey) + ตำแหน่งเลื่อน — ใช้ตอนกลับมา
+  function cmRemember(e) {
+    const t = e.target.closest('[data-cmkey]');
+    if (!t) return;
+    const center = document.getElementById('shellCenter');
+    Co.mapReturn = { key: t.dataset.cmkey, top: center ? center.scrollTop : 0, win: window.scrollY };
+  }
+  function cmBackToMap() {
+    Co.mode = 'map';
+    renderCompanyPage();
+    const r = Co.mapReturn;
+    const node = cmMarkLast();
+    // เลื่อนหลังเบราว์เซอร์จัดหน้าเสร็จ (2 เฟรม) — เลื่อนทันทีหลังวาดใหม่จะไม่มีผล
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      // เลื่อนรายการที่เพิ่งกดมาไว้กลางจอ (ใช้ได้ทุกขนาดจอ ไม่ขึ้นกับว่ากล่องไหนเป็นตัวเลื่อน) · ไม่มีรายการ = ตำแหน่งเดิม
+      if (node && node.isConnected) node.scrollIntoView({ block: 'center' });
+      else if (r) window.scrollTo(0, r.win);
+    }));
+  }
+  // ไฮไลต์รายการที่เพิ่งกดเข้าไป (คงอยู่จนกดรายการอื่น · วาดใหม่เมื่อข้อมูลเปลี่ยนก็ยังอยู่)
+  function cmMarkLast() {
+    const host = document.getElementById('coMap');
+    const r = Co.mapReturn;
+    if (!host || !r) return null;
+    host.querySelectorAll('.is-last').forEach(n => n.classList.remove('is-last'));
+    host.querySelectorAll('.has-last').forEach(n => n.classList.remove('has-last'));
+    const node = [...host.querySelectorAll('[data-cmkey]')].find(n => n.dataset.cmkey === r.key);
+    if (!node) return null;
+    node.classList.add('is-last');
+    const br = node.closest('.cm-branch, .cm-col, .cm-path-box, .cm-ev-col');
+    if (br) br.classList.add('has-last');
+    return node;
+  }
+
+  /* ---------- วาดหน้าแรก ---------- */
+  function cmRender(a) {
+    const host = document.getElementById('coMap');
+    if (!host) return;
+    const x = cmContext(a);
+    host.replaceChildren(cmOverview(a, x), cmBoard(a, x), cmPathSection(a));
+    if (!host.dataset.remember) { host.dataset.remember = '1'; host.addEventListener('click', cmRemember, true); }
+    cmMarkLast();
+  }
+
+  // 1) ภาพรวม: เกริ่นนำ · ตรวจแล้ว · รอตรวจสอบ · ขั้นตอนต่อไป
+  function cmOverview(a, x) {
+    const d = x.d;
+    const sec = el('section', 'sheet cm-ov');
+    const head = el('div', 'cm-ov-head');
+    if (d.logo) head.append(coLogoImg(d.logo, 'cm-ov-logo'));
+    else { const ph = el('span', 'cm-ov-logo is-empty'); ph.append(el('i', 'fas fa-building')); head.append(ph); }
+    const ht = el('div', 'cm-ov-title');
+    ht.append(el('div', 'cm-kicker', 'ภาพรวมการสืบสวน'), el('h2', 'cm-name', d.name || 'ยังไม่ระบุชื่อนิติบุคคล'));
+    const risk = el('div', 'cm-risk ' + (CO_LEVEL_CLASS[a.level.key] || ''));
+    risk.append(el('span', 'small', 'โอกาสผิดกฎหมาย'), el('b', '', a.level.key === 'wait' ? 'รอข้อมูล' : a.risk + '%'), el('span', 'small', a.level.key === 'wait' ? 'ตรวจไม่ถึง 25%' : 'ระดับ' + a.level.label));
+    const cov = el('div', 'cm-cov');
+    const bar = el('div', 'cm-cov-bar');
+    const fill = el('span');
+    fill.style.width = a.coverage + '%';
+    bar.append(fill);
+    cov.append(el('span', 'small', 'ตรวจแล้ว ' + a.coverage + '%'), bar);
+    head.append(ht, cov, risk);
+    sec.append(head, cmLead(a, x));
+
+    const cols = el('div', 'cm-cols');
+    const sts = NOM_TOPICS.map(t => ({ t, st: cmStatus(a, t.code) }));
+    const checked = sts.filter(s => s.st === 'done' || s.st === 'found');
+    const waiting = sts.filter(s => s.st === 'none' || s.st === 'part');
+    const listBox = (title, icon, cls, items, empty) => {
+      const box = el('div', 'cm-col ' + cls);
+      const h = el('h3', 'cm-col-h');
+      h.append(el('i', 'fas ' + icon), document.createTextNode(' ' + title + ' (' + items.length + ')'));
+      box.append(h);
+      if (!items.length) box.append(el('div', 'small text-secondary', empty));
+      const wrap = el('div', 'cm-chips');
+      items.forEach(s => {
+        const b = el('button', 'cm-chip is-' + s.st);
+        b.type = 'button';
+        b.append(el('i', CM_ST[s.st][0]), el('span', '', s.t.code + ' ' + s.t.title));
+        b.title = CM_ST[s.st][1] + ' — คลิกเพื่อเปิดหัวข้อ';
+        b.dataset.cmkey = 'c:' + s.t.code;
+        b.addEventListener('click', () => cmOpenTopic(s.t.code));
+        wrap.append(b);
+      });
+      box.append(wrap);
+      return box;
+    };
+    cols.append(listBox('ตรวจแล้ว', 'fa-clipboard-check', 'is-done', checked, 'ยังไม่มีหัวข้อที่ตรวจครบ'),
+      listBox('รอตรวจสอบ', 'fa-hourglass-half', 'is-wait', waiting, 'ตรวจครบทุกหัวข้อแล้ว'), cmNext(a, x, waiting));
+    sec.append(cols);
+    return sec;
+  }
+
+  // เกริ่นนำ: เรียบเรียงจากข้อมูลที่บันทึก (ไม่ใช้ AI)
+  function cmLead(a, x) {
+    const d = x.d;
+    const box = el('div', 'cm-lead');
+    const users = (Co.data.lookups && Co.data.lookups.users) || [];
+    const lead = (users.find(u => u.userId === d.leadId) || {}).name || '';
+    const p1 = [];
+    p1.push((d.name || 'นิติบุคคลนี้') + (d.regNo ? ' (เลขทะเบียน ' + d.regNo + ')' : ' (ยังไม่ระบุเลขทะเบียน)'));
+    p1.push('เป็น' + (d.entityType || 'นิติบุคคล') + (d.regDate ? ' จดทะเบียนเมื่อ ' + cmDate(d.regDate) : ''));
+    if (Number(d.capital)) p1.push('ทุนจดทะเบียน ' + cmMoney(d.capital) + ' บาท' + (Number(d.paidCapital) ? ' ชำระแล้ว ' + cmMoney(d.paidCapital) + ' บาท' : ''));
+    if (d.province || d.address) p1.push('ที่ตั้ง' + (d.province ? 'จังหวัด' + d.province.replace(/^จังหวัด/, '') : ' ' + d.address.slice(0, 60)));
+    const biz = d.businessActual || d.objective;
+    if (biz) p1.push('ประกอบธุรกิจ' + String(biz).slice(0, 90) + (String(biz).length > 90 ? '…' : ''));
+    if (a.actList != null) p1.push(a.actList === 0 ? 'ไม่อยู่ในบัญชีท้าย พ.ร.บ.' : 'เข้าข่ายบัญชี ' + a.actLabel);
+    const src = [d.source, d.sourceRef].filter(Boolean).join(' ');
+    const p2 = 'เรื่องนี้' + (src ? 'มาจาก' + src : 'ยังไม่ระบุที่มา') + (d.receivedDate ? ' รับเมื่อ ' + cmDate(d.receivedDate) : '') + (lead ? ' ผู้รับผิดชอบ ' + lead : '') + ' · สถานะ ' + (d.status || 'รอตรวจ');
+    const alienHold = x.holders.filter(nomIsAlien).length;
+    let p3 = x.holders.length ? 'มีผู้ถือหุ้น ' + x.holders.length + ' ราย (ต่างด้าว ' + alienHold + ' ราย ถือหุ้นตามทะเบียน ' + cmPct(a.foreignPct) + ' ตามพฤตินัย ' + cmPct(a.foreignPctActual) + ')' : 'ยังไม่มีรายชื่อผู้ถือหุ้น';
+    p3 += x.directors.length ? ' · กรรมการ/ผู้มีอำนาจ ' + x.directors.length + ' คน (ต่างด้าว ' + x.directors.filter(nomIsAlien).length + ')' : ' · ยังไม่มีรายชื่อกรรมการ';
+    const why = a.reasons.filter(r => r.t !== 'cap').slice(0, 3).map(r => r.text);
+    const p4 = a.level.key === 'wait' ? 'ข้อมูลยังไม่พอประเมินความเสี่ยง (ตรวจแล้ว ' + a.coverage + '%) — เริ่มจากขั้นตอนต่อไปด้านขวา'
+      : 'ระบบประเมินโอกาสผิดกฎหมาย ' + a.risk + '% (' + a.level.label + ')' + (why.length ? ' เพราะ ' + why.join(' · ') : '') + ' — ตัวเลขใช้คัดกรองและจัดลำดับงาน ไม่ใช่ข้อยุติทางกฎหมาย';
+    box.append(el('p', '', p1.join(' ') + '.'), el('p', '', p2), el('p', '', p3), el('p', 'cm-lead-risk', p4));
+    return box;
+  }
+
+  // ขั้นตอนต่อไป: หัวข้อแรกที่ยังไม่ครบ + ถัดจากนั้น + หลักฐานที่ต้องรวบรวม + พิรุธที่ต้องหาหลักฐานยืนยัน
+  function cmNext(a, x, waiting) {
+    const box = el('div', 'cm-col cm-next');
+    const h = el('h3', 'cm-col-h');
+    h.append(el('i', 'fas fa-route'), document.createTextNode(' ขั้นตอนต่อไป'));
+    box.append(h);
+    const next = waiting[0];
+    if (next) {
+      const t = next.t;
+      const card = el('div', 'cm-next-card');
+      const br = cmBranchesOf(t.code)[0];
+      const top = el('div', 'cm-next-top');
+      top.append(el('span', 'cm-next-no', t.code), el('b', '', t.title));
+      card.append(top);
+      if (br) card.append(el('div', 'small cm-next-br', 'ประเด็น: ' + br.title));
+      if (t.how) card.append(el('div', 'small', t.how.length > 200 ? t.how.slice(0, 198) + '…' : t.how));
+      if (t.docs && t.docs.length) {
+        const docs = el('div', 'cm-chips mt-1');
+        docs.append(el('span', 'small text-secondary', 'เอกสาร:'));
+        t.docs.forEach(dn => docs.append(el('span', 'co-tag', dn)));
+        card.append(docs);
+      }
+      const go = actionButton('btn-sm btn-primary mt-2', 'fa-pen-to-square', 'ไปกรอก ' + t.code + ' ' + t.title, () => cmOpenTopic(t.code));
+      go.dataset.cmkey = 'next';
+      card.append(go);
+      box.append(card);
+      const later = waiting.slice(1, 4);
+      if (later.length) {
+        const l = el('div', 'cm-later');
+        l.append(el('span', 'small text-secondary', 'ถัดจากนั้น:'));
+        later.forEach(s => { const b = el('button', 'cm-link', s.t.code + ' ' + s.t.title); b.type = 'button'; b.dataset.cmkey = 'l:' + s.t.code; b.addEventListener('click', () => cmOpenTopic(s.t.code)); l.append(b); });
+        box.append(l);
+      }
+    } else box.append(el('div', 'small text-success', 'ตรวจครบทุกหัวข้อแล้ว — ทำรายงานผลการตรวจสอบหรือเปิดเป็นคดีที่หัวข้อ 8.2'));
+    // หลักฐานที่ต้องรวบรวม
+    const ev = Co.doc.evidence;
+    const docs = ev.filter(e => e.kind === 'doc'), wit = ev.filter(e => e.kind === 'witness'), obj = ev.filter(e => e.kind === 'object');
+    const g = el('div', 'cm-ev');
+    g.append(el('div', 'cm-sub-h', 'หลักฐานที่ต้องรวบรวม'));
+    const row = (icon, label, done, total) => {
+      const b = el('button', 'cm-need' + (!total ? ' is-empty' : done === total ? ' is-done' : ''));
+      b.type = 'button';
+      b.append(el('i', 'fas ' + (total && done === total ? 'fa-circle-check' : icon)), el('span', '', label), el('b', '', total ? done + '/' + total : 'ยังไม่มี'));
+      if (total) { const bar = el('span', 'cm-need-bar'); const f = el('span'); f.style.width = Math.round(done / total * 100) + '%'; bar.append(f); b.append(bar); }
+      b.addEventListener('click', () => { Co.cmFocus = ''; cmSetView('evidence'); });
+      b.title = 'เปิดมุมมองพยานหลักฐาน';
+      return b;
+    };
+    g.append(row('fa-file-lines', 'พยานเอกสาร (ได้รับ)', docs.filter(e => e.status === 'ได้รับแล้ว').length, docs.length),
+      row('fa-user-tie', 'พยานบุคคล (สอบแล้ว)', wit.filter(e => e.status === 'สอบแล้ว').length, wit.length),
+      row('fa-camera', 'พยานวัตถุ (ได้แล้ว)', obj.filter(e => e.status === 'ได้แล้ว').length, obj.length));
+    const notAsked = docs.filter(e => e.status === 'ยังไม่ขอ');
+    if (!docs.length) g.append(el('div', 'small text-secondary mt-1', 'ยังไม่มีรายการขอเอกสาร — เปิด "มุมมองพยานหลักฐาน" แล้วกด + ที่เอกสารแต่ละรายการ ระบบร่างหนังสือให้'));
+    else if (notAsked.length) g.append(el('div', 'small mt-1', 'ยังไม่ได้ส่งหนังสือขอ ' + notAsked.length + ' รายการ — กดชื่อหน่วยงานเพื่อร่างหนังสือ'));
+    if (docs.length) g.append(coLetterBar());
+    box.append(g);
+    // พิรุธที่พบ
+    const found = a.reasons.filter(r => r.code && r.t !== 'cap').slice(0, 5);
+    if (found.length) {
+      const f = el('div', 'cm-found');
+      f.append(el('div', 'cm-sub-h', 'พิรุธที่พบ — หาหลักฐานยืนยัน'));
+      found.forEach(r => {
+        const b = el('button', 'cm-link is-found', '⚠ ' + r.text);
+        b.type = 'button';
+        b.dataset.cmkey = 'f:' + r.code;
+        b.addEventListener('click', () => { const t = nomTopicOfFlag(r.code); if (t) cmOpenTopic(t.code, 'coFlag' + r.code); });
+        f.append(b);
+      });
+      box.append(f);
+    }
+    return box;
+  }
+
+  // 2) แผนผังประเด็นการสืบสวน
+  function cmBoard(a, x) {
+    const sec = el('section', 'cm-board');
+    const head = el('div', 'cm-board-head');
+    const evView = Co.cmView === 'evidence';
+    head.append(el('h2', '', evView ? 'พยานหลักฐาน' : 'ประเด็นการสืบสวน'), cmViewSwitch(),
+      evView ? cmLegend([['done', 'fas fa-circle-check', 'ได้แล้ว / สอบแล้ว'], ['part', 'fas fa-circle-half-stroke', 'ระหว่างดำเนินการ'], ['none', 'far fa-circle', 'ยังไม่เริ่ม'], ['', 'fas fa-circle-plus', 'จาง = ควรมีแต่ยังไม่เพิ่ม'], ['', '', '· ไอคอนเล็กท้ายแถว = ประเด็นที่ใช้พิสูจน์']])
+        : cmLegend([['done', CM_ST.done[0], 'ครบ ไม่พบพิรุธ'], ['found', CM_ST.found[0], 'พบพิรุธ'], ['part', CM_ST.part[0], 'กรอกบางส่วน'], ['none', CM_ST.none[0], 'จาง = ยังไม่กรอก'], ['', '', '· คลิกข้อย่อยเพื่อกรอก']]));
+    if (evView) { sec.classList.add('is-ev'); sec.append(head, cmEvidenceBoard(a, x)); return sec; }
+    const tree = el('div', 'cm-tree');
+    const rowTop = el('div', 'cm-row cm-row-top');
+    const rowBottom = el('div', 'cm-row cm-row-bottom');
+    CM_BRANCHES.forEach(b => (b.row === 'top' ? rowTop : rowBottom).append(cmBranch(a, x, b)));
+    const spine = el('div', 'cm-spine');
+    const root = el('button', 'cm-root is-' + cmStatus(a, '1.1'));
+    root.type = 'button';
+    if (x.d.logo) root.append(coLogoImg(x.d.logo, 'cm-root-logo'));
+    else { const ic = el('span', 'cm-ico3d is-sm'); ic.append(el('i', 'fas fa-building')); root.append(ic); }
+    const rt = el('span', 'cm-root-t');
+    rt.append(el('b', '', 'นิติบุคคล'), el('span', '', x.d.name || 'ยังไม่ระบุชื่อ'));
+    root.append(rt);
+    root.title = '1.1 ข้อมูลทะเบียนนิติบุคคล';
+    root.dataset.cmkey = 'root';
+    root.addEventListener('click', () => cmOpenTopic('1.1'));
+    spine.append(root, el('span', 'cm-spine-line'));
+    tree.append(rowTop, spine, rowBottom);
+    sec.append(head, tree);
+    return sec;
+  }
+
+  function cmBranch(a, x, b) {
+    const sts = b.topics.map(c => cmStatus(a, c));
+    const done = sts.filter(s => s === 'done').length, found = sts.filter(s => s === 'found').length;
+    const st = found ? 'found' : done === sts.length ? 'done' : sts.some(s => s !== 'none') ? 'part' : 'none';
+    const art = el('article', 'cm-branch is-' + st);
+    art.style.setProperty('--c', b.color);
+    const node = el('button', 'cm-node');
+    node.type = 'button';
+    const ic = el('span', 'cm-ico3d');
+    if (st === 'done' || st === 'found') ic.dataset.st = st;
+    ic.append(el('i', 'fas ' + b.icon));
+    const tt = el('span', 'cm-node-t');
+    const ns = el('span', 'cm-node-s');
+    if (found) ns.append(el('span', 'is-found', '⚠ พบพิรุธ ' + found));
+    ns.append(el('span', done === sts.length ? 'is-done' : '', 'ครบ ' + done + '/' + sts.length));
+    tt.append(el('b', '', b.title), ns);
+    if (b.sub) tt.append(el('span', 'cm-node-sub', b.sub));
+    node.append(ic, tt);
+    node.title = 'เปิดหัวข้อแรกที่ยังไม่ครบของประเด็นนี้';
+    node.dataset.cmkey = 'n:' + b.key;
+    node.addEventListener('click', () => cmOpenTopic(b.topics.find(c => cmStatus(a, c) !== 'done') || b.topics[0]));
+    art.append(node);
+    const body = el('div', 'cm-groups');
+    b.groups.forEach((g, gi) => {
+      const grp = el('div', 'cm-group');
+      if (g.title) grp.append(el('div', 'cm-group-t', g.title));
+      g.items.forEach((it, ii) => {
+        const s = cmStatus(a, it.topic);
+        const hit = it.list && a.actList === it.list;
+        // ไม่เกี่ยวกับบริษัทนี้ (ไม่ใช่ห้างหุ้นส่วน / บัญชีอื่นที่ไม่ตรงกับธุรกิจ) = จาง ไม่แสดงสถานะ
+        const na = (it.na && it.na(x)) || (it.list && a.actList != null && !hit);
+        const btn = el('button', 'cm-item ' + (na ? 'is-na' : 'is-' + s) + (hit ? ' is-hit' : ''));
+        btn.type = 'button';
+        const txt = el('span', 'cm-item-t');
+        txt.append(el('span', '', it.text));
+        const fact = na ? (it.list ? 'ไม่ตรงกับธุรกิจของบริษัทนี้' : 'ไม่เกี่ยวข้องกับนิติบุคคลประเภทนี้') : hit ? 'ตรงกับธุรกิจของบริษัทนี้' : it.fact ? it.fact(x) : '';
+        if (fact) txt.append(el('small', '', fact));
+        btn.append(el('i', na ? 'fas fa-minus' : CM_ST[s][0]), txt, el('span', 'cm-code', it.topic));
+        btn.title = it.topic + ' ' + (NOM_TOPICS.find(t => t.code === it.topic) || {}).title + ' — ' + (na ? 'ไม่เกี่ยวข้อง' : CM_ST[s][1]);
+        btn.dataset.cmkey = 'i:' + b.key + ':' + gi + ':' + ii;
+        btn.addEventListener('click', () => cmOpenTopic(it.topic));
+        grp.append(btn);
+      });
+      body.append(grp);
+    });
+    art.append(body, cmBranchEvFooter(b));
+    return art;
+  }
+
+  // 3) เส้นทางพยานหลักฐาน → สรุป
+  function cmPathSection(a) {
+    const sec = el('section', 'sheet cm-path');
+    const h = el('h2', 'sheet-title mb-2', '');
+    h.append(el('i', 'fas fa-flag-checkered me-2 text-accent'), document.createTextNode('จากประเด็นสู่พยานหลักฐานและข้อสรุป'));
+    sec.append(h);
+    const row = el('div', 'cm-path-row');
+    CM_PATH.forEach((p, i) => {
+      if (i) row.append(el('i', 'fas fa-chevron-right cm-path-arrow'));
+      const box = el('div', 'cm-path-box');
+      const ph = el('div', 'cm-path-h');
+      ph.append(el('i', 'fas ' + p.icon), document.createTextNode(' ' + p.title));
+      box.append(ph);
+      if (i === 0) box.append(actionButton('btn-sm btn-outline-primary align-self-start', 'fa-box-archive', 'เปิดมุมมองพยานหลักฐาน', () => { Co.cmFocus = ''; cmSetView('evidence'); }));
+      p.topics.forEach(code => {
+        const t = NOM_TOPICS.find(x => x.code === code);
+        const s = cmStatus(a, code);
+        const b = el('button', 'cm-item is-' + s);
+        b.type = 'button';
+        const txt = el('span', 'cm-item-t');
+        txt.append(el('span', '', t.code + ' ' + t.title));
+        const hint = typeof coTopicHint === 'function' ? coTopicHint(t, a) : '';
+        if (hint) txt.append(el('small', '', hint));
+        b.append(el('i', CM_ST[s][0]), txt);
+        b.dataset.cmkey = 'p:' + code;
+        b.addEventListener('click', () => cmOpenTopic(code));
+        box.append(b);
+      });
+      row.append(box);
+    });
+    sec.append(row);
+    return sec;
+  }
+
+  // แถบบนหน้ากรอก: หัวข้อนี้อยู่ประเด็นไหน + กลับแผนผัง (ความต่อเนื่อง)
+  function cmTrail(t) {
+    const bar = el('div', 'cm-trail');
+    const brs = cmBranchesOf(t.code);
+    const path = CM_PATH.find(p => p.topics.indexOf(t.code) !== -1);
+    bar.append(el('span', 'small text-secondary', 'ประเด็น:'));
+    if (brs.length) brs.forEach(b => { const c = el('span', 'cm-trail-chip'); c.append(el('i', 'fas ' + b.icon), document.createTextNode(' ' + b.title)); bar.append(c); });
+    else bar.append(el('span', 'cm-trail-chip', path ? path.title : t.code.charAt(0) === '1' ? 'ข้อมูลนิติบุคคล & ที่มาของเรื่อง' : NOM_STAGES[t.stage - 1].title));
+    const a = coAnalysis();
+    const risk = el('span', 'cm-trail-risk ' + (CO_LEVEL_CLASS[a.level.key] || ''), a.level.key === 'wait' ? 'โอกาสผิด: รอข้อมูล' : 'โอกาสผิด ' + a.risk + '% ' + a.level.label);
+    risk.title = a.reasons.map(r => '• ' + r.text).join('\n') || 'ยังไม่พบพิรุธ';
+    bar.append(risk, el('span', 'small text-secondary', 'ตรวจแล้ว ' + a.coverage + '%'));
+    return bar;
+  }
+</script>

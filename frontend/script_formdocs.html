@@ -1,0 +1,962 @@
+<script>
+  /* ================= แบบฟอร์มเอกสาร ส.56-27 ถึง ส.56-32 — backend/formdocs.js + ตัวจัดหน้า frontend/formlayout.html =================
+     หน้า 'forms'    : เมนูหลัก "แบบฟอร์มเอกสาร" — แบบฟอร์มที่ไม่ผูกกับคดีของฉัน + ปุ่มสร้าง
+     หน้า 'formEdit' : หน้ากรอก (ซ้าย) + ตัวอย่างกระดาษ A4 สด (ขวา) → บันทึก / ดาวน์โหลด Word / พิมพ์-PDF
+     ในคดี: หน้าออกรายงาน แถว "บันทึกการจับกุม" / "บันทึกการตรวจค้น" มีปุ่มกรอกแบบฟอร์ม (formSlotTools) — ระบบดึงทีม ผู้ต้องหา สถานที่ ของกลางจากคดี
+     ข้อความตายตัวตามแบบฟอร์มจริง · ใช้ผิดแบบ (เด็ก/ผู้ใหญ่, ม.92(4) ไม่ครบ 2 ประการ) = ไม่ออก Word ให้ */
+  const FormEd = { doc: null, roster: [], timer: 0, dirty: false };
+  const FORM_PROVINCES = ['กรุงเทพมหานคร', 'กระบี่', 'กาญจนบุรี', 'กาฬสินธุ์', 'กำแพงเพชร', 'ขอนแก่น', 'จันทบุรี', 'ฉะเชิงเทรา', 'ชลบุรี', 'ชัยนาท', 'ชัยภูมิ', 'ชุมพร',
+    'เชียงราย', 'เชียงใหม่', 'ตรัง', 'ตราด', 'ตาก', 'นครนายก', 'นครปฐม', 'นครพนม', 'นครราชสีมา', 'นครศรีธรรมราช', 'นครสวรรค์', 'นนทบุรี', 'นราธิวาส', 'น่าน',
+    'บึงกาฬ', 'บุรีรัมย์', 'ปทุมธานี', 'ประจวบคีรีขันธ์', 'ปราจีนบุรี', 'ปัตตานี', 'พระนครศรีอยุธยา', 'พะเยา', 'พังงา', 'พัทลุง', 'พิจิตร', 'พิษณุโลก', 'เพชรบุรี',
+    'เพชรบูรณ์', 'แพร่', 'ภูเก็ต', 'มหาสารคาม', 'มุกดาหาร', 'แม่ฮ่องสอน', 'ยโสธร', 'ยะลา', 'ร้อยเอ็ด', 'ระนอง', 'ระยอง', 'ราชบุรี', 'ลพบุรี', 'ลำปาง', 'ลำพูน', 'เลย',
+    'ศรีสะเกษ', 'สกลนคร', 'สงขลา', 'สตูล', 'สมุทรปราการ', 'สมุทรสงคราม', 'สมุทรสาคร', 'สระแก้ว', 'สระบุรี', 'สิงห์บุรี', 'สุโขทัย', 'สุพรรณบุรี', 'สุราษฎร์ธานี',
+    'สุรินทร์', 'หนองคาย', 'หนองบัวลำภู', 'อ่างทอง', 'อำนาจเจริญ', 'อุดรธานี', 'อุตรดิตถ์', 'อุทัยธานี', 'อุบลราชธานี'];
+  const FORM_STATEMENT_CHIPS = ['ให้การรับสารภาพตลอดข้อกล่าวหา', 'ให้การปฏิเสธตลอดข้อกล่าวหา', 'ขอให้การในชั้นพนักงานสอบสวน'];
+  const formIsSearch = type => type === 'SEARCH' || type === 'SEARCH92';
+
+  /* ---------- หน้ารายการ (เมนูหลัก ไม่ผูกกับคดี) ---------- */
+  async function loadFormsPage() {
+    const host = document.getElementById('formsBody');
+    if (!host) return;
+    const create = el('div', 'd-flex flex-wrap gap-2 mb-3');
+    Object.values(FORM_TYPES).forEach(t => create.append(actionButton('btn-accent fw-bold', t.icon, t.title + ' (' + t.code + ')', () => newFormDoc(t.key, ''))));
+    const list = el('div');
+    list.append(el('div', 'small text-secondary', 'กำลังโหลด...'));
+    host.replaceChildren(el('div', 'small fw-bold mb-1', 'สร้างแบบฟอร์มใหม่'), create, list);
+    try {
+      const res = await callApi('apiListFormDocs', '');
+      if (!res || !res.success) return list.replaceChildren(el('div', 'small text-danger', res ? res.message : 'โหลดไม่สำเร็จ'));
+      list.replaceChildren(formDocTable(res.docs, 'forms:mine', 'ยังไม่มีแบบฟอร์ม — กดปุ่มสร้างด้านบน', loadFormsPage));
+    } catch (error) {
+      list.replaceChildren(el('div', 'small text-danger', error && error.message ? error.message : String(error)));
+    }
+  }
+
+  function formDocTable(docs, key, empty, reload) {
+    const host = el('div');
+    if (!Shell.tables[key]) Shell.tables[key] = { sort: 'updated', dir: -1, filters: {}, q: '' };
+    dataTable(host, {
+      state: Shell.tables[key], rows: docs, empty: empty,
+      columns: [
+        { key: 'title', label: 'ชื่อเอกสาร', wrap: true, get: d => d.title, render: d => { const x = el('div'); x.append(el('div', 'fw-bold', d.title), el('div', 'small text-secondary', d.formId + ' · ' + d.code)); return x; } },
+        { key: 'type', label: 'แบบฟอร์ม', filter: true, get: d => d.typeTitle },
+        { key: 'updated', label: 'แก้ล่าสุด', get: d => d.updatedAt || '', text: d => (d.updatedAt ? formatThaiStamp(d.updatedAt) : '-') + (d.updatedBy ? ' · ' + d.updatedBy : '') },
+        { key: 'act', label: '', noSort: true, render: d => {
+          const box = el('div', 'd-flex gap-1');
+          box.append(actionButton('btn-sm btn-outline-light', 'fa-pen-to-square', 'เปิด', () => openFormDoc(d.formId)));
+          if (d.canDelete) {
+            const del = actionButton('btn-sm btn-outline-danger', 'fa-trash', '', () => deleteFormDoc(d, reload));
+            del.setAttribute('aria-label', 'ลบ ' + d.title);
+            box.append(del);
+          }
+          return box;
+        } }
+      ],
+      onRow: d => openFormDoc(d.formId)
+    });
+    return host;
+  }
+
+  // หน้าออกรายงาน (ในคดี): แถวของชนิดเอกสารที่มีแบบฟอร์ม → ปุ่มกรอกแต่ละแบบ + รายการแบบฟอร์มของคดี
+  function formSlotTools(reportType) {
+    const types = Object.values(FORM_TYPES).filter(t => t.reportType === reportType);
+    if (!types.length || !AppNav.caseId) return null;
+    const box = el('div', 'type-samples');
+    const head = el('div', 'd-flex flex-wrap align-items-center gap-2');
+    const t = el('div', 'small fw-bold me-auto', '');
+    t.append(el('i', 'fas ' + types[0].icon + ' me-1 text-accent'), document.createTextNode('กรอกตามแบบพิมพ์ (ข้อความตายตัว ได้ Word ตรงแบบ)'));
+    head.append(t, ...types.map(x => actionButton('btn-sm btn-accent fw-bold', x.icon, x.code + ' ' + x.title.replace(/^บันทึก/, ''), () => newFormDoc(x.key, AppNav.caseId))));
+    const list = el('div', 'mt-1');
+    box.append(head, list);
+    callApi('apiListFormDocs', AppNav.caseId).then(res => {
+      if (!res || !res.success) return list.replaceChildren(el('div', 'small text-danger', res ? res.message : 'โหลดไม่สำเร็จ'));
+      const mine = res.docs.filter(d => types.some(x => x.key === d.formType));
+      list.replaceChildren(...(mine.length ? mine.map(d => {
+        const row = el('div', 'file-row');
+        const info = el('div', 'min-w-0 flex-grow-1');
+        info.append(el('div', 'small text-break', d.title), el('div', 'small text-secondary', [d.code, d.updatedAt ? formatThaiStamp(d.updatedAt) : '', d.updatedBy].filter(Boolean).join(' · ')));
+        row.append(info, actionButton('btn-sm btn-outline-light', 'fa-pen-to-square', 'เปิด', () => openFormDoc(d.formId)));
+        return row;
+      }) : [el('div', 'small text-secondary', 'ยังไม่มีแบบฟอร์มชนิดนี้ของคดี')]));
+    }).catch(err => list.replaceChildren(el('div', 'small text-danger', err && err.message ? err.message : String(err))));
+    return box;
+  }
+
+  async function newFormDoc(type, caseId) {
+    if (!(await formLeaveOk())) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiNewFormDoc', type, caseId || '');
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'เปิดแบบฟอร์มไม่สำเร็จ');
+      formOpened(res.doc, res.roster, res.units, res.defaults, res.charges);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function openFormDoc(formId) {
+    if (!(await formLeaveOk())) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiGetFormDoc', formId);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'เปิดแบบฟอร์มไม่สำเร็จ');
+      formOpened(res.doc, res.roster, res.units, res.defaults, res.charges);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // ค่าเริ่มต้นของฉัน (ผู้อำนวยการ) ใช้กับแบบฟอร์มจับกุมฉบับใหม่ทุกฉบับ
+  async function saveFormDefaults() {
+    const d = FormEd.doc.data;
+    showLoader(true);
+    try {
+      const res = await callApi('apiSaveFormDefaults', { commanders: d.commanders });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'บันทึกไม่สำเร็จ');
+      FormEd.defaults = res.defaults;
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: res.message });
+      renderFormEditor();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function formOpened(doc, roster, units, defaults, charges) {
+    FormEd.doc = doc;
+    FormEd.charges = charges || {};
+    FormEd.chargeType = doc.caseType || Object.keys(FormEd.charges)[0] || '';
+    FormEd.roster = roster || [];
+    FormEd.units = units || [];
+    FormEd.defaults = defaults || {};
+    FormEd.dirty = !doc.formId;
+    showPage('formEdit');
+  }
+
+  // เปลี่ยนเป็นแบบที่เกี่ยวข้อง (จับกุม ↔ เด็กหรือเยาวชน · ตรวจค้น ↔ ค้นโดยไม่มีหมาย) — ฉบับที่บันทึกแล้วจะกลายเป็นฉบับใหม่ ไม่ทับฉบับเดิม
+  function formSwitchType(type) {
+    const doc = FormEd.doc;
+    if (!doc || doc.formType === type) return;
+    const from = FORM_TYPES[doc.formType];
+    const to = FORM_TYPES[type];
+    if (doc.title.indexOf(from.title) === 0) doc.title = to.title + doc.title.slice(from.title.length);
+    doc.formType = type;
+    doc.formId = '';
+    doc.canDelete = false;
+    FormEd.dirty = true;
+    renderFormEditor();
+    Swal.fire({ toast: true, position: 'top', icon: 'info', timer: 2600, showConfirmButton: false, title: 'เปลี่ยนเป็น ' + to.code + ' แล้ว — กดบันทึกเพื่อเก็บเป็นฉบับใหม่' });
+  }
+
+  async function deleteFormDoc(d, reload) {
+    const ok = await Swal.fire({ icon: 'warning', title: 'ลบแบบฟอร์มนี้?', text: d.title, showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b', focusCancel: true });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiDeleteFormDoc', d.formId);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'ลบไม่สำเร็จ');
+      if (FormEd.doc && FormEd.doc.formId === d.formId) FormEd.doc = null;
+      if (reload) reload();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function formLeaveOk() {
+    if (!FormEd.doc || !FormEd.dirty || AppNav.page !== 'formEdit') return true;
+    const ok = await Swal.fire({ icon: 'question', title: 'ยังไม่ได้บันทึกแบบฟอร์มนี้', text: 'ออกโดยไม่บันทึก?', showCancelButton: true, confirmButtonText: 'ออกเลย', cancelButtonText: 'กลับไปบันทึก' });
+    return ok.isConfirmed;
+  }
+
+  async function formBack() {
+    if (!(await formLeaveOk())) return;
+    const doc = FormEd.doc;
+    FormEd.dirty = false;
+    if (doc && doc.caseId && doc.caseId === AppNav.caseId) return goCase('report');
+    showPage('forms');
+  }
+
+  /* ---------- หน้ากรอก ---------- */
+  function loadFormEditPage() {
+    if (!FormEd.doc) return showPage('forms');
+    renderFormEditor();
+  }
+
+  function formQueue() {
+    FormEd.dirty = true;
+    clearTimeout(FormEd.timer);
+    FormEd.timer = setTimeout(formPreview, 300);
+  }
+
+  function feInput(obj, key, o) {
+    const opt = o || {};
+    const inp = el('input', 'form-control form-control-sm');
+    inp.type = opt.type || 'text';
+    if (opt.placeholder) inp.placeholder = opt.placeholder;
+    if (opt.list) inp.setAttribute('list', opt.list);
+    if (opt.max) inp.maxLength = opt.max;
+    if (opt.inputmode) inp.inputMode = opt.inputmode;
+    inp.value = obj[key] || '';
+    inp.addEventListener('input', () => { obj[key] = inp.value; formQueue(); if (opt.onInput) opt.onInput(inp.value); });
+    return inp;
+  }
+
+  function feArea(obj, key, rows, placeholder) {
+    const t = el('textarea', 'form-control report-editor');
+    t.rows = rows;
+    t.placeholder = placeholder || 'พิมพ์เนื้อหา — ขึ้นบรรทัดใหม่ = ย่อหน้าใหม่บนเส้นประ';
+    t.value = obj[key] || '';
+    t.addEventListener('input', () => { obj[key] = t.value; formQueue(); });
+    return t;
+  }
+
+  function feField(label, input, wide) {
+    const wrap = el('label', 'fe-field' + (wide === 2 ? ' is-full' : wide ? ' is-wide' : ''));
+    wrap.append(el('span', 'small text-secondary', label), input);
+    return wrap;
+  }
+
+  function feSection(title, icon, hint) {
+    const sec = el('section', 'sheet fe-sec');
+    const h = el('h2', 'sheet-title mb-1', '');
+    h.append(el('i', 'fas ' + icon + ' me-2 text-accent'), document.createTextNode(title));
+    sec.append(h);
+    if (hint) sec.append(el('div', 'small text-secondary mb-2', hint));
+    return sec;
+  }
+
+  function feGrid(...fields) {
+    const g = el('div', 'fe-grid');
+    g.append(...fields);
+    return g;
+  }
+
+  // ช่องเลือก (checkbox / radio) ที่ผูกกับรายการคีย์ในข้อมูล
+  function feCheck(label, checked, onChange, radioName) {
+    const wrap = el('label', 'form-check fe-check');
+    const inp = Object.assign(el('input', 'form-check-input'), { type: radioName ? 'radio' : 'checkbox', checked: !!checked });
+    if (radioName) inp.name = radioName;
+    inp.addEventListener('change', () => { onChange(inp.checked); formQueue(); });
+    wrap.append(inp, el('span', 'form-check-label small', label));
+    return wrap;
+  }
+
+  function feKeyList(d, key, options) {
+    const box = el('div', 'd-flex flex-column gap-1');
+    options.forEach(([k, label]) => box.append(feCheck(label, d[key].indexOf(k) !== -1, on => {
+      d[key] = d[key].filter(x => x !== k);
+      if (on) d[key].push(k);
+    })));
+    return box;
+  }
+
+  // ช่องที่อยู่ + วางที่อยู่ทั้งบรรทัดให้ระบบแยกช่อง
+  function feAddress(obj, withName) {
+    const box = el('div');
+    const paste = el('div', 'd-flex gap-2 mb-2');
+    const pin = el('input', 'form-control form-control-sm');
+    pin.placeholder = 'วางที่อยู่ทั้งบรรทัด เช่น 64 หมู่ 2 ต.คลองสิบสอง อ.หนองจอก กรุงเทพมหานคร';
+    pin.setAttribute('aria-label', 'วางที่อยู่ทั้งบรรทัดให้ระบบแยกช่อง');
+    paste.append(pin, actionButton('btn-sm btn-outline-light text-nowrap', 'fa-wand-magic-sparkles', 'แยกช่องให้', () => {
+      if (!pin.value.trim()) return;
+      const a = formParseAddress(pin.value);
+      Object.keys(a).forEach(k => { if (a[k] && (withName || k !== 'name')) obj[k] = a[k]; });
+      formQueue();
+      renderFormEditor();
+    }));
+    const fields = [];
+    if (withName) fields.push(feField('อาคาร / สถานที่', feInput(obj, 'name', { placeholder: 'เช่น บ้านพักไม่มีเลขที่ / ห้องเช่า ชื่ออาคาร' }), 2));
+    fields.push(feField('บ้านเลขที่', feInput(obj, 'houseNo', { placeholder: 'เช่น 68/123' })), feField('หมู่', feInput(obj, 'moo', { inputmode: 'numeric' })),
+      feField('ตรอก/ซอย', feInput(obj, 'soi')), feField('ถนน', feInput(obj, 'road')),
+      feField('ตำบล/แขวง', feInput(obj, 'tambon')), feField('อำเภอ/เขต', feInput(obj, 'amphoe')),
+      feField('จังหวัด', feInput(obj, 'province', { list: 'feProvinces', placeholder: 'พิมพ์/เลือกจังหวัด' })));
+    if (withName) fields.push(feField('รหัสไปรษณีย์ (ไม่พิมพ์ลงแบบ)', feInput(obj, 'postcode', { inputmode: 'numeric', max: 5 })));
+    box.append(paste, feGrid(...fields));
+    return box;
+  }
+
+  function feMoveButtons(list, i) {
+    const box = el('div', 'd-flex gap-1');
+    const mv = (d, icon, label) => {
+      const b = actionButton('btn-sm btn-outline-light', icon, '', () => {
+        const j = i + d;
+        [list[i], list[j]] = [list[j], list[i]];
+        const data = FormEd.doc.data;
+        if (list === data.officers && (data.recorder === i || data.recorder === j)) data.recorder = data.recorder === i ? j : i;
+        formQueue();
+        renderFormEditor();
+      });
+      b.setAttribute('aria-label', label);
+      b.disabled = i + d < 0 || i + d >= list.length;
+      return b;
+    };
+    const del = actionButton('btn-sm btn-outline-danger', 'fa-trash', '', () => {
+      list.splice(i, 1);
+      const data = FormEd.doc.data;
+      if (list === data.officers) data.recorder = data.recorder === i ? -1 : data.recorder > i ? data.recorder - 1 : data.recorder;
+      formQueue();
+      renderFormEditor();
+    });
+    del.setAttribute('aria-label', 'ลบรายการนี้');
+    box.append(mv(-1, 'fa-arrow-up', 'เลื่อนขึ้น'), mv(1, 'fa-arrow-down', 'เลื่อนลง'), del);
+    return box;
+  }
+
+  // ส่วนของหน้ากรอก — แสดงตาม FORM_TYPES[type].sections
+  function feSectionsFor(doc) {
+    const d = doc.data;
+    const type = doc.formType;
+    const search = formIsSearch(type);
+    const rerender = () => { formQueue(); renderFormEditor(); };
+    const S = {};
+
+    S.head = () => {
+      const s = feSection('ข้อมูลคดี (มุมขวาบน)', 'fa-hashtag');
+      s.append(feGrid(feField('ป.จ.ว. ข้อ', feInput(d, 'pjwNo')), feField('เวลา ป.จ.ว.', feInput(d, 'pjwTime', { type: 'time' })),
+        feField(type === 'SEARCH92' ? 'คดีที่' : 'คดีอาญาที่', feInput(d, 'caseNo')), feField('บัญชีของกลางลำดับที่', feInput(d, 'exhibitNo'))));
+      return s;
+    };
+    S.record = () => {
+      const s = feSection('หน่วยงาน / วันที่บันทึก', 'fa-building-shield');
+      s.append(feGrid(feField('สถานที่ทำบันทึก', feInput(d, 'recordPlace', { placeholder: 'เช่น กก.4 บก.ปอศ.' }), true), feField('วันที่บันทึก', feInput(d, 'recordDate', { type: 'date' })),
+        feField('เวลาที่บันทึก', feInput(d, 'recordTime', { type: 'time' }))));
+      return s;
+    };
+    S.searchHead = () => {
+      const s = feSection('เขียนที่ / วันที่', 'fa-building-shield');
+      s.append(feGrid(feField('เขียนที่', feInput(d, 'writtenAt', { placeholder: 'เช่น บ้านเลขที่ที่ตรวจค้น / กก.4 บก.ปอศ.' }), true), feField('วันที่', feInput(d, 'recordDate', { type: 'date' }))));
+      return s;
+    };
+    // รายชื่อให้เลือก: ผู้ใช้ในระบบ + เจ้าหน้าที่ใน "กองของฉัน"
+    const pickList = () => {
+      const out = FormEd.roster.map(u => ({ key: 'U:' + u.userId, label: u.name + (u.position ? ' — ' + u.position : ''), group: 'ผู้ใช้ในระบบ', p: { rank: u.rank, first: u.first, last: u.last, position: u.position } }));
+      (FormEd.units || []).forEach(un => un.staff.forEach((st, k) => out.push({ key: 'S:' + un.unitId + ':' + k, label: formOfficerName(st) + (st.position ? ' — ' + st.position : ''), group: un.name, unit: un.name, p: st })));
+      return out;
+    };
+    const samePerson = (a, b) => [a.rank, a.first, a.last].join('|').replace(/\s+/g, '') === [b.rank, b.first, b.last].join('|').replace(/\s+/g, '');
+    const pickSelect = (label, onPick) => {
+      const sel = el('select', 'form-select form-select-sm w-auto');
+      sel.append(Object.assign(el('option', '', label), { value: '' }));
+      const groups = {};
+      pickList().forEach(x => {
+        if (!groups[x.group]) { groups[x.group] = el('optgroup'); groups[x.group].label = x.group; sel.append(groups[x.group]); }
+        groups[x.group].append(Object.assign(el('option', '', x.label), { value: x.key }));
+      });
+      sel.setAttribute('aria-label', label);
+      sel.addEventListener('change', () => { const x = pickList().find(y => y.key === sel.value); if (x) onPick(x); });
+      return sel;
+    };
+    // เจ้าพนักงาน: จัดกลุ่มตามสังกัด — ในเอกสาร "เจ้าพนักงานตำรวจ <สังกัด> ประกอบด้วย ..."
+    S.officers = () => {
+      const s = feSection((search ? 'เจ้าพนักงานผู้ตรวจค้น' : 'เจ้าพนักงานผู้จับ') + ' (' + d.officers.length + ' นาย)', 'fa-user-shield',
+        'จัดตามสังกัด · ในเอกสาร: "เจ้าพนักงานตำรวจ <สังกัด> ประกอบด้วย ยศชื่อ สกุล ตำแหน่ง, ... และ ..." · เลือก "' + (search ? 'บันทึก/อ่าน' : 'ผู้จับ/บันทึก/อ่าน') + '" 1 คน · ไม่ติ๊ก "พิมพ์ชื่อ" = ไม่อยู่ในรายชื่อ แต่ยังมีช่องลงชื่อ');
+      const units = [];
+      d.officers.forEach(o => { const u = o.unit || ''; if (units.indexOf(u) === -1) units.push(u); });
+      if (!units.length) units.push('');
+      units.forEach(unit => {
+        const box = el('div', 'fe-group');
+        const head = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+        const name = el('input', 'form-control form-control-sm fe-group-name');
+        name.value = unit;
+        name.placeholder = 'สังกัด เช่น กก.4 บก.ปอศ. (ว่าง = ไม่ระบุสังกัด)';
+        name.setAttribute('aria-label', 'ชื่อสังกัด');
+        name.addEventListener('change', () => { d.officers.forEach(o => { if ((o.unit || '') === unit) o.unit = name.value.trim(); }); rerender(); });
+        head.append(el('span', 'small fw-bold', 'เจ้าพนักงานตำรวจ'), name, el('span', 'small fw-bold', 'ประกอบด้วย'));
+        box.append(head);
+        d.officers.forEach((o, i) => {
+          if ((o.unit || '') !== unit) return;
+          const card = el('div', 'fe-card');
+          const top = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+          top.append(el('span', 'mf-tag', 'คนที่ ' + (i + 1)),
+            feCheck('พิมพ์ชื่อในเอกสาร', o.print !== false, on => { o.print = on; }),
+            feCheck(search ? 'บันทึก/อ่าน' : 'ผู้จับ/บันทึก/อ่าน', d.recorder === i, on => { if (on) { d.recorder = i; renderFormEditor(); } }, 'feRecorder'),
+            el('span', 'ms-auto'), feMoveButtons(d.officers, i));
+          card.append(top, feGrid(feField('ยศ', feInput(o, 'rank', { placeholder: 'เช่น พ.ต.ท.' })), feField('ชื่อ', feInput(o, 'first')), feField('สกุล', feInput(o, 'last')),
+            feField('ตำแหน่ง', feInput(o, 'position', { placeholder: 'เช่น สว.กก.4 บก.ปอศ.' }), true)));
+          box.append(card);
+        });
+        const add = el('div', 'd-flex flex-wrap gap-2 align-items-center');
+        add.append(pickSelect('เติมรายชื่อเข้าสังกัดนี้...', x => {
+          if (!d.officers.some(o => samePerson(o, x.p))) d.officers.push({ rank: x.p.rank, first: x.p.first, last: x.p.last, position: x.p.position, unit: unit, print: true });
+          rerender();
+        }), actionButton('btn-sm btn-outline-primary', 'fa-user-plus', 'เพิ่ม (พิมพ์เอง)', () => {
+          d.officers.push({ rank: '', first: '', last: '', position: '', unit: unit, print: true });
+          rerender();
+        }));
+        box.append(add);
+        s.append(box);
+      });
+      // เพิ่มทั้งกอง / ทั้งชุด จาก "กองของฉัน" (ชื่อซ้ำไม่เพิ่ม · สังกัด = ชื่อกอง)
+      const bulk = el('div', 'd-flex flex-wrap gap-2 align-items-center mt-2');
+      const team = el('select', 'form-select form-select-sm w-auto');
+      team.append(Object.assign(el('option', '', (FormEd.units || []).length ? 'เพิ่มทั้งกอง / ทั้งชุด...' : 'ยังไม่มีข้อมูลกอง (เมนู "กองของฉัน")'), { value: '' }));
+      (FormEd.units || []).forEach((un, ui) => {
+        if (!un.staff.length) return;
+        team.append(Object.assign(el('option', '', un.name + ' — ทั้งกอง (' + un.staff.length + ' คน)'), { value: ui + '|' }));
+        [...new Set(un.staff.map(x => x.team).filter(Boolean))].forEach(t =>
+          team.append(Object.assign(el('option', '', un.name + ' — ' + t + ' (' + un.staff.filter(x => x.team === t).length + ' คน)'), { value: ui + '|' + t })));
+      });
+      team.setAttribute('aria-label', 'เพิ่มเจ้าพนักงานทั้งกองหรือทั้งชุด');
+      team.addEventListener('change', () => {
+        if (!team.value) return;
+        const [ui, t] = [Number(team.value.split('|')[0]), team.value.split('|').slice(1).join('|')];
+        const un = FormEd.units[ui];
+        if (d.officers.length === 1 && !d.officers[0].first && !d.officers[0].last) d.officers = [];
+        un.staff.filter(x => !t || x.team === t).forEach(x => {
+          if (!d.officers.some(o => samePerson(o, x))) d.officers.push({ rank: x.rank, first: x.first, last: x.last, position: x.position, unit: un.name, print: true });
+        });
+        if (d.recorder >= d.officers.length) d.recorder = -1;
+        rerender();
+      });
+      bulk.append(team, actionButton('btn-sm btn-outline-light', 'fa-layer-group', 'เพิ่มสังกัดใหม่', () => {
+        d.officers.push({ rank: '', first: '', last: '', position: '', unit: 'สังกัดใหม่', print: true });
+        rerender();
+      }));
+      s.append(bulk);
+      return s;
+    };
+    // ภายใต้การอำนวยการของ … (ต่อจากสถานที่จับกุม) — บันทึกเป็นค่าเริ่มต้นของฉันได้
+    S.commanders = () => {
+      const s = feSection('ภายใต้การอำนวยการของ (' + d.commanders.length + ')', 'fa-user-tie', 'ผู้บังคับบัญชาที่อำนวยการ — พิมพ์ต่อจากสถานที่จับกุม เป็นบรรทัดแยก · ว่าง = ไม่พิมพ์');
+      d.commanders.forEach((c, i) => {
+        const card = el('div', 'fe-card');
+        const top = el('div', 'd-flex align-items-center gap-2 mb-2');
+        top.append(el('span', 'mf-tag', 'คนที่ ' + (i + 1)), el('span', 'ms-auto'), feMoveButtons(d.commanders, i));
+        card.append(top, feGrid(feField('ยศ', feInput(c, 'rank', { placeholder: 'เช่น พ.ต.อ.' })), feField('ชื่อ', feInput(c, 'first')), feField('สกุล', feInput(c, 'last')),
+          feField('ตำแหน่ง', feInput(c, 'position', { placeholder: 'เช่น ผกก.4 บก.ปอศ.' }), true)));
+        s.append(card);
+      });
+      const add = el('div', 'd-flex flex-wrap gap-2 align-items-center');
+      add.append(pickSelect('เติมจากรายชื่อ...', x => { d.commanders.push({ rank: x.p.rank, first: x.p.first, last: x.p.last, position: x.p.position }); rerender(); }),
+        actionButton('btn-sm btn-outline-primary', 'fa-user-plus', 'เพิ่ม (พิมพ์เอง)', () => { d.commanders.push({ rank: '', first: '', last: '', position: '' }); rerender(); }),
+        actionButton('btn-sm btn-outline-light', 'fa-bookmark', 'บันทึกเป็นค่าเริ่มต้นของฉัน', saveFormDefaults));
+      if (FormEd.defaults && FormEd.defaults.commanders && FormEd.defaults.commanders.length) {
+        add.append(actionButton('btn-sm btn-outline-light', 'fa-rotate-left', 'ใช้ค่าเริ่มต้น', () => { d.commanders = FormEd.defaults.commanders.map(x => Object.assign({}, x)); rerender(); }));
+      }
+      s.append(add);
+      return s;
+    };
+    S.suspects = () => {
+      const s = feSection('ผู้ถูกจับ (' + d.suspects.length + ' คน)', 'fa-user-lock',
+        type === 'JUVENILE' ? 'แบบนี้ใช้กับผู้ถูกจับอายุยังไม่ถึง 18 ปีเท่านั้น' : 'ผู้ถูกจับอายุยังไม่ถึง 18 ปี ต้องใช้แบบ ส.56-28 (เด็กหรือเยาวชน)');
+      d.suspects.forEach((p, i) => {
+        const card = el('div', 'fe-card');
+        const top = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+        const tag = el('span', 'mf-tag fd-tag qs-over d-none', '');
+        const checkAge = v => {
+          const age = formAge(v);
+          const wrong = String(v).trim() !== '' && isFinite(age) && (type === 'JUVENILE' ? age >= 18 : age < 18);
+          tag.textContent = type === 'JUVENILE' ? 'อายุ 18 ปีขึ้นไป — ใช้ ส.56-27' : 'เด็ก/เยาวชน — ใช้ ส.56-28';
+          tag.classList.toggle('d-none', !wrong);
+        };
+        top.append(el('span', 'mf-tag', 'คนที่ ' + (i + 1)), tag, el('span', 'ms-auto'), feMoveButtons(d.suspects, i));
+        card.append(top, feGrid(feField('ชื่อ-สกุล (รวมคำนำหน้า)', feInput(p, 'name', { placeholder: 'เช่น นายสมชาย ใจดี' }), true),
+          feField('อายุ (ปี)', feInput(p, 'age', { inputmode: 'numeric', max: 3, onInput: checkAge })), feField('เลขประจำตัวประชาชน', feInput(p, 'idCard', { inputmode: 'numeric', max: 17 }))),
+          el('div', 'small text-secondary mt-2 mb-1', 'ที่อยู่ผู้ถูกจับ'), feAddress(p, false));
+        checkAge(p.age);
+        s.append(card);
+      });
+      s.append(actionButton('btn-sm btn-outline-primary', 'fa-user-plus', 'เพิ่มผู้ถูกจับ', () => {
+        d.suspects.push({ name: '', age: '', idCard: '', houseNo: '', moo: '', soi: '', road: '', tambon: '', amphoe: '', province: '' });
+        rerender();
+      }));
+      return s;
+    };
+    S.arrest = () => {
+      const s = feSection('วันเวลาและสถานที่จับกุม', 'fa-location-dot');
+      s.append(feGrid(feField('วันที่จับกุม', feInput(d, 'arrestDate', { type: 'date' })), feField('เวลาจับกุม', feInput(d, 'arrestTime', { type: 'time' }))),
+        el('div', 'small text-secondary mt-2 mb-1', 'สถานที่จับกุม'), feAddress(d.arrestPlace, true));
+      return s;
+    };
+    // จุดที่พบ: พิมพ์เอง หรือกดเลือกจุดเดียวกับรายการอื่น · ในเอกสารสรุป "ของกลางรายการที่ 1, 2 และ 3 พบอยู่ใน..."
+    const feFoundAt = (it, i) => {
+      const wrap = el('div', 'fe-field is-full');
+      const inp = feInput(it, 'foundAt', { placeholder: 'เช่น ในห้องนอนชั้น 2 / บนโต๊ะทำงาน' });
+      inp.setAttribute('list', 'feFoundPlaces');
+      wrap.append(el('span', 'small text-secondary', 'จุดที่พบ'), inp);
+      const places = [...new Set(d.items.filter((x, j) => j !== i && x.foundAt).map(x => x.foundAt))];
+      if (places.length) {
+        const chips = el('div', 'd-flex flex-wrap gap-1 mt-1');
+        chips.append(el('span', 'small text-secondary', 'จุดเดียวกับ:'));
+        places.forEach(pl => {
+          const nos = d.items.map((x, j) => (x.foundAt === pl ? j + 1 : 0)).filter(Boolean);
+          const b = actionButton('btn-sm ' + (it.foundAt === pl ? 'btn-primary' : 'btn-outline-light'), 'fa-location-dot', 'รายการที่ ' + nos.join(', ') + ' — ' + pl, () => { it.foundAt = pl; rerender(); });
+          chips.append(b);
+        });
+        wrap.append(chips);
+      }
+      return wrap;
+    };
+    const feItemList = (full) => {
+      const box = el('div');
+      d.items.forEach((it, i) => {
+        const card = el('div', 'fe-card');
+        const top = el('div', 'd-flex align-items-center gap-2 mb-2');
+        top.append(el('span', 'mf-tag', 'รายการที่ ' + (i + 1)), el('span', 'ms-auto'), feMoveButtons(d.items, i));
+        const fields = [feField('รายการ' + (full ? 'ทรัพย์สิน' : 'ของกลาง'), feInput(it, 'name', { placeholder: 'เช่น โทรศัพท์มือถือ ยี่ห้อ ... สีดำ' }), true), feField('จำนวน/น้ำหนัก', feInput(it, 'qty', { placeholder: 'เช่น 1 เครื่อง' }))];
+        if (full) fields.push(feField('ราคา', feInput(it, 'price')), feField('สภาพ/ตำหนิ', feInput(it, 'condition')), feField('หมายเหตุ', feInput(it, 'note')));
+        card.append(top, feGrid(...fields), feGrid(feFoundAt(it, i)));
+        box.append(card);
+      });
+      const add = el('div', 'd-flex flex-wrap gap-2 align-items-center');
+      add.append(actionButton('btn-sm btn-outline-primary', 'fa-plus', full ? 'เพิ่มรายการทรัพย์' : 'เพิ่มของกลาง', () => {
+        const last = d.items[d.items.length - 1];
+        d.items.push({ name: '', qty: '', price: '', condition: '', foundAt: last ? last.foundAt : '', note: '' });
+        rerender();
+      }));
+      if (d.items.length > 1 && d.items[0].foundAt) {
+        add.append(actionButton('btn-sm btn-outline-light', 'fa-equals', 'ทุกรายการพบที่เดียวกับรายการที่ 1', () => { d.items.forEach(x => { x.foundAt = d.items[0].foundAt; }); rerender(); }));
+      }
+      const dl = el('datalist');
+      dl.id = 'feFoundPlaces';
+      [...new Set(d.items.map(x => x.foundAt).filter(Boolean))].forEach(v => dl.append(Object.assign(el('option'), { value: v })));
+      box.append(add, dl);
+      const sum = formItemPlaces(d.items);
+      if (sum.length) box.append(el('div', 'small text-secondary mt-2', 'ในเอกสาร: ' + sum.join(' · ')));
+      return box;
+    };
+    S.exhibitItems = () => {
+      const s = feSection('ของกลาง (' + d.items.length + ' รายการ)', 'fa-box-archive', 'กด + เพิ่มทีละรายการ แล้วระบุจุดที่พบ (กดเลือกจุดเดียวกับรายการอื่นได้) — ในเอกสารสรุปรายการที่พบที่เดียวกันให้');
+      // ฉบับเก่าที่พิมพ์ของกลางเป็นข้อความ: แปลงเป็นรายการได้ (ข้อความเดิมใช้จนกว่าจะแปลง)
+      if (!d.items.length && (d.exhibits || d.exhibitPlace)) {
+        const old = el('div', 'app-notice mb-2');
+        old.append(el('div', 'small', 'ฉบับนี้พิมพ์ของกลางเป็นข้อความ: ' + [d.exhibits, d.exhibitPlace].filter(Boolean).join(' / ')),
+          actionButton('btn-sm btn-outline-primary mt-1', 'fa-list-ol', 'แปลงเป็นรายการ', () => {
+            String(d.exhibits || '').split('\n').map(x => x.trim()).filter(Boolean).forEach(line => {
+              const t = line.replace(/^[0-9๐-๙]+[.)]\s*/, '');
+              const m = t.match(/^(.*?)\s*จำนวน\s*(.+)$/);
+              d.items.push({ name: m ? m[1] : t, qty: m ? m[2] : '', price: '', condition: '', foundAt: '', note: '' });
+            });
+            if (d.items.length === 1 && d.exhibitPlace) d.items[0].foundAt = d.exhibitPlace.split('\n')[0];
+            d.exhibits = '';
+            d.exhibitPlace = '';
+            rerender();
+          }));
+        s.append(old);
+      }
+      s.append(feItemList(false));
+      return s;
+    };
+    S.charge = () => {
+      const warrant = d.arrestBasis === 'warrant';
+      const s = feSection('ข้อกล่าวหา และพฤติการณ์', 'fa-scale-balanced', type === 'JUVENILE' ? 'แบบเด็กหรือเยาวชนพิมพ์ข้อกล่าวหาและพฤติการณ์ต่อกันในช่อง "ได้แจ้งข้อกล่าวหา"' : '');
+      // ลักษณะการจับ: ไม่มีหมาย / ตามหมายจับของศาล
+      const basis = el('div', 'd-flex flex-wrap gap-3 mb-2');
+      basis.append(feCheck('จับโดยไม่มีหมายจับ (เช่น ความผิดซึ่งหน้า)', !warrant, on => { if (on) { d.arrestBasis = ''; rerender(); } }, 'feBasis'),
+        feCheck('จับตามหมายจับของศาล', warrant, on => {
+          if (!on) return;
+          d.arrestBasis = 'warrant';
+          if (!d.arrestWarrants.length) d.arrestWarrants.push({ court: '', no: '', date: '' });
+          // แบบเด็กหรือเยาวชน: ติ๊ก "มีหมายจับ" และ "กรณีมีหมายจับได้แสดงต่อผู้ถูกจับ" ให้
+          if (type === 'JUVENILE') {
+            if (d.authority.indexOf('warrant') === -1) d.authority.push('warrant');
+            if (d.juvenileActs.indexOf('warrant') === -1) d.juvenileActs.push('warrant');
+          }
+          rerender();
+        }, 'feBasis'));
+      s.append(basis);
+      if (warrant) {
+        d.arrestWarrants.forEach((w, i) => {
+          const card = el('div', 'fe-card');
+          const top = el('div', 'd-flex align-items-center gap-2 mb-2');
+          top.append(el('span', 'mf-tag', 'หมายจับที่ ' + (i + 1)), el('span', 'ms-auto'), feMoveButtons(d.arrestWarrants, i));
+          card.append(top, feGrid(feField('ศาล', feInput(w, 'court', { placeholder: 'เช่น อาญา / จังหวัดสมุทรปราการ' })), feField('หมายจับที่', feInput(w, 'no', { placeholder: 'เช่น 123/2569' })),
+            feField('ลงวันที่', feInput(w, 'date', { type: 'date' }))));
+          s.append(card);
+        });
+        s.append(actionButton('btn-sm btn-outline-primary mb-2', 'fa-plus', 'เพิ่มหมายจับ (ผู้ถูกจับหลายคน)', () => { d.arrestWarrants.push({ court: '', no: '', date: '' }); rerender(); }));
+      }
+      const chargeBox = feArea(d, 'charge', 2, warrant ? 'ฐานความผิดตามที่ระบุบนหน้าหมายจับ เช่น ฉ้อโกงประชาชน และนำเข้าสู่ระบบคอมพิวเตอร์ซึ่งข้อมูลคอมพิวเตอร์ที่บิดเบือนหรือปลอม' : 'เช่น ร่วมกันเป็นเจ้ามือรับกินรับใช้การพนันออนไลน์');
+      const said = el('div', 'small text-secondary mt-1');
+      const showSaid = () => {
+        const c = formClean(type, d);
+        const name = formChargeName(c.charge);
+        said.textContent = type === 'JUVENILE'
+          ? 'ในเอกสาร — แจ้งข้อกล่าวหา: ' + (formChargeSentence(c) || 'ผู้ถูกจับกระทำความผิดฐาน ......')
+          : 'ในเอกสาร — พฤติการณ์…เป็นความผิดฐาน: ' + ([name ? '“' + name + '”' : '', formWarrantRef(c)].filter(Boolean).join(' ') || '......');
+      };
+      chargeBox.addEventListener('input', showSaid);
+      showSaid();
+      // ฐานความผิดที่ใช้บ่อยตามประเภทคดี (ในคดี = ประเภทของคดี · ไม่ผูกคดี = เลือกประเภทได้) — กดแล้วต่อท้าย ตรวจถ้อยคำก่อนใช้
+      const chargeTypes = Object.keys(FormEd.charges || {}).filter(k => FormEd.charges[k].length);
+      const chips = el('div', 'd-flex flex-wrap gap-1 align-items-center mb-1');
+      if (chargeTypes.length) {
+        if (!doc.caseType) {
+          const ts = el('select', 'form-select form-select-sm w-auto');
+          chargeTypes.forEach(k => ts.append(Object.assign(el('option', '', k), { value: k })));
+          ts.value = chargeTypes.indexOf(FormEd.chargeType) !== -1 ? FormEd.chargeType : chargeTypes[0];
+          ts.setAttribute('aria-label', 'ประเภทคดีของฐานความผิดที่แนะนำ');
+          ts.addEventListener('change', () => { FormEd.chargeType = ts.value; rerender(); });
+          chips.append(ts);
+        } else chips.append(el('span', 'small text-secondary', 'คดี' + doc.caseType + ':'));
+        (FormEd.charges[doc.caseType || FormEd.chargeType] || FormEd.charges[chargeTypes[0]] || []).forEach(c => chips.append(actionButton('btn-sm btn-outline-light', 'fa-plus', c, () => {
+          const cur = formChargeName(d.charge);
+          d.charge = cur ? (cur.indexOf(c) === -1 ? cur + ' และ' + c : cur) : c;
+          rerender();
+        })));
+        chips.append(el('span', 'small text-secondary', '(ตัวอย่างฐานความผิด — ตรวจถ้อยคำก่อนใช้)'));
+      }
+      s.append(chips, feField(type === 'JUVENILE' ? 'ฐานความผิด (พิมพ์เฉพาะชื่อฐานความผิด — ระบบใส่ "ผู้ถูกจับกระทำความผิดฐาน" เครื่องหมายคำพูด และอ้างหมายจับให้)'
+        : 'ฐานความผิด (พิมพ์เฉพาะชื่อฐานความผิด — พิมพ์ใต้ "พฤติการณ์และการกระทำของผู้ถูกจับเป็นความผิดฐาน" ในเครื่องหมายคำพูด พร้อมอ้างหมายจับ)', chargeBox, 2), said,
+        feField(type === 'JUVENILE' ? 'บรรยายพฤติการณ์การจับกุม (ต่อจากประโยคฐานความผิด)' : 'บรรยายพฤติการณ์การจับกุมและการกระทำผิด (ใต้ "เจ้าหน้าที่ตำรวจผู้จับได้แจ้งข้อกล่าวหาให้ผู้ถูกจับทราบว่า")',
+          feArea(d, 'narrative', 8, 'เล่าการจับกุมตามลำดับ (เช่น "ตามวันเวลาที่เกิดเหตุ ...") — ขึ้นบรรทัดใหม่ = ย่อหน้าใหม่'), 2), feAiRow('narrative'));
+      return s;
+    };
+    S.statement = () => {
+      const s = feSection('คำให้การ (ขณะจับกุม)', 'fa-comment-dots');
+      const chips = el('div', 'd-flex flex-wrap gap-1 mb-2');
+      FORM_STATEMENT_CHIPS.forEach(c => chips.append(actionButton('btn-sm btn-outline-light', '', c, () => { d.statement = c; rerender(); })));
+      s.append(chips, feArea(d, 'statement', 3, 'คำให้การของผู้ถูกจับ'));
+      return s;
+    };
+    S.incident = () => {
+      const s = feSection('สถานที่ / วันเวลาเกิดเหตุ', 'fa-map-pin');
+      s.append(actionButton('btn-sm btn-outline-light mb-2', 'fa-copy', 'ใช้ข้อมูลเดียวกับที่จับกุม', () => {
+        d.incidentPlace = Object.assign({}, d.arrestPlace);
+        d.incidentDate = d.arrestDate;
+        d.incidentTime = d.arrestTime;
+        rerender();
+      }), feAddress(d.incidentPlace, true), feGrid(feField('วันที่เกิดเหตุ', feInput(d, 'incidentDate', { type: 'date' })), feField('เวลาเกิดเหตุ', feInput(d, 'incidentTime', { type: 'time' }))));
+      return s;
+    };
+    S.juvenile = () => {
+      const s = feSection('สิทธิ / อำนาจจับ / การปฏิบัติต่อเด็ก (ม.69)', 'fa-child', 'ติ๊กตามที่ปฏิบัติจริง — ในเอกสารแสดงเป็น ● (เลือก) / ○ (ไม่เลือก)');
+      const rights = el('div', 'd-flex flex-column gap-1 mb-2');
+      rights.append(el('div', 'small fw-bold', 'ผู้ถูกจับรับทราบสิทธิแล้ว'));
+      FORM_JUV_RIGHTS.forEach(([k, label]) => rights.append(feCheck(label, d.rightsChoice === k, on => { if (on) d.rightsChoice = k; }, 'feRights')));
+      const when = el('div', 'd-flex flex-wrap gap-3 ms-4');
+      FORM_JUV_PARENT_WHEN.forEach(([k, label]) => when.append(feCheck(label, d.parentWhen === k, on => { if (on) d.parentWhen = k; }, 'feParentWhen')));
+      s.append(rights, el('div', 'small fw-bold', 'ในการจับกุมครั้งนี้ได้กระทำไปตามอำนาจและหน้าที่ โดย'), feKeyList(d, 'authority', FORM_JUV_AUTHORITY),
+        el('div', 'small fw-bold mt-2', 'การปฏิบัติต่อเด็กหรือเยาวชนผู้ถูกจับ (ม.69)'), feKeyList(d, 'juvenileActs', FORM_JUV_ACTS),
+        el('div', 'small text-secondary mt-1', 'แจ้งเหตุแห่งการจับให้บิดา มารดา ผู้ปกครอง ...'), when);
+      return s;
+    };
+    S.searchPlace = () => {
+      const s = feSection('วันเวลาและสถานที่ตรวจค้น', 'fa-location-dot');
+      s.append(feGrid(feField('วันที่ตรวจค้น', feInput(d, 'searchDate', { type: 'date' })), feField('เวลาเริ่มตรวจค้น', feInput(d, 'searchTime', { type: 'time' })),
+        feField('เวลาเสร็จสิ้นการตรวจค้น', feInput(d, 'searchEndTime', { type: 'time' }))),
+        el('div', 'small text-secondary mt-2 mb-1', 'สถานที่ตรวจค้น'), feAddress(d.searchPlace, true));
+      if (type === 'SEARCH92') {
+        s.append(el('div', 'small fw-bold mt-2', 'ผู้ครอบครองหรือผู้นำการตรวจค้น'),
+          feGrid(feField('ชื่อ-สกุล (รวมคำนำหน้า)', feInput(d, 'occupantName'), true), feField('อายุ / ที่อยู่', feInput(d, 'occupantInfo', { placeholder: 'เช่น อายุ 35 ปี บ้านเลขที่ ...' }), 2)));
+      } else {
+        s.append(el('div', 'small fw-bold mt-2', 'เจ้าของบ้าน / ผู้นำการตรวจค้น'),
+          feGrid(feField('เจ้าของบ้านหรือผู้ดูแลแทนเจ้าของบ้าน', feInput(d, 'occupantName', { placeholder: 'ว่าง = (นาย/นาง/นางสาว) ....' }), true),
+            feField('ผู้ที่พบ / ผู้นำตรวจค้น', feInput(d, 'metName'), true), feField('ซึ่งเป็น', feInput(d, 'metRole', { placeholder: 'เช่น เจ้าของบ้าน / ผู้เช่า' }))));
+      }
+      return s;
+    };
+    S.searchReason = () => {
+      const s = feSection('เหตุที่ขอทำการตรวจค้น', 'fa-circle-question');
+      s.append(feField('เนื่องจาก', feArea(d, 'reason', 4, 'เช่น มีหมายค้นของศาล ... ที่ .../... ให้ตรวจค้นเพื่อพบและยึดสิ่งของ ...'), 2));
+      return s;
+    };
+    S.s92 = () => {
+      const s = feSection('หลักเกณฑ์ค้นโดยไม่มีหมาย ม.92(4) — ต้องมีครบทั้ง 2 ประการ', 'fa-scale-balanced', 'ติ๊กและเขียนเหตุผลให้ครบทั้ง 2 ข้อ ไม่ครบ = ออก Word ไม่ได้ (เหตุผลเก็บไว้ในระบบ ไม่พิมพ์ลงแบบ)');
+      FORM_S92.forEach(([k, label], i) => {
+        const card = el('div', 'fe-card');
+        card.append(feCheck((i + 1) + '. ' + label, d[k], on => { d[k] = on; formPreview(); }),
+          feField('เหตุผล / พยานหลักฐาน (อย่างน้อย 10 ตัวอักษร)', feArea(d, k + 'Why', 2, i ? 'เช่น ผู้ต้องหาเห็นเจ้าหน้าที่แล้วพยายามลบข้อมูลในโทรศัพท์' : 'เช่น สายลับยืนยันว่าเห็นคอมพิวเตอร์ที่ใช้เปิดเว็บพนันในห้อง'), 2));
+        s.append(card);
+      });
+      return s;
+    };
+    S.searchResult = () => {
+      const s = feSection('ผลการตรวจค้น', 'fa-magnifying-glass');
+      s.append(feField('ผลการตรวจค้นปรากฏว่า', feArea(d, 'result', 6, 'พบ/ไม่พบทรัพย์ใด จุดใด — รายละเอียดทรัพย์ใส่ในบัญชีทรัพย์ด้านล่าง'), 2), feAiRow('result'));
+      return s;
+    };
+    S.items = () => {
+      const s = feSection('บัญชีทรัพย์ประกอบบันทึกการตรวจค้น (' + d.items.length + ' รายการ)', 'fa-list-ol', 'อยู่หน้าแยก (แบบพิมพ์ ' + FORM_TYPES[type].listFooter.replace(/[()]/g, '') + ')');
+      s.append(feItemList(true));
+      return s;
+    };
+    S.warrant = () => {
+      const s = feSection('หมายค้นของศาล', 'fa-gavel', 'ใช้ในคำรับรองท้ายบัญชีทรัพย์ — ถ้าค้นโดยไม่มีหมาย ให้เปลี่ยนเป็นแบบ ส.56-31 (ม.92(4))');
+      s.append(feGrid(feField('ศาล', feInput(d, 'warrantCourt', { placeholder: 'เช่น อาญา' })), feField('หมายค้นที่', feInput(d, 'warrantNo', { placeholder: 'เช่น 123/2569' })),
+        feField('ลงวันที่', feInput(d, 'warrantDate', { type: 'date' }))));
+      return s;
+    };
+    // ลงลายมือชื่อ: เลือกผู้จับ/บันทึก/อ่าน + ผู้ร่วมลงชื่อที่มีอยู่จริง (ไม่มีให้ตั้งต้น)
+    S.signers = () => {
+      const s = feSection('ลงลายมือชื่อ', 'fa-signature', type === 'JUVENILE'
+        ? 'เพิ่มเฉพาะผู้ที่อยู่ร่วมจริง · หมายเหตุจากผู้ใช้: สหวิชาชีพตาม ป.วิ.อ. ม.133 ทวิ ใช้กับการถามปากคำเด็ก ไม่ใช้ในชั้นจับกุม (ฎ.3753/2560)'
+        : 'ช่องผู้ปกครองไม่มีให้ตั้งต้น — เพิ่มเฉพาะผู้ที่ร่วมลงชื่อจริง');
+      const rec = el('select', 'form-select form-select-sm');
+      rec.append(Object.assign(el('option', '', 'เว้นว่าง (เขียนชื่อเอง)'), { value: '-1' }));
+      d.officers.forEach((o, i) => { if (o.first || o.last) rec.append(Object.assign(el('option', '', formOfficerName(o) + (o.position ? ' (' + o.position + ')' : '')), { value: String(i) })); });
+      rec.value = String(d.recorder);
+      rec.addEventListener('change', () => { d.recorder = Number(rec.value); rerender(); });
+      s.append(feGrid(feField(type === 'JUVENILE' ? 'ผู้จับ/บันทึก' : 'ผู้จับ/บันทึก/อ่าน (ลงชื่อกึ่งกลางท้ายเอกสาร)', rec, true)));
+      const roles = el('datalist');
+      roles.id = 'feSignerRoles';
+      FORM_SIGNER_ROLES.forEach(r => roles.append(Object.assign(el('option'), { value: r })));
+      s.append(roles, el('div', 'small fw-bold mt-2 mb-1', 'ผู้ร่วมลงชื่ออื่น (' + d.extraSigners.length + ')'));
+      d.extraSigners.forEach((x, i) => {
+        const card = el('div', 'fe-card');
+        const top = el('div', 'd-flex align-items-center gap-2 mb-2');
+        top.append(el('span', 'mf-tag', 'คนที่ ' + (i + 1)), el('span', 'ms-auto'), feMoveButtons(d.extraSigners, i));
+        card.append(top, feGrid(feField('ลงชื่อในฐานะ', feInput(x, 'role', { list: 'feSignerRoles', placeholder: 'เช่น ผู้ปกครอง' })),
+          feField('ชื่อ-สกุล (ว่าง = เขียนเอง)', feInput(x, 'name'), true)));
+        s.append(card);
+      });
+      const add = el('div', 'd-flex flex-wrap gap-1 align-items-center');
+      add.append(el('span', 'small text-secondary me-1', 'เพิ่ม:'));
+      FORM_SIGNER_ROLES.forEach(r => add.append(actionButton('btn-sm btn-outline-primary', 'fa-plus', r, () => { d.extraSigners.push({ role: r, name: '' }); rerender(); })));
+      add.append(actionButton('btn-sm btn-outline-light', 'fa-plus', 'อื่น ๆ', () => { d.extraSigners.push({ role: 'ผู้ร่วมลงชื่อ', name: '' }); rerender(); }));
+      s.append(add);
+      return s;
+    };
+    S.footer = () => {
+      // รอบ 71 ขั้น 3: ตัวเลขทั้งฉบับย้ายไปที่ Action Bar (เลข ไทย | อารบิก) — ไม่ซ้ำสองที่
+      const s = feSection('ป้ายมุมล่าง', 'fa-sliders');
+      s.append(feGrid(feField('ป้ายมุมล่างซ้าย (รหัสแบบพิมพ์)', feInput(d, 'footerLeft')), feField('ป้ายมุมล่างขวา (ที่มาแบบพิมพ์)', feInput(d, 'footerRight'))),
+        el('div', 'small text-secondary mt-1', 'ตัวเลขทั้งฉบับเลือกที่แถบคำสั่ง (เลข ไทย | อารบิก) · แต่ละหัวข้อเลือกเลขไทย/อารบิกเองได้ที่มุมขวาของหัวข้อ · เลขที่ติดกับอักษรอังกฤษ (เช่น abc123.com) เป็นเลขอารบิกเสมอ'));
+      return s;
+    };
+    // หัวข้อในหน้ากรอก → ส่วนของเอกสารที่เลือกเลขไทย/อารบิกได้
+    const zoneOf = { head: 'head', record: 'record', searchHead: 'record', officers: 'officers', commanders: 'officers', suspects: 'suspects', arrest: 'arrest', exhibitItems: 'items', items: 'items',
+      charge: 'charge', statement: 'statement', incident: 'incident', searchPlace: 'search', searchReason: 'search', searchResult: 'result', warrant: 'warrant' };
+    return FORM_TYPES[type].sections.map(k => {
+      const sec = S[k]();
+      if (zoneOf[k]) sec.querySelector('.sheet-title').append(feDigitPicker(d, zoneOf[k]));
+      return sec;
+    });
+  }
+
+  // ตัวเลขของหัวข้อนี้: ตามทั้งฉบับ / ไทย / อารบิก (เก็บใน data.digitMap)
+  function feDigitPicker(d, zone) {
+    const sel = el('select', 'form-select form-select-sm fe-digits');
+    [['', 'เลข: ตามทั้งฉบับ'], ['thai', 'เลขไทย ๑๒๓'], ['arabic', 'เลขอารบิก 123']].forEach(([v, t]) => sel.append(Object.assign(el('option', '', t), { value: v })));
+    sel.value = d.digitMap[zone] || '';
+    sel.setAttribute('aria-label', 'ตัวเลขของหัวข้อนี้');
+    sel.addEventListener('change', () => {
+      if (sel.value) d.digitMap[zone] = sel.value;
+      else delete d.digitMap[zone];
+      formQueue();
+    });
+    return sel;
+  }
+
+  function feAiRow(field) {
+    const doc = FormEd.doc;
+    const row = el('div', 'd-flex flex-wrap gap-2 align-items-center mt-1');
+    const label = field === 'result' ? 'ผลการตรวจค้น' : 'พฤติการณ์';
+    row.append(actionButton('btn-sm btn-outline-primary', 'fa-wand-magic-sparkles', 'AI เรียบเรียง' + label + (doc.caseId ? 'จากข้อมูลคดี' : 'จากที่พิมพ์ไว้'), () => formAiNarrative(field)),
+      el('span', 'small text-secondary', 'AI ใช้เฉพาะข้อมูลที่มี ข้อมูลที่ขาดจะเว้นเป็น [ระบุ...] — ตรวจทุกครั้ง'));
+    return row;
+  }
+
+  function renderFormEditor() {
+    const host = document.getElementById('formEditBody');
+    const doc = FormEd.doc;
+    const type = FORM_TYPES[doc.formType];
+    const scroller = document.getElementById('shellCenter');
+    const keep = scroller ? scroller.scrollTop : 0;
+    const keepWin = window.scrollY;
+
+    document.getElementById('formEditTitle').textContent = type.title + ' (' + type.code + ')';
+    document.getElementById('formEditSub').textContent = doc.caseId ? 'คดี ' + doc.caseId + ' ' + (doc.caseName || '') + ' · ทีมคดีเห็นแบบฟอร์มนี้' : 'ไม่ผูกกับคดี · เห็นเฉพาะคุณและ Admin';
+
+    const form = el('div', 'fe-form');
+    const titleSec = feSection('ชื่อเอกสาร', 'fa-file-signature');
+    titleSec.append(feInput(doc, 'title', { max: 150 }));
+    // แบบที่เกี่ยวข้อง (ชนิดเอกสารเดียวกัน) เปลี่ยนได้โดยใช้ข้อมูลเดิม
+    const siblings = Object.values(FORM_TYPES).filter(t => t.reportType === type.reportType);
+    if (siblings.length > 1) {
+      const sw = el('div', 'btn-group btn-group-sm mt-2 flex-wrap');
+      siblings.forEach(t => {
+        const b = actionButton('btn-sm ' + (t.key === doc.formType ? 'btn-primary' : 'btn-outline-light'), t.icon, t.code + ' ' + t.title.replace(/^บันทึก/, ''), () => formSwitchType(t.key));
+        b.setAttribute('aria-pressed', String(t.key === doc.formType));
+        sw.append(b);
+      });
+      titleSec.append(sw);
+    }
+    form.append(titleSec, ...feSectionsFor(doc));
+
+    // รอบ 71 ขั้น 3: Action Bar เดียว — บันทึก · ส่งออก ▾ (Word · PDF · คัดลอก) · เลข ไทย | อารบิก · ลิงก์กลับ
+    const bar = docBar({ save: formSave, saveLabel: 'บันทึก',
+      exports: { word: formDownload, pdf: formPrint, copy: () => { const p = document.getElementById('fePreview'); docCopy(p ? p.innerText : ''); } },
+      digits: { value: doc.data.digits || 'thai', options: [['thai', 'ไทย'], ['arabic', 'อารบิก']], onChange: v => { doc.data.digits = v; formQueue(); } },
+      end: actionButton('btn-sm btn-link link-accent ms-auto', 'fa-arrow-left', doc.caseId && doc.caseId === AppNav.caseId ? 'กลับไปหน้าออกรายงานของคดี' : 'กลับไปรายการแบบฟอร์ม', formBack) });
+    bar.classList.add('fe-actions');
+
+    const left = el('div', 'fe-left');
+    left.append(form, bar);
+    const right = el('div', 'fe-right');
+    const issues = el('div');
+    issues.id = 'feIssues';
+    const preview = el('div', 'a4-wrap');
+    preview.id = 'fePreview';
+    right.append(el('div', 'small fw-bold mb-2', 'ตัวอย่างเอกสาร (ตรงกับไฟล์ Word)'), issues, preview);
+    const datalist = el('datalist');
+    datalist.id = 'feProvinces';
+    FORM_PROVINCES.forEach(p => datalist.append(Object.assign(el('option'), { value: p })));
+    host.replaceChildren(datalist, left, right);
+    formPreview();
+    if (scroller) scroller.scrollTop = keep;
+    window.scrollTo(0, keepWin);
+  }
+
+  /* ---------- ตัวอย่างกระดาษ (1 แผ่นต่อ 1 หน้าของแบบพิมพ์ — ป้ายมุมล่างคนละเลข) ---------- */
+  function formPaper(pg) {
+    const paper = el('div', 'report-paper a4 fl-paper');
+    const segs = (list, host) => (list || []).forEach((s, i) => {
+      if (i) host.append(document.createTextNode(' '));
+      if (s.t != null) {
+        if (!s.b && !s.u) return host.append(document.createTextNode(s.t));
+        return host.append(el('span', (s.b ? 'fw-bold' : '') + (s.u ? ' text-decoration-underline' : ''), s.t));
+      }
+      if (s.v) return host.append(document.createTextNode(s.v));
+      if (!s.w) return;
+      const v = el('span', 'fl-v is-blank');
+      v.style.minWidth = Math.max(1, s.w * 0.42) + 'em';
+      host.append(v);
+    });
+    const para = (b, inCell) => {
+      const p = el('p', 'fl-p' + (b.fill && !inCell ? ' has-fill' : ''));
+      if (b.align === 'center') p.style.textAlign = 'center';
+      if (b.align === 'both') p.style.textAlign = 'justify';
+      if (b.left) p.style.marginLeft = b.left + 'cm';
+      if (b.first) p.style.textIndent = b.first + 'cm';
+      if (b.before) p.style.marginTop = b.before + 'pt';
+      if (b.after) p.style.marginBottom = b.after + 'pt';
+      if (b.bold) p.style.fontWeight = '700';
+      if (b.size) p.style.fontSize = b.size + 'pt';
+      segs(b.segs, p);
+      if (b.fill && !inCell) p.append(el('span', 'fl-fill'));
+      return p;
+    };
+    pg.blocks.forEach(b => {
+      if (b.k === 'p') return paper.append(para(b));
+      if (b.k === 'row') {
+        const row = el('div', 'fl-row');
+        if (b.before) row.style.marginTop = b.before + 'pt';
+        b.cells.forEach(c => {
+          const cell = el('div', 'fl-cell');
+          (c || []).forEach(segList => cell.append(para({ segs: segList, align: 'center' }, true)));
+          row.append(cell);
+        });
+        return paper.append(row);
+      }
+      if (b.k === 'box') {
+        const box = el('div', 'fl-box');
+        box.style.marginLeft = b.left + 'cm';
+        if (b.before) box.style.marginTop = b.before + 'pt';
+        b.lines.forEach((segList, i) => box.append(para({ segs: segList, align: i ? 'center' : '' }, true)));
+        return paper.append(box);
+      }
+      if (b.k === 'frame') {
+        // รอบ 71: กรอบเปล่าสำหรับติดภาพถ่าย/แผนที่ (คลังแม่แบบ)
+        const frame = el('div', 'fl-frame', b.label || '');
+        frame.style.height = (Number(b.h) || 6) + 'cm';
+        return paper.append(frame);
+      }
+      const table = el('table', 'fl-table');
+      if (b.before) table.style.marginTop = b.before + 'pt';
+      const head = el('tr');
+      b.cols.forEach(c => { const th = el('th', '', c.label); th.style.width = c.w + 'cm'; head.append(th); });
+      table.append(head);
+      const rows = b.rows.slice();
+      while (rows.length < (b.minRows || 0)) rows.push(b.cols.map(() => ''));
+      rows.forEach(r => { const tr = el('tr'); r.forEach((text, i) => tr.append(el('td', i === 0 ? 'text-center' : '', text))); table.append(tr); });
+      paper.append(table);
+    });
+    const foot = el('div', 'fl-foot');
+    foot.append(el('span', '', pg.footer.left || ''), el('span', '', pg.footer.right || ''));
+    paper.append(foot);
+    return paper;
+  }
+
+  function formPreview() {
+    const host = document.getElementById('fePreview');
+    if (!host || !FormEd.doc) return;
+    let lay;
+    try {
+      lay = formLayout(FormEd.doc.formType, FormEd.doc.data);
+    } catch (error) {
+      return host.replaceChildren(el('div', 'small text-danger', error.message));
+    }
+    host.replaceChildren(...lay.pages.map(formPaper));
+    const box = document.getElementById('feIssues');
+    if (box) {
+      const block = lay.issues.filter(i => i.level === 'block');
+      const warn = lay.issues.filter(i => i.level === 'warn');
+      const switchTo = (block.find(i => i.switchTo) || {}).switchTo;
+      box.replaceChildren(...block.map(i => el('div', 'app-notice is-danger mb-2', '⛔ ' + i.text)),
+        ...(switchTo ? [actionButton('btn-sm btn-outline-danger mb-2', FORM_TYPES[switchTo].icon, 'เปลี่ยนเป็น ' + FORM_TYPES[switchTo].code + ' ' + FORM_TYPES[switchTo].title, () => formSwitchType(switchTo))] : []),
+        ...(warn.length ? [el('div', 'small text-secondary mb-2', '⚠ ' + warn.map(i => i.text).join(' · '))] : []));
+    }
+  }
+
+  /* ---------- บันทึก / Word / พิมพ์ / AI ---------- */
+  function formBlocked() {
+    const doc = FormEd.doc;
+    const block = formIssues(doc.formType, formClean(doc.formType, doc.data)).filter(i => i.level === 'block');
+    if (!block.length) return false;
+    Swal.fire({ icon: 'warning', title: 'ออกแบบฟอร์มนี้ไม่ได้', text: block.map(i => i.text).join(' / ') });
+    return true;
+  }
+
+  async function formSave() {
+    const doc = FormEd.doc;
+    showLoader(true);
+    try {
+      const res = await callApi('apiSaveFormDoc', { formId: doc.formId, formType: doc.formType, caseId: doc.caseId, title: doc.title, data: doc.data });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'บันทึกไม่สำเร็จ');
+      doc.formId = res.formId;
+      FormEd.dirty = false;
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: res.message });
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function formDownload() {
+    if (formBlocked()) return;
+    const doc = FormEd.doc;
+    showLoader(true);
+    try {
+      const res = await callApi('apiBuildFormDocx', { formType: doc.formType, title: doc.title, data: doc.data, hints: formBreakHints(doc.formType, doc.data) });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'สร้างไฟล์ไม่สำเร็จ');
+      downloadBase64(res.base64, res.mimeType, res.fileName);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function formPrint() {
+    if (formBlocked()) return;
+    formPreview();
+    document.body.classList.add('printing-report', 'printing-form');
+    window.print();
+    document.body.classList.remove('printing-report', 'printing-form');
+  }
+
+  async function formAiNarrative(field) {
+    const doc = FormEd.doc;
+    const key = field === 'result' ? 'result' : 'narrative';
+    if (doc.data[key] && doc.data[key].trim()) {
+      const ok = await Swal.fire({ icon: 'question', title: 'ให้ AI เรียบเรียงใหม่?', text: 'ข้อความเดิมจะถูกแทนที่ (AI ใช้ข้อความเดิมเป็นข้อเท็จจริงหลัก)', showCancelButton: true, confirmButtonText: 'เรียบเรียง', cancelButtonText: 'ยกเลิก' });
+      if (!ok.isConfirmed) return;
+    }
+    showLoader(true);
+    try {
+      const res = await callApi('apiAiFormNarrative', { formType: doc.formType, caseId: doc.caseId, data: doc.data });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'AI เรียบเรียงไม่สำเร็จ');
+      if (res.result) doc.data.result = res.result;
+      if (res.narrative) doc.data.narrative = res.narrative;
+      if (res.charge && !doc.data.charge) doc.data.charge = res.charge;
+      formQueue();
+      renderFormEditor();
+    } catch (error) {
+      showError(error);
+    }
+  }
+</script>

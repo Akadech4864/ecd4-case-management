@@ -1,0 +1,411 @@
+<script>
+  /* ================= DASHBOARD: งานของฉัน + Admin Task Monitor ================= */
+
+  // 1 งานอยู่ได้กลุ่มเดียว เรียงตามความสำคัญ สีผ่านการตรวจตาบอดสีบนพื้นมืดแล้ว ทุกสีมีไอคอน + ข้อความกำกับเสมอ
+  const URGENCY_ORDER = ['overdue', 'blocked', 'dueSoon', 'normal'];
+  const URGENCY_META = {
+    overdue: { label: 'เกินกำหนด', icon: 'fa-circle-exclamation', color: '#d03b3b' },
+    blocked: { label: 'ติดเงื่อนไข', icon: 'fa-lock', color: '#9085e9' },
+    dueSoon: { label: 'ใกล้ครบกำหนด', icon: 'fa-clock', color: '#fab219' },
+    normal: { label: 'ปกติ', icon: 'fa-circle', color: '#3987e5' }
+  };
+  // สีตัวอักษร/เส้นของกราฟตามธีม (Canvas อ่านตัวแปร CSS ไม่ได้) — เปลี่ยนธีมแล้ว script_ui วาดกราฟใหม่ให้
+  const CHART_INKS = {
+    dark: { primary: '#e8eef7', muted: '#8fa1bb', grid: 'rgba(255,255,255,0.07)', surface: '#1f2735', axis: 'rgba(255,255,255,0.15)', tip: '#0b1220' },
+    light: { primary: '#17212e', muted: '#556378', grid: 'rgba(20,40,80,0.10)', surface: '#ebeff5', axis: 'rgba(20,40,80,0.25)', tip: '#17212e' }
+  };
+  const UNASSIGNED_KEY = '__none__';
+
+  const Dashboard = { data: null, mode: 'person', groupKey: '', urgency: '', track: '', chart: null, loading: false };
+
+  document.addEventListener('DOMContentLoaded', () => {
+    document.querySelectorAll('input[name="groupMode"]').forEach(input => input.addEventListener('change', event => {
+      Dashboard.mode = event.target.value;
+      Dashboard.groupKey = '';
+      renderChart();
+      renderTaskList();
+    }));
+    renderLegend();
+  });
+
+  /* ================= โหลดข้อมูล ================= */
+  async function loadDashboard() {
+    if (Dashboard.loading) return;
+    Dashboard.loading = true;
+    const body = document.getElementById('dashboardBody');
+    if (Dashboard.data) body.classList.add('is-refreshing');
+    else renderLoadingState();
+    try {
+      const result = await callApi('apiGetDashboard');
+      if (!result || !result.success) {
+        if (result && result.code !== 'SESSION' && result.code !== 'MUST_CHANGE_PASSWORD') {
+          Swal.fire({ icon: 'error', title: 'โหลดข้อมูลไม่สำเร็จ', text: result.message });
+        }
+        return;
+      }
+      Dashboard.data = result;
+      renderDashboard();
+    } catch (error) {
+      showError(error);
+    } finally {
+      Dashboard.loading = false;
+      body.classList.remove('is-refreshing');
+    }
+  }
+
+  function resetDashboard() {
+    if (Dashboard.chart) Dashboard.chart.destroy();
+    Object.assign(Dashboard, { data: null, groupKey: '', urgency: '', track: '', chart: null });
+  }
+
+  function clearDashboardFilters() {
+    Dashboard.groupKey = '';
+    Dashboard.urgency = '';
+    Dashboard.track = '';
+    renderKpis();
+    if (Dashboard.chart) Dashboard.chart.update();
+    renderTaskList();
+  }
+
+  /* ================= แสดงผล ================= */
+  function renderDashboard() {
+    const data = Dashboard.data;
+    const notice = document.getElementById('adminNotice');
+    const pendingRegs = data.isAdmin ? data.admin.pendingRegistrations : 0;
+    notice.classList.toggle('d-none', !pendingRegs);
+    document.getElementById('pendingRegCount').textContent = pendingRegs;
+    setPendingUserBadge(pendingRegs);
+
+    document.getElementById('kpiTitle').textContent = data.isAdmin ? 'งานค้างทั้งหมด' : 'งานค้างของฉัน';
+    document.getElementById('lastUpdated').textContent = 'อัปเดต ' + new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) + ' น.';
+    document.getElementById('adminMonitor').classList.toggle('d-none', !data.isAdmin);
+
+    renderKpis();
+    renderObstacleInbox(data.obstacles);
+    renderCaseProgress();
+    renderDashboardChart();
+    if (data.isAdmin) renderChart();
+    renderTaskList();
+  }
+
+  // % ความคืบหน้าของแต่ละคดี (น้อยสุดขึ้นก่อน) แตะเพื่อเปิดคดี
+  function renderCaseProgress() {
+    const list = document.getElementById('caseProgressList');
+    const items = Dashboard.data.caseProgress || [];
+    if (!items.length) {
+      list.replaceChildren(el('div', 'empty-state', 'ยังไม่มีคดีที่กำลังดำเนินการ — เพิ่มเว็บไซต์ได้ที่แท็บ "คดี"'));
+      return;
+    }
+    list.replaceChildren(...items.map(c => {
+      const row = el('button', 'progress-row');
+      row.type = 'button';
+      row.addEventListener('click', () => openCase(c.caseId));
+      const top = el('div', 'd-flex justify-content-between gap-2');
+      top.append(el('span', 'fw-bold text-break', c.caseName), el('span', 'small text-secondary flex-shrink-0', c.stageCode + ' ' + truncate(c.stageName, 22)));
+      row.append(top, progressBar(c.progress));
+      if (c.progress.next) row.append(el('div', 'small text-secondary text-truncate', 'ทำต่อ: ' + c.progress.next.taskName + (c.progress.next.assigneeName ? ' · ' + c.progress.next.assigneeName : '')));
+      return row;
+    }));
+  }
+
+  function renderLoadingState() {
+    const list = document.getElementById('taskList');
+    list.replaceChildren(el('div', 'empty-state', 'กำลังโหลดข้อมูล...'));
+  }
+
+  function renderLegend() {
+    const legend = document.getElementById('urgencyLegend');
+    legend.replaceChildren(...URGENCY_ORDER.map(key => {
+      const item = el('span', 'legend-item');
+      item.append(urgencyIcon(key), document.createTextNode(URGENCY_META[key].label));
+      return item;
+    }));
+  }
+
+  // การ์ดตัวเลข: แตะเพื่อกรองรายการตามความเร่งด่วน แตะซ้ำเพื่อยกเลิก
+  function renderKpis() {
+    const data = Dashboard.data;
+    const summary = data.isAdmin ? data.admin.summary : data.mySummary;
+    const tiles = [
+      { key: '', label: 'งานค้าง', icon: 'fa-list-check', color: 'var(--ink)', value: summary.pending },
+      { key: 'overdue', value: summary.overdue },
+      { key: 'blocked', value: summary.blocked },
+      { key: 'dueSoon', label: 'ใกล้ครบกำหนด (≤3 วัน)', value: summary.dueSoon }
+    ];
+    const row = document.getElementById('kpiRow');
+    row.replaceChildren(...tiles.map(tile => {
+      const meta = URGENCY_META[tile.key] || {};
+      const col = el('div', 'col-6 col-md-3');
+      const button = el('button', 'stat-tile' + (Dashboard.urgency === tile.key && tile.key ? ' is-active' : ''));
+      button.type = 'button';
+      button.addEventListener('click', () => {
+        Dashboard.urgency = tile.key && Dashboard.urgency !== tile.key ? tile.key : '';
+        renderKpis();
+        renderTaskList();
+      });
+      const head = el('div', 'stat-label');
+      const icon = el('i', 'fas ' + (tile.icon || meta.icon) + ' me-2');
+      icon.style.color = toneVar(tile.color || meta.color);
+      head.append(icon, document.createTextNode(tile.label || meta.label));
+      button.append(head, el('div', 'stat-value', String(tile.value)));
+      col.append(button);
+      return col;
+    }));
+  }
+
+  /* ================= กราฟแท่งซ้อน (Chart.js) ================= */
+  function currentGroups() {
+    const admin = Dashboard.data.admin;
+    return Dashboard.mode === 'person' ? admin.byPerson : Dashboard.mode === 'track' ? admin.byTrack : admin.byStage;
+  }
+
+  function renderChart() {
+    const groups = currentGroups();
+    const wrap = document.getElementById('pendingChartWrap');
+    wrap.style.height = Math.max(groups.length * 38 + 36, 140) + 'px';
+    if (Dashboard.chart) Dashboard.chart.destroy();
+    const CHART_INK = CHART_INKS[uiTheme()];
+
+    const maxTotal = Math.max(1, ...groups.map(g => g.pending));
+    const isLastSegment = ctx => {
+      const value = ctx.dataset.data[ctx.dataIndex];
+      if (!value) return false;
+      return ctx.chart.data.datasets.slice(ctx.datasetIndex + 1).every(ds => !ds.data[ctx.dataIndex]);
+    };
+    const isDimmed = index => Dashboard.groupKey && groups[index].key !== Dashboard.groupKey;
+
+    Dashboard.chart = new Chart(document.getElementById('pendingChart'), {
+      type: 'bar',
+      data: {
+        labels: groups.map(g => g.label),
+        datasets: URGENCY_ORDER.map(key => ({
+          label: URGENCY_META[key].label,
+          data: groups.map(g => g[key]),
+          backgroundColor: ctx => withAlpha(toneHex(URGENCY_META[key].color), isDimmed(ctx.dataIndex) ? 0.25 : 1),
+          borderColor: CHART_INK.surface,
+          borderWidth: { top: 0, right: 2, bottom: 0, left: 0 },
+          borderSkipped: 'start',
+          borderRadius: ctx => (isLastSegment(ctx) ? 4 : 0),
+          maxBarThickness: 22
+        }))
+      },
+      options: {
+        indexAxis: 'y',
+        maintainAspectRatio: false,
+        animation: { duration: 250 },
+        layout: { padding: { right: 28 } },
+        interaction: { mode: 'y', intersect: false },
+        scales: {
+          x: {
+            stacked: true,
+            beginAtZero: true,
+            suggestedMax: maxTotal,
+            ticks: { precision: 0, color: CHART_INK.muted, font: { family: 'Sarabun' } },
+            grid: { color: CHART_INK.grid },
+            border: { display: false }
+          },
+          y: {
+            stacked: true,
+            ticks: {
+              color: CHART_INK.primary,
+              font: { family: 'Sarabun', size: 13 },
+              callback: (value, index) => truncate(groups[index].label, 24)
+            },
+            grid: { display: false },
+            border: { color: CHART_INK.axis }
+          }
+        },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            backgroundColor: CHART_INK.tip,
+            borderColor: CHART_INK.axis,
+            borderWidth: 1,
+            titleFont: { family: 'Sarabun', weight: '600' },
+            bodyFont: { family: 'Sarabun' },
+            filter: item => item.raw > 0,
+            callbacks: {
+              title: items => groups[items[0].dataIndex].label + ' — ค้าง ' + groups[items[0].dataIndex].pending + ' งาน',
+              label: item => ' ' + item.raw + ' งาน · ' + item.dataset.label
+            }
+          }
+        },
+        onHover: (event, elements) => {
+          event.native.target.style.cursor = elements.length ? 'pointer' : 'default';
+        },
+        onClick: (event, elements) => {
+          if (!elements.length) return;
+          const group = groups[elements[0].index];
+          Dashboard.groupKey = Dashboard.groupKey === group.key ? '' : group.key;
+          Dashboard.chart.update();
+          renderTaskList();
+          if (window.innerWidth < 768) document.getElementById('taskListTitle').scrollIntoView({ behavior: 'smooth' });
+        }
+      },
+      plugins: [barTotalsPlugin]
+    });
+  }
+
+  // ตัวเลขรวมที่ปลายแท่ง (แถวที่ไม่มีงานค้างแสดง 0 สีจาง)
+  const barTotalsPlugin = {
+    id: 'barTotals',
+    afterDatasetsDraw(chart) {
+      const { ctx, scales } = chart;
+      const totals = chart.data.labels.map((_, i) => chart.data.datasets.reduce((sum, ds) => sum + (ds.data[i] || 0), 0));
+      ctx.save();
+      ctx.font = '600 12px Sarabun, sans-serif';
+      ctx.textBaseline = 'middle';
+      totals.forEach((total, i) => {
+        const ink = CHART_INKS[uiTheme()];
+        ctx.fillStyle = total ? ink.primary : ink.muted;
+        ctx.fillText(String(total), scales.x.getPixelForValue(total) + 6, scales.y.getPixelForValue(i));
+      });
+      ctx.restore();
+    }
+  };
+
+  /* ================= รายการงาน ================= */
+  function taskGroupKey(task) {
+    if (Dashboard.mode === 'person') return task.assigneeName ? task.assigneeId : UNASSIGNED_KEY;
+    if (Dashboard.mode === 'track') return task.track;
+    return task.stageName ? task.stageCode : UNASSIGNED_KEY;
+  }
+
+  function renderTaskList() {
+    const data = Dashboard.data;
+    const allTasks = data.isAdmin ? data.admin.tasks : data.myTasks;
+    renderTrackChips('trackChips', data.tracks, allTasks, Dashboard.track, track => {
+      Dashboard.track = track;
+      renderTaskList();
+    });
+    const tasks = allTasks.filter(task =>
+      (!Dashboard.groupKey || taskGroupKey(task) === Dashboard.groupKey) &&
+      (!Dashboard.urgency || task.urgency === Dashboard.urgency) &&
+      (!Dashboard.track || task.track === Dashboard.track));
+
+    document.getElementById('taskListTitle').textContent = 'รายการงานค้าง (' + tasks.length + ')';
+
+    const chipParts = [];
+    if (Dashboard.groupKey) {
+      const group = currentGroups().find(g => g.key === Dashboard.groupKey);
+      if (group) chipParts.push(group.label);
+    }
+    if (Dashboard.urgency) chipParts.push(URGENCY_META[Dashboard.urgency].label);
+    if (Dashboard.track) chipParts.push(Dashboard.track);
+    document.getElementById('filterChipLabel').textContent = 'กรอง: ' + chipParts.join(' · ');
+    document.getElementById('clearFilterChip').classList.toggle('d-none', !chipParts.length);
+
+    const list = document.getElementById('taskList');
+    if (!tasks.length) {
+      const empty = el('div', 'empty-state');
+      empty.append(el('i', 'fas fa-circle-check fa-2x mb-2 d-block text-success'),
+        document.createTextNode(allTasks.length ? 'ไม่มีงานตามตัวกรองนี้' : 'ไม่มีงานค้าง'));
+      list.replaceChildren(empty);
+      return;
+    }
+    list.replaceChildren(...tasks.map(task => renderTaskItem(task, {
+      showAssignee: data.isAdmin,
+      showCase: true,
+      onClick: () => openCaseTask(task)
+    })));
+  }
+
+  // ใช้ร่วมกันทั้งหน้าภาพรวมและหน้าคดี
+  function renderTaskItem(task, options) {
+    const opts = options || {};
+    const meta = taskMeta(task);
+    const item = el('div', 'task-item');
+    item.style.setProperty('--urgency-color', meta.color);
+    if (opts.onClick) {
+      item.classList.add('is-clickable');
+      item.tabIndex = 0;
+      item.setAttribute('role', 'button');
+      item.addEventListener('click', opts.onClick);
+      item.addEventListener('keydown', event => { if (event.key === 'Enter') opts.onClick(); });
+    }
+
+    const top = el('div', 'd-flex justify-content-between align-items-start gap-2');
+    top.append(el('div', 'task-name', task.taskName || '(ไม่มีชื่องาน)'));
+    const badge = el('span', 'urgency-badge');
+    const icon = el('i', 'fas ' + meta.icon + ' me-1');
+    icon.style.color = toneVar(meta.color);
+    badge.append(icon, document.createTextNode(urgencyText(task)));
+    top.append(badge);
+
+    const details = [];
+    if (opts.showCase && (task.caseName || task.caseId)) details.push(task.caseName || 'คดี ' + task.caseId);
+    if (task.stageCode && !opts.showGuide) details.push(task.stageCode + (task.stageName ? ' ' + task.stageName : ''));
+    if (task.track && task.track !== 'อื่นๆ') details.push(task.track);
+    if (opts.showAssignee) details.push(task.assigneeName || 'ยังไม่มอบหมาย');
+    if (task.isPending === false) {
+      if (task.completedAt) details.push('เสร็จ ' + formatThaiDate(task.completedAt));
+    } else {
+      details.push(task.dueDate ? 'ครบกำหนด ' + formatThaiDate(task.dueDate) : 'ไม่กำหนดวันส่ง');
+    }
+    if (task.priority && task.priority !== 'ปกติ') details.push(task.priority);
+
+    const meta2 = el('div', 'task-meta');
+    if (task.source && task.source !== 'คน') meta2.append(el('span', 'source-badge', task.source === 'AI' ? 'AI เสนอ' : 'คู่มือ'));
+    meta2.append(document.createTextNode(details.join(' · ')));
+    item.append(top, meta2);
+    if (task.status === 'รอขั้นก่อนหน้า') item.classList.add('is-waiting');
+    if (task.blockedReason) {
+      const reason = el('div', 'task-note');
+      reason.append(el('i', 'fas ' + (task.status === 'รอขั้นก่อนหน้า' ? 'fa-hourglass-half' : 'fa-lock') + ' me-1'), document.createTextNode(task.blockedReason));
+      item.append(reason);
+    }
+    if (opts.fix) item.append(opts.fix);
+    if (task.obstacleNote) {
+      const note = el('div', 'task-note');
+      note.append(el('i', 'fas fa-triangle-exclamation me-1'), document.createTextNode('ปัญหาอุปสรรค: ' + task.obstacleNote));
+      item.append(note);
+    }
+    return item;
+  }
+
+  // สี/ไอคอนของงาน: งานค้างใช้กลุ่มความเร่งด่วน งานที่ปิดแล้วใช้สถานะ
+  function taskMeta(task) {
+    if (task.urgency && URGENCY_META[task.urgency]) return URGENCY_META[task.urgency];
+    if (task.status === 'รอขั้นก่อนหน้า') return { label: task.status, icon: 'fa-hourglass-half', color: '#8fa1bb' };
+    if (task.status === 'เสร็จสิ้น') return { label: 'เสร็จสิ้น', icon: 'fa-circle-check', color: '#0ca30c' };
+    return { label: task.status, icon: 'fa-ban', color: '#8fa1bb' };
+  }
+
+  function urgencyText(task) {
+    if (task.isPending === false) return task.status;
+    if (task.urgency === 'overdue') return 'เกินกำหนด ' + (-task.daysLeft) + ' วัน';
+    if (task.urgency === 'blocked') return 'ติดเงื่อนไข';
+    if (task.daysLeft === 0) return 'ครบกำหนดวันนี้';
+    if (task.daysLeft !== null && task.daysLeft !== undefined) return 'อีก ' + task.daysLeft + ' วัน';
+    return task.status;
+  }
+
+  /* ================= เครื่องมือ ================= */
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function urgencyIcon(key) {
+    const icon = el('i', 'fas ' + URGENCY_META[key].icon + ' me-1');
+    icon.style.color = toneVar(URGENCY_META[key].color);
+    return icon;
+  }
+
+  function withAlpha(hex, alpha) {
+    if (alpha >= 1) return hex;
+    const n = parseInt(hex.slice(1), 16);
+    return 'rgba(' + (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + alpha + ')';
+  }
+
+  function truncate(text, max) {
+    return text.length > max ? text.slice(0, max - 1) + '…' : text;
+  }
+
+  function formatThaiDate(dateKey) {
+    const date = new Date(dateKey + 'T00:00:00');
+    return isNaN(date.getTime()) ? dateKey : date.toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: '2-digit' });
+  }
+</script>

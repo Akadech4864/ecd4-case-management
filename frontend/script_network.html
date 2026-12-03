@@ -1,0 +1,974 @@
+<script>
+  /* ================= เครือข่าย บุคคล ↔ บัญชี ↔ สถานที่ (ในหน้าผังเส้นเงิน) =================
+     หลักวิเคราะห์เดียวกับโปรแกรม KPLUS Analysis (กก.4 บก.ปอศ.):
+     - บัญชีที่ถือพิกัดจริง: พิกัด/IP/เบอร์ของรายการเป็นของเจ้าของ Statement ยกเว้นเงินโอนเข้าจาก KBANK ด้วยกัน = ของบัญชีผู้โอน
+       (เห็นบัญชีที่ยังไม่เคยขอข้อมูล -> รายชื่อบัญชีที่ควรขอเพิ่ม)
+     - คู่รายการ "ต่างบัญชี" ที่อยู่ในรัศมีเดียวกัน (พิกัด) หรือใช้ตู้/สาขา/IP/เบอร์เดียวกัน ในห้วงเวลาที่ตั้ง
+       -> บริเวณ (ศูนย์กลาง = จุดที่เข้าคู่บ่อยสุด) / คู่บัญชี / กลุ่มเครือข่าย (บัญชีที่น่าจะอยู่ที่เดียวกัน)
+     - ประเมินคนเดียวกันหรือไม่จากระยะ + เวลา (≤1 กม. และ ≤30 นาที = น่าจะคนเดียวกัน · ต้องเร็วเกิน 200 กม./ชม. = คนละคนแน่นอน)
+     - ผัง 3 คอลัมน์: ผู้ถือบัญชี (บุคคลของคดี / ชื่อตาม KYC) ← บัญชี (แกนกลาง) → สถานที่ใช้งาน · กดเพื่อไฮไลต์และกรอกต่อ
+     - ส่งออกผัง i2 แบบเดียวกับโปรแกรม (.anx + ชุดไฟล์สำรอง xml/csv/graphml) */
+  const Net = { caseId: '', data: null, loading: null, detailRef: null, src: ['gps', 'atm'], radius: 1, window: 0, minLinks: 1, top: 80,
+    sel: null, res: null, resKey: '', resRef: null, backfill: false };
+  const NET_SRC = [['gps', 'fa-location-crosshairs', 'พิกัดธุรกรรม'], ['atm', 'fa-money-bill-wave', 'ตู้ ATM'], ['branch', 'fa-building-columns', 'สาขา'],
+    ['ip', 'fa-network-wired', 'IP'], ['phone', 'fa-phone', 'เบอร์โทร']];
+  const NET_VERDICT = {
+    same: { label: 'น่าจะคนเดียวกัน', tone: 'warn', rank: 6, why: 'ทำรายการเวลาไล่เลี่ยกัน (ไม่เกิน 30 นาที) ณ จุดเดียวกัน (ไม่เกิน 1 กม.)' },
+    spot: { label: 'จุดเดียวกัน คนละเวลา', tone: 'part', rank: 5, why: 'อยู่จุดเดียวกันแต่คนละช่วงเวลา อาจนัดพบหรือใช้สถานที่เดียวกัน' },
+    fast: { label: 'ต้องเดินทางเร็วผิดปกติ', tone: 'part', rank: 4, why: 'ต้องใช้ความเร็วสูงกว่าการเดินทางทางถนนตามปกติ (เกิน 120 กม./ชม.)' },
+    near: { label: 'ใกล้กัน', tone: '', rank: 3, why: 'อยู่ในละแวกเดียวกัน (1–5 กม.)' },
+    area: { label: 'พื้นที่เดียวกัน', tone: '', rank: 2, why: 'อยู่ในเขตพื้นที่เดียวกัน (5–20 กม.)' },
+    far: { label: 'คนละพื้นที่', tone: '', rank: 1, why: 'ห่างกันเกิน 20 กม.' },
+    impossible: { label: 'คนละคนแน่นอน', tone: 'ok', rank: 0, why: 'เวลาไล่เลี่ยกันแต่ระยะไกลเกินกว่าคนเดียวจะเดินทางทัน (เกิน 200 กม./ชม.)' }
+  };
+
+  const netNo = no => String(no || '').replace(/\D/g, '').replace(/^0+/, '');
+
+  function netHaversine(la1, lo1, la2, lo2) {
+    const R = 6371.0088, r = Math.PI / 180;
+    const dp = (la2 - la1) * r, dl = (lo2 - lo1) * r;
+    const h = Math.sin(dp / 2) ** 2 + Math.cos(la1 * r) * Math.cos(la2 * r) * Math.sin(dl / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(Math.min(1, h)));
+  }
+
+  function netClassify(km, gap) {
+    const speed = gap !== null && gap > 0 ? km / (gap / 60) : null;
+    if (speed !== null && speed > 200) return 'impossible';
+    if (gap !== null && km <= 1 && gap <= 30) return 'same';
+    if (speed !== null && speed > 120) return 'fast';
+    if (km <= 1) return 'spot';
+    if (km <= 5) return 'near';
+    if (km <= 20) return 'area';
+    return 'far';
+  }
+
+  function netGapText(min) {
+    if (min === null || min === undefined) return 'คนละช่วงในวันเดียวกัน';
+    if (min < 60) return min + ' นาที';
+    const h = Math.floor(min / 60), m = min % 60;
+    if (h < 24) return h + ' ชม.' + (m ? ' ' + m + ' นาที' : '');
+    return Math.floor(h / 24) + ' วัน' + (h % 24 ? ' ' + (h % 24) + ' ชม.' : '');
+  }
+
+  /* ---------- โหลด ---------- */
+  async function loadNetwork(force) {
+    const caseId = Cases.detail.caseData.caseId;
+    if (!force && Net.data && Net.caseId === caseId && Net.detailRef === Cases.detail) return Net.data;
+    if (Net.loading && Net.caseId === caseId) return Net.loading;
+    Net.caseId = caseId;
+    Net.loading = Promise.all([callApi('apiGetNetwork', caseId), ensureFieldData(), ensureRegisterData()]).then(([res]) => {
+      Net.loading = null;
+      if (!res || !res.success) throw new Error(res ? res.message : 'โหลดข้อมูลเครือข่ายไม่สำเร็จ');
+      if (Cases.detail.caseData.caseId !== caseId) return res;
+      Object.assign(Net, { data: res, detailRef: Cases.detail, resKey: '' });
+      return res;
+    }, err => { Net.loading = null; throw err; });
+    return Net.loading;
+  }
+
+  /* ---------- บัญชี + รายการ ---------- */
+  function netRegistry(d) {
+    const acc = new Map();
+    const caseByNo = new Map();
+    d.accounts.forEach(a => caseByNo.set(netNo(a.accountNo), a));
+    const get = (bank, no, name) => {
+      const k = netNo(no);
+      if (!k) return null;
+      let x = acc.get(k);
+      if (!x) {
+        const c = caseByNo.get(k);
+        x = { key: k, bank: (c ? c.bank : bank) || '', no: (c ? c.accountNo : String(no || '')), name: (c && c.accountName) || name || '', accountId: c ? c.accountId : '',
+          label: c ? c.label : ((bank || '') + ' ' + String(no || '')).trim(), hasStatement: false, count: 0 };
+        acc.set(k, x);
+      }
+      if (!x.name && name) x.name = name;
+      return x;
+    };
+    d.accounts.forEach(a => get(a.bank, a.accountNo, a.accountName));
+    d.statements.forEach(s => { const x = get(s.bank, s.accountNo, s.accountName); if (x) x.hasStatement = true; });
+    return { acc, get };
+  }
+
+  function netEvents(d, reg) {
+    const out = [];
+    d.events.forEach(e => {
+      const s = d.statements[e.s];
+      if (!s) return;
+      const pa = e.pa ? reg.get(e.pa[0], e.pa[1], e.pa[2]) : reg.get(s.bank, s.accountNo, s.accountName);
+      if (!pa) return;
+      pa.count++;
+      const parts = String(e.t).split(' ');
+      const ymd = parts[0].split('-').map(Number);
+      const hm = parts[1] ? parts[1].split(':').map(Number) : [12, 0];
+      out.push({ acc: pa.key, day: parts[0], hasTime: !!parts[1], ms: new Date(ymd[0], ymd[1] - 1, ymd[2], hm[0], hm[1]).getTime(), t: e.t,
+        la: e.la, lo: e.lo, ip: e.ip || '', ph: e.ph || '', m: e.m || '', b: e.b || '', ch: e.ch || '', a: Number(e.a) || 0 });
+    });
+    return out;
+  }
+
+  const NET_KEYED = { atm: e => (e.m ? 'ATM:' + e.m : ''), branch: e => (e.b ? 'BR:' + e.b : ''), ip: e => (e.ip ? 'IP:' + e.ip : ''), phone: e => (e.ph ? 'TEL:' + e.ph : '') };
+  function netKeyLabel(k) {
+    const [p, ...rest] = k.split(':');
+    const v = rest.join(':');
+    return p === 'ATM' ? 'ตู้ ' + v : p === 'BR' ? 'สาขา ' + v : p === 'IP' ? 'IP ' + v : p === 'TEL' ? 'โทร ' + v : v;
+  }
+
+  /* ---------- วิเคราะห์ (จำผลตามตัวเลือก) ---------- */
+  function netCompute() {
+    const key = [Net.src.slice().sort().join(','), Net.radius, Net.window, Net.minLinks].join('|');
+    if (Net.res && Net.resKey === key && Net.resRef === Net.data) return Net.res;
+    const d = Net.data;
+    const reg = netRegistry(d);
+    const ev = netEvents(d, reg);
+    const LIMIT = 80000;
+    const links = [];
+    const winMs = Net.window * 86400000;
+    const okTime = (x, y) => (Net.window <= 0 ? x.day === y.day : Math.abs(x.ms - y.ms) <= winMs);
+    const push = (x, y, src, place, km) => {
+      if (links.length >= LIMIT) return false;
+      const [p, q] = x.acc < y.acc ? [x, y] : [y, x];
+      const gap = p.hasTime && q.hasTime ? Math.round(Math.abs(p.ms - q.ms) / 60000) : null;
+      links.push({ a: p.acc, b: q.acc, ea: p, eb: q, src, place, km, gap, day: p.day <= q.day ? p.day : q.day, v: netClassify(km, gap) });
+      return true;
+    };
+    // ตู้ / สาขา / IP / เบอร์: ใช้จุดเดียวกัน (ระยะ 0) ในห้วงเวลาที่ตั้ง
+    Object.keys(NET_KEYED).filter(s => Net.src.includes(s)).forEach(src => {
+      const groups = new Map();
+      ev.forEach(e => { const k = NET_KEYED[src](e); if (!k) return; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); });
+      groups.forEach((list, k) => {
+        if (new Set(list.map(e => e.acc)).size < 2) return;
+        list.sort((x, y) => x.ms - y.ms);
+        for (let i = 0; i < list.length && links.length < LIMIT; i++) {
+          for (let j = i + 1; j < list.length; j++) {
+            const x = list[i], y = list[j];
+            if (Net.window <= 0 ? y.day !== x.day : y.ms - x.ms > winMs) break;
+            if (x.acc !== y.acc && !push(x, y, src, k, 0)) break;
+          }
+        }
+      });
+    });
+    // พิกัด: แบ่งตารางขนาด ~ รัศมี เทียบเฉพาะช่องข้างเคียง (แบบโปรแกรมเดิม ไม่เทียบทุกจุดกับทุกจุด)
+    const gpsLinks = [];
+    if (Net.src.includes('gps')) {
+      const pts = ev.filter(e => e.la !== undefined && e.lo !== undefined);
+      const cell = Math.max(Net.radius / 111, 1e-4);
+      const buckets = new Map();
+      pts.forEach((e, i) => { const k = Math.floor(e.la / cell) + ':' + Math.floor(e.lo / cell); if (!buckets.has(k)) buckets.set(k, []); buckets.get(k).push(i); });
+      buckets.forEach((idxs, k) => {
+        const [gx, gy] = k.split(':').map(Number);
+        const cand = [];
+        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) { const b = buckets.get((gx + dx) + ':' + (gy + dy)); if (b) cand.push(...b); }
+        idxs.forEach(i => cand.forEach(j => {
+          if (i >= j || links.length >= LIMIT) return;
+          const x = pts[i], y = pts[j];
+          if (x.acc === y.acc || !okTime(x, y)) return;
+          const km = netHaversine(x.la, x.lo, y.la, y.lo);
+          if (km > Net.radius) return;
+          if (push(x, y, 'gps', '', km)) gpsLinks.push(links[links.length - 1]);
+        }));
+      });
+      // บริเวณ: ศูนย์กลาง = จุดที่เข้าคู่บ่อยสุด รวมจุดในรัศมี (จุดจริง ไม่ใช่จุดกึ่งกลางสมมติ) แต่ละคู่อยู่ได้บริเวณเดียว
+      const w = new Map();
+      gpsLinks.forEach(l => { const k = l.ea.la.toFixed(6) + ',' + l.ea.lo.toFixed(6); const o = w.get(k) || { la: l.ea.la, lo: l.ea.lo, n: 0 }; o.n++; w.set(k, o); });
+      const candPts = [...w.values()].sort((p, q) => q.n - p.n);
+      const centres = [];
+      const cgrid = new Map();
+      const near = (la, lo) => {
+        const gx = Math.floor(la / cell), gy = Math.floor(lo / cell);
+        let best = -1;
+        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) (cgrid.get((gx + dx) + ':' + (gy + dy)) || []).forEach(ci => {
+          if ((best < 0 || ci < best) && netHaversine(la, lo, centres[ci].la, centres[ci].lo) <= Net.radius) best = ci;
+        });
+        return best;
+      };
+      candPts.forEach(c => {
+        if (near(c.la, c.lo) >= 0) return;
+        centres.push(c);
+        const k = Math.floor(c.la / cell) + ':' + Math.floor(c.lo / cell);
+        if (!cgrid.has(k)) cgrid.set(k, []);
+        cgrid.get(k).push(centres.length - 1);
+      });
+      gpsLinks.forEach(l => { const ci = near(l.ea.la, l.ea.lo); l.place = 'GPS:' + (ci < 0 ? 'x' : ci); l.centre = centres[ci]; });
+    }
+
+    // บริเวณ / จุด ที่มีหลายบัญชีพบร่วมกัน
+    const fieldPlaces = (Field.data && Field.data.places) || [];
+    const places = new Map();
+    links.forEach(l => {
+      let p = places.get(l.place);
+      if (!p) {
+        const c = l.centre;
+        let label = c ? 'พิกัด ' + c.la.toFixed(5) + ', ' + c.lo.toFixed(5) : netKeyLabel(l.place);
+        const fp = c ? fieldPlaces.find(x => x.lat && x.lng && netHaversine(Number(x.lat), Number(x.lng), c.la, c.lo) <= Math.max(Net.radius, 0.3)) : null;
+        if (fp) label = fp.name;
+        p = { key: l.place, src: l.src, label, lat: c ? c.la : null, lng: c ? c.lo : null, accs: new Set(), links: 0, days: new Set(), nearM: Infinity, fieldPlaceId: fp ? fp.placeId : '' };
+        places.set(l.place, p);
+      }
+      p.accs.add(l.a); p.accs.add(l.b); p.links++; p.days.add(l.day); p.nearM = Math.min(p.nearM, Math.round(l.km * 1000));
+    });
+
+    // คู่บัญชี
+    const pairs = new Map();
+    links.forEach(l => {
+      const k = l.a + '|' + l.b;
+      let p = pairs.get(k);
+      if (!p) { p = { a: l.a, b: l.b, n: 0, places: new Set(), srcs: new Set(), nearM: Infinity, minGap: null, days: new Set(), best: null, impossible: false, links: [] }; pairs.set(k, p); }
+      p.n++; p.places.add(l.place); p.srcs.add(l.src); p.days.add(l.day); p.nearM = Math.min(p.nearM, Math.round(l.km * 1000));
+      if (l.gap !== null && (p.minGap === null || l.gap < p.minGap)) p.minGap = l.gap;
+      if (l.v === 'impossible') p.impossible = true;
+      else if (!p.best || NET_VERDICT[l.v].rank > NET_VERDICT[p.best].rank) p.best = l.v;
+      if (p.links.length < 200) p.links.push(l);
+    });
+    const pairList = [...pairs.values()].map(p => Object.assign(p, { v: p.best || (p.impossible ? 'impossible' : 'far') }))
+      .sort((x, y) => NET_VERDICT[y.v].rank - NET_VERDICT[x.v].rank || y.n - x.n);
+
+    // กลุ่มเครือข่าย (บัญชีที่เชื่อมกันเป็นก้อน)
+    const parent = new Map();
+    const find = x => { if (!parent.has(x)) parent.set(x, x); while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };
+    pairList.filter(p => p.n >= Net.minLinks && p.v !== 'impossible').forEach(p => { const ra = find(p.a), rb = find(p.b); if (ra !== rb) parent.set(ra, rb); });
+    const gmap = new Map();
+    [...parent.keys()].forEach(a => { const r = find(a); if (!gmap.has(r)) gmap.set(r, new Set()); gmap.get(r).add(a); });
+    const groups = [...gmap.values()].filter(s => s.size >= 2).map((accs, i) => {
+      const ps = pairList.filter(p => accs.has(p.a) && accs.has(p.b));
+      const v = ps.reduce((best, p) => (p.v !== 'impossible' && (!best || NET_VERDICT[p.v].rank > NET_VERDICT[best].rank) ? p.v : best), null) || 'far';
+      const placeCount = new Map();
+      ps.forEach(p => p.links.forEach(l => placeCount.set(l.place, (placeCount.get(l.place) || 0) + 1)));
+      const topPlaces = [...placeCount.entries()].sort((x, y) => y[1] - x[1]).slice(0, 3).map(([k]) => places.get(k)).filter(Boolean);
+      const days = new Set();
+      ps.forEach(p => p.days.forEach(x => days.add(x)));
+      return { id: 'G' + (i + 1), accs: [...accs], pairs: ps, v, places: topPlaces, days, nearM: Math.min(...ps.map(p => p.nearM)), links: ps.reduce((n, p) => n + p.n, 0) };
+    }).sort((x, y) => NET_VERDICT[y.v].rank - NET_VERDICT[x.v].rank || y.accs.length - x.accs.length || y.links - x.links);
+    groups.forEach((g, i) => { g.id = 'G' + (i + 1); g.no = i + 1; });
+
+    // บัญชีที่ควรขอข้อมูลเพิ่ม: ยังไม่มี Statement แต่ใช้จุดเดียวกับบัญชีที่มี Statement (มีเหตุผลรองรับการขอ)
+    const request = [];
+    reg.acc.forEach(x => {
+      if (x.hasStatement) return;
+      const with_ = pairList.filter(p => (p.a === x.key || p.b === x.key) && reg.acc.get(p.a === x.key ? p.b : p.a).hasStatement);
+      if (!with_.length) return;
+      request.push({ acc: x, pairs: with_, places: new Set([].concat(...with_.map(p => [...p.places]))).size, partners: with_.map(p => (p.a === x.key ? p.b : p.a)) });
+    });
+    request.sort((x, y) => y.places - x.places || y.pairs.length - x.pairs.length || y.acc.count - x.acc.count);
+
+    Net.res = { reg, ev, links, places, pairs: pairList, groups, request, truncated: links.length >= LIMIT };
+    Net.resKey = key;
+    Net.resRef = Net.data;
+    return Net.res;
+  }
+
+  /* ================= วาดในหน้าผังเส้นเงิน ================= */
+  function renderNetworkSection() {
+    const host = document.getElementById('networkPane');
+    if (!host || !Cases.detail) return;
+    if (!Cases.detail.canSeeBait) { host.replaceChildren(); return; }
+    if (!Net.data || Net.caseId !== Cases.detail.caseData.caseId) host.replaceChildren(el('div', 'small text-secondary', 'กำลังโหลดข้อมูลเครือข่าย...'));
+    loadNetwork().then(() => drawNetworkSection(host)).catch(e => host.replaceChildren(el('div', 'small text-danger', e && e.message ? e.message : String(e))));
+  }
+
+  function drawNetworkSection(host) {
+    const d = Net.data;
+    const r = netCompute();
+    const parts = [];
+    const head = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+    const h = el('h2', 'sheet-title me-auto mb-0', '');
+    h.append(el('i', 'fas fa-diagram-project me-2 text-accent'), document.createTextNode('ผังสถานะบัญชี + เครือข่าย บุคคล ↔ บัญชี ↔ สถานที่'));
+    head.append(h, recChip('fa-location-dot', String(d.events.length), 'รายการธุรกรรมที่มีพิกัด / IP / เบอร์ / ตู้ / สาขา ' + d.events.length + ' รายการ'),
+      recChip('fa-users-viewfinder', String(r.groups.length), 'กลุ่มเครือข่าย ' + r.groups.length + ' กลุ่ม', r.groups.length ? 'part' : ''),
+      recChip('fa-circle-question', String(r.request.length), 'บัญชีที่ควรขอข้อมูลเพิ่ม ' + r.request.length + ' บัญชี', r.request.length ? 'warn' : ''));
+    parts.push(head);
+
+    // Statement ที่นำเข้าก่อนมีระบบนี้: สร้างรายการพิกัดจากไฟล์ดิบที่เก็บไว้ (ไม่ต้องอัปโหลดใหม่)
+    if (d.needRerun) {
+      const n = el('div', 'app-notice mb-2 d-flex flex-wrap align-items-center gap-2');
+      n.append(el('i', 'fas fa-circle-info'), el('span', 'me-auto', 'Statement ' + d.needRerun + ' ไฟล์ยังไม่ได้เตรียมข้อมูลพิกัด (นำเข้าไว้ก่อนมีหน้านี้) — กดปุ่มครั้งเดียว ไม่ต้องอัปโหลดใหม่'));
+      if (Cases.detail.caseData.isMember) n.append(actionButton('btn-sm btn-accent fw-bold', 'fa-wand-magic-sparkles', Net.backfill ? 'กำลังเตรียม...' : 'เตรียมข้อมูลพิกัดจาก Statement เดิม', backfillNetworkEvents));
+      parts.push(n);
+    }
+    if (!d.events.length) {
+      parts.push(el('div', 'small text-secondary mb-2', 'ยังไม่มีรายการที่มีพิกัด / IP / เบอร์ / ตู้ / สาขา — นำเข้า Statement ที่ธนาคารให้ข้อมูลเหล่านี้ (เช่น KBANK มี Latitude/Longitude, IP Address) แล้วผังจะขึ้นเอง · เพิ่มบุคคล/สถานที่ของบัญชีได้จากผังด้านล่าง'));
+    }
+    if (r.truncated) parts.push(el('div', 'small text-warning mb-2', 'คู่รายการมากเกินแสดงทั้งหมด (80,000 คู่) — ลดรัศมี/ห้วงเวลา หรือเลือกแหล่งข้อมูลน้อยลง'));
+
+    // ตัวเลือก: วิเคราะห์สถานที่จาก + รัศมี + ห้วงเวลา — หุบไว้ (ค่าเริ่มต้นใช้ได้เลย) หัวแถบบอกเงื่อนไขที่ใช้อยู่
+    const ctl = el('details', 'net-ctl mb-2');
+    ctl.open = !!Net.ctlOpen;
+    ctl.addEventListener('toggle', () => { Net.ctlOpen = ctl.open; });
+    const ctlSum = el('summary', 'small');
+    const winText = { 0: 'วันเดียวกัน', 1: 'ภายใน 24 ชม.', 3: 'ภายใน 3 วัน', 7: 'ภายใน 7 วัน' }[Net.window] || '';
+    ctlSum.append(el('i', 'fas fa-sliders me-1 text-accent'), el('b', '', 'เงื่อนไขการวิเคราะห์: '),
+      document.createTextNode((NET_SRC.filter(x => Net.src.includes(x[0])).map(x => x[2]).join(' + ') || 'ยังไม่เลือกแหล่งข้อมูล') + ' · รัศมี ' + (Net.radius < 1 ? Net.radius * 1000 + ' ม.' : Net.radius + ' กม.') + ' · ' + winText),
+      el('span', 'text-accent ms-2', 'ปรับ ▾'));
+    ctl.append(ctlSum);
+    const chips = el('div', 'd-flex flex-wrap align-items-center gap-1');
+    chips.append(el('span', 'small text-secondary me-1', 'วิเคราะห์สถานที่จาก'));
+    NET_SRC.forEach(([k, icon, label]) => {
+      const n = r.ev.filter(e => (k === 'gps' ? e.la !== undefined : NET_KEYED[k](e))).length;
+      const b = el('button', 'net-chip' + (Net.src.includes(k) ? ' is-on' : ''));
+      b.type = 'button';
+      b.append(el('i', 'fas ' + icon), document.createTextNode(label), el('span', 'net-chip-n', String(n)));
+      b.setAttribute('aria-pressed', String(Net.src.includes(k)));
+      b.title = label + ' ' + n + ' รายการ';
+      b.addEventListener('click', () => { Net.src = Net.src.includes(k) ? Net.src.filter(x => x !== k) : Net.src.concat(k); Net.sel = null; drawNetworkSection(host); });
+      chips.append(b);
+    });
+    const sel = (label, value, options, onChange) => {
+      const l = el('label', 'small text-secondary d-inline-flex align-items-center gap-1');
+      const s = el('select', 'form-select form-select-sm w-auto');
+      options.forEach(([v, t]) => { const o = new Option(t, v); o.selected = String(v) === String(value); s.append(o); });
+      s.addEventListener('change', () => { onChange(Number(s.value)); Net.sel = null; drawNetworkSection(host); });
+      l.append(document.createTextNode(label), s);
+      return l;
+    };
+    const opts = el('div', 'd-flex flex-wrap align-items-center gap-3 mt-1');
+    opts.append(sel('รัศมี', Net.radius, [[0.5, '500 ม.'], [1, '1 กม.'], [5, '5 กม.'], [20, '20 กม.']], v => { Net.radius = v; }),
+      sel('ห้วงเวลา', Net.window, [[0, 'วันเดียวกัน'], [1, 'ภายใน 24 ชม.'], [3, 'ภายใน 3 วัน'], [7, 'ภายใน 7 วัน']], v => { Net.window = v; }),
+      sel('พบร่วมกันตั้งแต่', Net.minLinks, [[1, '1 ครั้ง'], [2, '2 ครั้ง'], [3, '3 ครั้ง'], [5, '5 ครั้ง']], v => { Net.minLinks = v; }),
+      sel('แสดงบัญชีสูงสุด', Net.top, [[40, '40'], [80, '80'], [200, '200'], [500, '500']], v => { Net.top = v; }));
+    ctl.append(chips, opts);
+    parts.push(ctl);
+
+    parts.push(renderNetLegend(), renderNetChart(r));
+    const detail = el('div', 'net-detail mb-3');
+    detail.id = 'netDetail';
+    parts.push(detail);
+
+    // กลุ่มเครือข่าย
+    const gh = el('div', 'small fw-bold mb-1 mt-2');
+    gh.append(el('i', 'fas fa-users-viewfinder me-1 text-accent'), document.createTextNode('กลุ่มเครือข่าย — บัญชีที่น่าจะอยู่ที่เดียวกัน (กดเพื่อไฮไลต์บนผัง)'));
+    parts.push(gh);
+    const grid = el('div', 'net-groups mb-3');
+    if (!r.groups.length) grid.append(el('div', 'small text-secondary', d.events.length ? 'ไม่พบบัญชีที่อยู่ด้วยกันตามเงื่อนไขนี้ — ลองเพิ่มรัศมี/ห้วงเวลา หรือเลือกแหล่งข้อมูลเพิ่ม' : 'ยังไม่มีข้อมูลให้วิเคราะห์'));
+    r.groups.slice(0, 30).forEach(g => grid.append(netGroupCard(g, r)));
+    parts.push(grid);
+
+    parts.push(renderNetPairTable(r), renderNetRequestTable(r), renderNetExport(r));
+    host.replaceChildren(...parts);
+    renderNetDetail();
+  }
+
+  function renderNetLegend() {
+    const lg = el('details', 'net-legend-box mb-2');
+    const sum = el('summary', 'net-legend');
+    [['is-hold', 'ถือบัญชี'], ['is-use', 'ใช้งานที่สถานที่'], ['is-co', 'พบร่วมกัน']].forEach(([c, t]) => {
+      const sp = el('span');
+      sp.append(el('span', 'net-line ' + c), document.createTextNode(t));
+      sum.append(sp);
+    });
+    const tones = el('span', 'd-inline-flex flex-wrap gap-2 align-items-center');
+    tones.append(statusIcon('fa-circle', 'todo', 'ยังไม่ทำ'), document.createTextNode('ยังไม่ทำ'), statusIcon('fa-circle', 'wait', 'กำลังทำ'), document.createTextNode('รอผล'),
+      statusIcon('fa-circle', 'ok', 'เสร็จแล้ว'), document.createTextNode('เสร็จ'), statusIcon('fa-circle', 'late', 'เกินกำหนด'), document.createTextNode('เกิน 14 วัน'));
+    sum.append(tones, el('span', 'small text-accent', 'ความหมายสัญลักษณ์ ▾'));
+    const body = el('div', 'net-legend-body');
+    [['fa-circle-minus', 'todo', 'ยังไม่ขอข้อมูล'], ['fa-hourglass-half', 'wait', 'ขอแล้ว รอผล (ตัวเลข = วัน · แดง = เกิน 14 วัน)'], ['fa-circle-check', 'ok', 'ได้รับข้อมูล (Statement) แล้ว'],
+      ['fa-user-check', 'ok', 'มีข้อมูลบุคคล/นิติบุคคลแล้ว (เทา = ยังไม่ได้กรอก)'], ['fa-money-bill-wave', 'todo', 'ถอนเงินสดตู้ ATM (ตัวเลข = จำนวนจุด)'], ['fa-piggy-bank', 'todo', 'ฝาก/ถอนผ่านตู้ ADM/CDM'],
+      ['fa-building-columns', 'todo', 'ทำธุรกรรมที่สาขา'], ['fa-coins', 'todo', 'จุดเปลี่ยนสภาพเงินอื่น (ทอง คริปโต ร้านค้า)'], ['fa-video', 'wait', 'ลงพื้นที่ดูกล้องที่เกิดเหตุ (ตรวจแล้ว/ทั้งหมด)'],
+      ['fa-person-walking-arrow-right', 'wait', 'สถานที่: การสั่งลงพื้นที่'], ['fa-gavel', 'wait', 'บุคคล: สถานะหมายจับ']].forEach(([ic, tone, t]) => {
+      const row = el('div', 'd-flex align-items-center gap-2 small');
+      row.append(statusIcon(ic, tone, t), document.createTextNode(t));
+      body.append(row);
+    });
+    body.append(el('div', 'small text-secondary mt-1', 'สีของจุดเงินสด: แดง = ยังไม่สั่งลงพื้นที่ · เหลือง = สั่งแล้ว รอผล · เขียว = ตรวจครบแล้ว · กรอบซ้ายของกล่องบัญชี = สถานะขอข้อมูล'));
+    lg.append(sum, body);
+    return lg;
+  }
+
+  function netGroupCard(g, r) {
+    const card = el('button', 'net-group' + (Net.sel && Net.sel.type === 'group' && Net.sel.id === g.id ? ' is-on' : ''));
+    card.type = 'button';
+    const vt = NET_VERDICT[g.v];
+    const t = el('div', 'fw-bold mb-1 text-start');
+    t.append(el('i', 'fas fa-users-viewfinder me-1'), document.createTextNode('กลุ่ม ' + g.no + ' · ' + g.accs.length + ' บัญชี' + (g.places[0] ? ' · ' + g.places[0].label : '')));
+    const tags = el('div', 'd-flex flex-wrap gap-1');
+    tags.append(recChip(g.v === 'same' ? 'fa-user-secret' : 'fa-location-dot', vt.label, vt.why, vt.tone),
+      recChip('fa-calendar-day', g.days.size + ' วัน', 'พบร่วมกัน ' + g.days.size + ' วัน'),
+      recChip('fa-ruler', 'ใกล้สุด ' + (g.nearM < 1000 ? g.nearM + ' ม.' : (g.nearM / 1000).toFixed(1) + ' กม.'), 'ระยะใกล้สุดระหว่างบัญชีต่างราย'));
+    const names = el('div', 'small text-secondary text-start text-truncate mt-1', g.accs.map(k => netAccName(r.reg.acc.get(k))).join(' + '));
+    card.append(t, tags, names);
+    card.addEventListener('click', () => { Net.sel = Net.sel && Net.sel.type === 'group' && Net.sel.id === g.id ? null : { type: 'group', id: g.id }; drawNetworkSection(document.getElementById('networkPane')); });
+    return card;
+  }
+
+  const netAccName = x => (x ? (x.name || x.label || x.no) : '');
+
+  /* ---------- ผังสถานะแบบแถว (แบบเดียวกับผังเชื่อมโยงหน้าบุคคล): แถวละ 1 บัญชี ----------
+     บุคคล / ผู้ถือบัญชี  |  บัญชี (ตราธนาคาร · เลข · ชื่อ · ไอคอนสถานะ · กลุ่ม · พบร่วมกับ)  |  สถานที่ (สถานที่ของคดี + บริเวณที่พบร่วมกัน)
+     แถบกรอง: ทุกบัญชี / ยังไม่ขอ / รอผล / ได้ข้อมูล / ต้องลงพื้นที่ / ยังไม่มีบุคคล / ในกลุ่มเครือข่าย + ค้นหา · ชี้บัญชี/สถานที่ = ไฮไลต์ทุกแถวที่ใช้ร่วม */
+  const NET_FILTERS = [['', 'ทุกบัญชี'], ['todo', 'ยังไม่ขอ'], ['wait', 'รอผล'], ['done', 'ได้ข้อมูล'], ['field', 'ต้องลงพื้นที่'], ['noperson', 'ยังไม่มีบุคคล'], ['group', 'ในกลุ่มเครือข่าย']];
+
+  function netRowsModel(r) {
+    const fd = Field.data || { persons: [], places: [] };
+    const regAcc = ((Register.data && Register.data.accounts) || []).filter(a => !a.chartHidden);
+    const chartNodes = MoneyChart.data.caseChart ? MoneyChart.data.caseChart.nodes : [];
+    const keys = [];
+    const seen = new Set();
+    const add = k => { if (k && !seen.has(k) && r.reg.acc.has(k)) { seen.add(k); keys.push(k); } };
+    r.groups.forEach(g => g.accs.forEach(add));
+    regAcc.slice().sort((x, y) => (x.level || 9) - (y.level || 9) || y.statements.length - x.statements.length).forEach(a => add(netNo(a.accountNo)));
+    r.request.forEach(q => add(q.acc.key));
+    return keys.map(k => {
+      const x = r.reg.acc.get(k);
+      const reg = x.accountId ? regAcc.find(a => a.accountId === x.accountId) : null;
+      const node = reg ? chartNodes.find(c => c.id === reg.accountId) : null;
+      const persons = x.accountId ? fd.persons.filter(p => p.accountIds.includes(x.accountId)) : [];
+      const places = x.accountId ? fd.places.filter(p => p.accountIds.includes(x.accountId)) : [];
+      const auto = [...r.places.values()].filter(p => p.accs.has(k) && !(p.fieldPlaceId && places.some(q => q.placeId === p.fieldPlaceId))).sort((p, q) => q.accs.size - p.accs.size).slice(0, 4);
+      const group = r.groups.find(g => g.accs.includes(k)) || null;
+      const pairs = r.pairs.filter(p => p.a === k || p.b === k);
+      const fs = reg ? accountFieldStatus(reg, node) : null;
+      return { k, x, reg, node, persons, places, auto, group, pairs, fs };
+    });
+  }
+
+  function netRowMatch(row, f, text) {
+    if (f === 'todo' && !(row.reg && row.reg.requestStatus === 'ยังไม่ขอ')) return false;
+    if (f === 'wait' && !(row.reg && row.reg.requestStatus === 'ขอแล้ว รอผล')) return false;
+    if (f === 'done' && !(row.reg && row.reg.requestStatus === 'ได้รับข้อมูลแล้ว')) return false;
+    if (f === 'field' && !(row.fs && row.fs.all.some(p => !p.task)) && !row.places.some(p => placeFieldTone(p) === 'todo')) return false;
+    if (f === 'noperson' && row.persons.length) return false;
+    if (f === 'group' && !row.group) return false;
+    if (!text) return true;
+    return [row.x.no, row.reg ? row.reg.accountNoText : '', row.x.name, ...row.persons.map(p => p.fullName), ...row.places.map(p => p.name + ' ' + (p.address || '')), ...row.auto.map(p => p.label)]
+      .join(' ').toLowerCase().indexOf(text) !== -1;
+  }
+
+  function renderNetChart(r) {
+    const rows = netRowsModel(r);
+    const wrap = el('div', 'lm-wrap net-rows');
+    if (!Net.view) Net.view = { f: '', q: '' };
+    const bar = el('div', 'lm-bar');
+    const count = f => rows.filter(row => netRowMatch(row, f, '')).length;
+    NET_FILTERS.forEach(([f, label]) => {
+      const n = count(f);
+      if (f && !n) return;
+      const b = el('button', 'filter-chip' + (Net.view.f === f ? '' : ' is-off'), label + ' (' + n + ')');
+      b.type = 'button';
+      b.addEventListener('click', () => { Net.view.f = f; drawNetworkSection(document.getElementById('networkPane')); });
+      bar.append(b);
+    });
+    const q = Object.assign(el('input', 'form-control form-control-sm lm-search'), { type: 'search', placeholder: 'ค้นหา เลขบัญชี / ชื่อ / สถานที่', value: Net.view.q });
+    q.setAttribute('aria-label', 'ค้นหาในผังสถานะ');
+    bar.append(q);
+    wrap.append(bar);
+    const head = el('div', 'lm-row lm-head');
+    [['fa-user', 'บุคคล / ผู้ถือบัญชี'], ['fa-building-columns', 'บัญชี · สถานะ · จุดลงพื้นที่'], ['fa-location-dot', 'สถานที่ที่เกี่ยวข้อง']].forEach(([ic, t]) => { const c = el('div', 'lm-col-head'); c.append(el('i', 'fas ' + ic + ' me-1'), document.createTextNode(t)); head.append(c); });
+    wrap.append(head);
+    const body = el('div', 'lm-body');
+    const canEdit = Cases.detail.caseData.isMember;
+    const redraw = () => drawNetworkSection(document.getElementById('networkPane'));
+    const personChip = p => {
+      const c = el('button', 'lm-chip lm-person qs-' + (WARRANT_TONE[p.warrantStatus] || 'todo'));
+      c.type = 'button';
+      c.dataset.key = 'U:' + p.personId;
+      c.append(el('i', 'fas ' + (PERSON_ICON[p.role] || 'fa-user') + ' me-1'));
+      const t = el('span', 'min-w-0 text-start');
+      t.append(el('span', 'd-block fw-bold text-break', p.fullName), el('span', 'd-block small text-secondary', [p.role, p.warrantStatus].filter(Boolean).join(' · ')));
+      c.append(t);
+      c.addEventListener('click', () => openFieldForm('person', p));
+      return c;
+    };
+    const placeChip = p => {
+      const c = el('button', 'lm-chip lm-place qs-' + (PLACE_TONE[p.status] || 'todo'));
+      c.type = 'button';
+      c.dataset.key = 'P:' + p.placeId;
+      c.append(el('i', 'fas ' + (PLACE_ICON[p.type] || 'fa-location-dot') + ' me-1'));
+      const t = el('span', 'min-w-0 text-start');
+      t.append(el('span', 'd-block fw-bold text-break', p.name), el('span', 'd-block small text-secondary text-break', [p.type, p.status].filter(Boolean).join(' · ')));
+      c.append(t, placeFieldIcon(p));
+      c.addEventListener('click', () => openFieldForm('place', p));
+      return c;
+    };
+    const autoChip = (p, row) => {
+      const c = el('button', 'lm-chip lm-place is-auto');
+      c.type = 'button';
+      c.dataset.key = 'X:' + p.key;
+      c.append(el('i', 'fas ' + (p.src === 'atm' ? 'fa-money-bill-wave' : p.src === 'branch' ? 'fa-building-columns' : p.src === 'ip' ? 'fa-network-wired' : p.src === 'phone' ? 'fa-phone' : 'fa-location-crosshairs') + ' me-1'));
+      const t = el('span', 'min-w-0 text-start');
+      t.append(el('span', 'd-block fw-bold text-break', p.label), el('span', 'd-block small text-secondary', 'พบร่วมกัน ' + p.accs.size + ' บัญชี · ' + p.days.size + ' วัน'));
+      c.append(t, statusIcon('fa-plus', 'todo', 'ยังไม่เป็นสถานที่ของคดี — กดเพื่อดูและสร้างสถานที่'));
+      c.addEventListener('click', () => { Net.sel = { type: 'place', id: 'X:' + p.key, node: { id: 'X:' + p.key, kind: 'auto', label: p.label, place: p } }; renderNetDetail(); netScrollDetail(); });
+      return c;
+    };
+    const draw = () => {
+      const text = Net.view.q.trim().toLowerCase();
+      const shown = rows.filter(row => netRowMatch(row, Net.view.f, text)).slice(0, Net.top);
+      const out = shown.map(row => {
+        const tr = el('div', 'lm-row' + (Net.sel && Net.sel.type === 'acc' && Net.sel.key === row.k ? ' is-sel' : ''));
+        // บุคคล
+        const c1 = el('div', 'lm-cell lm-list');
+        if (row.persons.length) row.persons.forEach(p => c1.append(personChip(p)));
+        else if (row.x.name && row.x.accountId) {
+          const k = el('button', 'lm-chip lm-person is-kyc');
+          k.type = 'button';
+          k.append(el('i', 'fas fa-id-card me-1'));
+          const t = el('span', 'min-w-0 text-start');
+          t.append(el('span', 'd-block fw-bold text-break', row.x.name), el('span', 'd-block small text-secondary', canEdit ? 'ชื่อตาม KYC · กดเพื่อบันทึกเป็นบุคคล' : 'ชื่อตาม KYC'));
+          k.append(t);
+          if (canEdit) k.addEventListener('click', () => netAddPerson(row.x)); else k.disabled = true;
+          c1.append(k);
+        } else c1.append(el('span', 'small text-secondary', '-'));
+        // บัญชี
+        const ac = el('button', 'lm-chip lm-acc net-acc' + (row.reg ? ' st-' + statusTone(row.reg.requestStatus) : ' is-out'));
+        ac.type = 'button';
+        ac.dataset.key = 'A:' + row.k;
+        const top = el('span', 'd-flex align-items-center gap-2 min-w-0');
+        top.append(bankLogo(row.x.bank, 22), el('span', 'fw-bold font-monospace text-break', row.reg ? row.reg.accountNoText : row.x.no));
+        if (row.group) top.append(el('span', 'nb-grp', 'กลุ่ม ' + row.group.no));
+        const t = el('span', 'd-block min-w-0 text-start w-100');
+        t.append(top, el('span', 'd-block small text-secondary text-break', (row.x.name || 'ไม่ทราบชื่อ') + (row.reg && (row.reg.roles || []).length ? ' · ' + row.reg.roles.join(', ') : '')));
+        if (row.reg) t.append(accountStatusIcons(row.reg, row.node, { noPerson: true }));
+        else { const sr = el('span', 'st-row'); sr.append(statusIcon('fa-circle-question', 'late', 'ยังไม่อยู่ในคดี — บัญชีผู้โอน KBANK ที่ใช้จุดเดียวกับบัญชีในคดี (ควรขอข้อมูล)')); t.append(sr); }
+        if (row.pairs.length) {
+          const pr = el('span', 'd-flex flex-wrap gap-1 mt-1');
+          row.pairs.slice(0, 3).forEach(p => {
+            const other = r.reg.acc.get(p.a === row.k ? p.b : p.a);
+            const ch = recChip('fa-people-arrows', truncate(netAccName(other), 18), 'พบร่วมกับ ' + netAccName(other) + ' — ' + NET_VERDICT[p.v].label + ' · ' + p.n + ' ครั้ง', NET_VERDICT[p.v].tone);
+            ch.dataset.key = 'A:' + (p.a === row.k ? p.b : p.a);
+            pr.append(ch);
+          });
+          if (row.pairs.length > 3) pr.append(el('span', 'small text-secondary', '+' + (row.pairs.length - 3)));
+          t.append(pr);
+        }
+        ac.append(t);
+        ac.addEventListener('click', () => { Net.sel = Net.sel && Net.sel.type === 'acc' && Net.sel.key === row.k ? null : { type: 'acc', key: row.k }; renderNetDetail(); body.querySelectorAll('.lm-row.is-sel').forEach(x => x.classList.remove('is-sel')); if (Net.sel) { tr.classList.add('is-sel'); netScrollDetail(); } });
+        const c2 = el('div', 'lm-cell');
+        c2.append(ac);
+        // สถานที่
+        const c3 = el('div', 'lm-cell lm-list' + (row.places.length || row.auto.length ? '' : ' is-empty'));
+        row.places.forEach(p => c3.append(placeChip(p)));
+        row.auto.forEach(p => c3.append(autoChip(p, row)));
+        if (!row.places.length && !row.auto.length) {
+          if (canEdit && row.x.accountId) c3.append(actionButton('btn-sm btn-link link-accent px-0', 'fa-plus', 'เพิ่มสถานที่', () => openFieldForm('place', null, '', { accountIds: [row.x.accountId], personIds: [] })));
+          else c3.append(el('span', 'small text-secondary', 'ยังไม่ผูกสถานที่'));
+        }
+        tr.append(c1, c2, c3);
+        return tr;
+      });
+      if (rows.filter(row => netRowMatch(row, Net.view.f, text)).length > Net.top) out.push(el('div', 'small text-secondary p-2', 'แสดง ' + Net.top + ' บัญชีแรก — ปรับ "แสดงบัญชีสูงสุด" หรือค้นหา'));
+      body.replaceChildren(...(out.length ? out : [el('div', 'small text-secondary p-2', 'ไม่พบบัญชีที่ตรงกับตัวกรอง')]));
+    };
+    q.addEventListener('input', () => { Net.view.q = q.value; draw(); });
+    body.addEventListener('mouseover', ev => {
+      const c = ev.target.closest('[data-key]');
+      body.querySelectorAll('.is-hot').forEach(x => x.classList.remove('is-hot'));
+      if (c) body.querySelectorAll('[data-key="' + c.dataset.key + '"]').forEach(x => x.classList.add('is-hot'));
+    });
+    body.addEventListener('mouseleave', () => body.querySelectorAll('.is-hot').forEach(x => x.classList.remove('is-hot')));
+    draw();
+    wrap.append(body);
+    return wrap;
+  }
+
+  function netScrollDetail() {
+    const d = document.getElementById('netDetail');
+    if (d && typeof scrollCenterTo === 'function') setTimeout(() => scrollCenterTo(d), 0);
+  }
+
+  function placeFieldTone(fp) {
+    const tasks = ((Cases.detail && Cases.detail.tasks) || []).filter(t => (t.playbookCode || '').indexOf('FLD:' + fp.placeId + ':') === 0 && t.status !== 'ยกเลิก');
+    return !tasks.length ? (fp.status === 'ตรวจสอบแล้ว' ? 'ok' : 'todo') : tasks.every(t => t.status === 'เสร็จสิ้น') ? 'ok' : 'wait';
+  }
+
+  // สถานะการลงพื้นที่ของสถานที่ (งานสั่งการ FLD:<placeId>)
+  function placeFieldIcon(fp) {
+    const tone = placeFieldTone(fp);
+    return statusIcon('fa-person-walking-arrow-right', tone, tone === 'ok' ? 'ลงพื้นที่ตรวจแล้ว' : tone === 'wait' ? 'สั่งลงพื้นที่แล้ว รอผล' : 'ยังไม่สั่งลงพื้นที่');
+  }
+
+  /* ---------- รายละเอียดสิ่งที่เลือก + ทำต่อ ---------- */
+  function renderNetDetail() {
+    const host = document.getElementById('netDetail');
+    if (!host) return;
+    const r = Net.res;
+    const s = Net.sel;
+    const canEdit = Cases.detail.caseData.isMember;
+    if (!s) { host.replaceChildren(el('div', 'small text-secondary', 'กดบัญชี บุคคล สถานที่ หรือกลุ่ม เพื่อดูว่าใครถือบัญชี ใช้งานที่ไหน และอยู่ร่วมกับบัญชีใด')); return; }
+    const box = el('div', 'net-detail-box');
+    const title = (icon, t, sub) => { const h = el('div', 'fw-bold'); h.append(el('i', 'fas ' + icon + ' me-2 text-accent'), document.createTextNode(t)); box.append(h); if (sub) box.append(el('div', 'small text-secondary mb-2', sub)); };
+    const btns = el('div', 'd-flex flex-wrap gap-2 mt-2');
+    const pairLine = p => {
+      const other = r.reg.acc.get(s.type === 'acc' ? (p.a === s.key ? p.b : p.a) : p.a);
+      const row = el('div', 'net-pair');
+      const vt = NET_VERDICT[p.v];
+      const txt = el('span', 'me-auto small');
+      txt.append(document.createTextNode((s.type === 'acc' ? netAccName(other) : netAccName(r.reg.acc.get(p.a)) + ' + ' + netAccName(r.reg.acc.get(p.b))) + ' · ' + p.n + ' ครั้ง · ' + p.places.size + ' จุด · ใกล้สุด ' + p.nearM + ' ม. · ห่างกันน้อยสุด ' + netGapText(p.minGap)));
+      row.append(recChip('', vt.label, vt.why, vt.tone), txt);
+      if (p.impossible) row.append(recChip('fa-ban', 'มีช่วงคนละคนแน่นอน', NET_VERDICT.impossible.why, 'ok'));
+      return row;
+    };
+    if (s.type === 'acc') {
+      const x = r.reg.acc.get(s.key);
+      title('fa-building-columns', (x.label || x.no) + ' · ' + (x.name || 'ไม่ทราบชื่อ'), (x.hasStatement ? 'มี Statement' : 'ยังไม่ได้ขอข้อมูล') + ' · รายการที่ระบุที่ได้ ' + x.count);
+      const reg = x.accountId && Register.data ? Register.data.accounts.find(a => a.accountId === x.accountId) : null;
+      if (reg) {
+        const node = MoneyChart.data.caseChart ? MoneyChart.data.caseChart.nodes.find(c => c.id === reg.accountId) : null;
+        const line = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+        line.append(accountStatusIcons(reg, node));
+        if (canEdit) {
+          const s2 = el('select', 'form-select form-select-sm w-auto');
+          s2.setAttribute('aria-label', 'สถานะขอข้อมูล');
+          Register.data.requestStatuses.forEach(st => { const o = new Option(st, st); o.selected = st === reg.requestStatus; s2.append(o); });
+          s2.addEventListener('change', () => bulkRegisterStatus(s2.value, [reg.accountId]));
+          line.append(s2);
+        }
+        box.append(line);
+        const fs = accountFieldStatus(reg, node);
+        if (fs.all.length) {
+          const list = el('div', 'net-points mb-2');
+          fs.all.slice(0, 12).forEach(p => {
+            const row = el('div', 'd-flex align-items-center gap-2 small');
+            const tone = p.task ? (p.task.status === 'เสร็จสิ้น' ? 'ok' : 'wait') : 'todo';
+            row.append(statusIcon('fa-video', tone, FIELD_TONE_TEXT[tone]), el('span', 'me-auto text-truncate', p.label + ' · ' + (p.count || 0) + ' ครั้ง'), el('span', 'text-secondary', p.task ? p.task.status + (p.task.assigneeName ? ' · ' + p.task.assigneeName : '') : 'ยังไม่สั่ง'));
+            if (p.task) { row.classList.add('is-click'); row.addEventListener('click', () => goCase('stage', { stage: p.task.stageCode || '', task: p.task.taskId })); }
+            list.append(row);
+          });
+          box.append(list);
+          const todo = fs.all.filter(p => !p.task);
+          if (canEdit && todo.length) btns.append(actionButton('btn-sm btn-warning fw-bold', 'fa-paper-plane', 'สั่งลงพื้นที่ดูกล้อง ' + todo.length + ' จุด', () => registerOrderCctv(reg, todo.map(p => Object.assign({}, p.raw, { key: p.key })))));
+        }
+      }
+      const ps = r.pairs.filter(p => p.a === s.key || p.b === s.key);
+      if (ps.length) { box.append(el('div', 'small fw-bold mt-1', 'อยู่ร่วมกับ ' + ps.length + ' บัญชี')); ps.slice(0, 12).forEach(p => box.append(pairLine(p))); }
+      else box.append(el('div', 'small text-secondary', 'ไม่พบบัญชีที่อยู่ร่วมกันตามเงื่อนไขนี้'));
+      if (x.accountId) btns.append(actionButton('btn-sm btn-accent fw-bold', 'fa-magnifying-glass-chart', 'เปิดรายละเอียดบัญชี', () => openAccountFlow('caseChart', x.accountId)));
+      if (canEdit && x.accountId) {
+        btns.append(actionButton('btn-sm btn-outline-light', 'fa-user-plus', 'เพิ่มผู้ถือบัญชี (บุคคล)', () => netAddPerson(x)),
+          actionButton('btn-sm btn-outline-light', 'fa-location-dot', 'เพิ่มสถานที่ของบัญชีนี้', () => openFieldForm('place', null, '', { accountIds: [x.accountId], personIds: [] })));
+      }
+      if (canEdit && !x.accountId) btns.append(actionButton('btn-sm btn-outline-warning', 'fa-plus', 'เพิ่มบัญชีนี้เข้าคดี', () => netAddAccount(r.request.find(q => q.acc.key === x.key) || { acc: x, partners: ps.map(p => (p.a === x.key ? p.b : p.a)) })));
+    }
+    if (s.type === 'group') {
+      const g = r.groups.find(x => x.id === s.id);
+      if (!g) { Net.sel = null; return renderNetDetail(); }
+      const vt = NET_VERDICT[g.v];
+      title('fa-users-viewfinder', 'กลุ่ม ' + g.no + ' · ' + g.accs.length + ' บัญชี · ' + vt.label, vt.why + ' · พบร่วมกัน ' + g.days.size + ' วัน · ' + g.links + ' คู่รายการ');
+      g.pairs.slice(0, 15).forEach(p => box.append(pairLine(p)));
+      g.places.forEach(p => btns.append(netPlaceButton(p, g.accs, canEdit)));
+      btns.append(actionButton('btn-sm btn-outline-light', 'fa-list', 'ดูรายการที่พบร่วมกัน', () => netShowLinks(g.pairs, 'กลุ่ม ' + g.no)));
+    }
+    if (s.type === 'place') {
+      const n = s.node;
+      const p = n.place;
+      title(n.kind === 'field' ? 'fa-map-location-dot' : 'fa-location-crosshairs', n.label, p ? p.accs.size + ' บัญชีพบร่วมกัน · ' + p.days.size + ' วัน · ใกล้สุด ' + p.nearM + ' ม.' : (n.field ? n.field.type + ' · ' + (n.field.address || '') : ''));
+      if (p) box.append(el('div', 'small', [...p.accs].map(k => netAccName(r.reg.acc.get(k))).join(' + ')));
+      if (p) btns.append(netPlaceButton(p, [...p.accs], canEdit));
+      if (n.field) btns.append(actionButton('btn-sm btn-accent fw-bold', 'fa-pen', 'เปิด/แก้สถานที่ + สั่งการลงพื้นที่', () => openFieldForm('place', n.field)));
+      if (p && p.lat !== null) { const a = el('a', 'btn btn-sm btn-outline-light', ''); a.href = 'https://www.google.com/maps?q=' + p.lat + ',' + p.lng; a.target = '_blank'; a.rel = 'noopener'; a.append(el('i', 'fas fa-map me-1'), document.createTextNode('เปิดแผนที่')); btns.append(a); }
+    }
+    if (s.type === 'person') {
+      const n = s.node;
+      if (n.kind === 'kyc') {
+        title('fa-id-card', n.label, 'ชื่อบัญชีตาม KYC ของ ' + (n.acc.label || n.acc.no) + ' — ยังไม่ได้บันทึกเป็นบุคคลของคดี');
+        if (canEdit && n.acc.accountId) btns.append(actionButton('btn-sm btn-accent fw-bold', 'fa-user-plus', 'บันทึกเป็นบุคคล (ผู้ถือบัญชี)', () => netAddPerson(n.acc)));
+      } else {
+        title('fa-user', n.label, (n.person.role || '') + ' · ' + (n.person.warrantStatus || ''));
+        btns.append(actionButton('btn-sm btn-accent fw-bold', 'fa-pen', 'เปิด/แก้บุคคล + สั่งการลงพื้นที่', () => openFieldForm('person', n.person)));
+      }
+    }
+    if (btns.childNodes.length) box.append(btns);
+    host.replaceChildren(box);
+  }
+
+  // ปุ่มของบริเวณที่พบร่วมกัน: เป็นสถานที่ของคดีแล้ว = เปิด · ยังไม่เป็น = สร้าง (ผูกบัญชีในคดีให้)
+  function netPlaceButton(p, accKeys, canEdit) {
+    if (p.fieldPlaceId) {
+      const fp = (Field.data.places || []).find(x => x.placeId === p.fieldPlaceId);
+      return actionButton('btn-sm btn-outline-light', 'fa-map-location-dot', 'เปิดสถานที่ "' + truncate(p.label, 24) + '"', () => fp && openFieldForm('place', fp));
+    }
+    if (!canEdit || p.src === 'ip' || p.src === 'phone') return el('span');
+    return actionButton('btn-sm btn-success fw-bold', 'fa-plus', 'สร้างสถานที่จาก "' + truncate(p.label, 24) + '"', () => netCreatePlace(p, accKeys));
+  }
+
+  async function netCreatePlace(p, accKeys) {
+    const r = Net.res;
+    const accountIds = accKeys.map(k => r.reg.acc.get(k)).filter(x => x && x.accountId).map(x => x.accountId);
+    const type = p.src === 'atm' ? 'จุดกดเงิน ATM/ADM' : p.src === 'branch' ? 'สาขาธนาคาร / ถอนเงินสด' : 'พิกัดการทำธุรกรรม (Lat/Long)';
+    const names = accKeys.map(k => netAccName(r.reg.acc.get(k))).join(', ');
+    const form = { placeId: '', name: p.label, type, address: '', lat: p.lat !== null ? String(p.lat) : '', lng: p.lng !== null ? String(p.lng) : '', mapUrl: '', status: 'ยังไม่ตรวจ',
+      detail: 'จากการวิเคราะห์เครือข่าย: บัญชี ' + names + ' พบร่วมกัน ' + p.days.size + ' วัน (' + p.links + ' คู่รายการ) ใกล้สุด ' + p.nearM + ' ม.',
+      personIds: [], accountIds, casingNote: '', vehicle: '', tenant: '', occupantAddress: '', occupantPhone: '', clue: '' };
+    showLoader(true);
+    try {
+      const res = await callApi('apiSavePlace', Cases.detail.caseData.caseId, form);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'สร้างสถานที่ไม่สำเร็จ');
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: 'สร้างสถานที่ "' + truncate(p.label, 30) + '" แล้ว — กดสถานที่เพื่อสั่งการลงพื้นที่' });
+      Field.data = null;
+      loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function netAddPerson(x) {
+    try { await ensureFieldData(); } catch (e) { return showError(e); }
+    openFieldForm('person', null, '', { fullName: x.name || '', role: 'เจ้าของบัญชี', accountIds: x.accountId ? [x.accountId] : [] });
+  }
+
+  // บัญชีที่ยังไม่อยู่ในคดี -> เพิ่มเป็นต้นทางเงินเข้าของบัญชีที่พบร่วม (บัญชีผู้โอนแบบ KBANK ถึง KBANK)
+  async function netAddAccount(q) {
+    const r = Net.res;
+    const owner = (q.partners || []).map(k => r.reg.acc.get(k)).find(x => x && x.accountId && x.hasStatement);
+    if (!owner) return Swal.fire({ icon: 'info', title: 'ยังไม่พบบัญชีในคดีที่ใช้จุดเดียวกัน' });
+    const ok = await Swal.fire({ icon: 'question', title: 'เพิ่มบัญชีนี้เข้าคดี?', text: (q.acc.label || q.acc.no) + ' ' + (q.acc.name || '') + ' — ผูกเป็นต้นทางเงินเข้าของ ' + (owner.label || owner.no) + ' (สถานะ "ยังไม่ขอ")',
+      showCancelButton: true, confirmButtonText: 'เพิ่ม', cancelButtonText: 'ยกเลิก' });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiAddFlowAccounts', Cases.detail.caseData.caseId, owner.accountId, [{ direction: 'in', bank: q.acc.bank || 'KBNK', accountNo: q.acc.no, accountName: q.acc.name || '', count: 0, sum: 0, role: 'ยังสรุปไม่ได้' }]);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'เพิ่มบัญชีไม่สำเร็จ');
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: res.message || 'เพิ่มแล้ว' });
+      loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function netShowLinks(pairs, title) {
+    const r = Net.res;
+    const rows = [].concat(...pairs.map(p => p.links)).slice(0, 300);
+    const esc = escapeHtml;
+    const fmtT = e => e.t + (e.hasTime ? '' : ' (ไม่มีเวลา)');
+    const html = '<div class="table-responsive"><table class="table table-sm small"><thead><tr><th>บัญชี A</th><th>เวลา A</th><th>บัญชี B</th><th>เวลา B</th><th>ห่างกัน</th><th>ระยะ</th><th>จุด</th><th>ผลประเมิน</th></tr></thead><tbody>' +
+      rows.map(l => '<tr><td>' + esc(netAccName(r.reg.acc.get(l.a))) + '</td><td>' + esc(fmtT(l.ea)) + '</td><td>' + esc(netAccName(r.reg.acc.get(l.b))) + '</td><td>' + esc(fmtT(l.eb)) +
+        '</td><td>' + esc(netGapText(l.gap)) + '</td><td>' + Math.round(l.km * 1000) + ' ม.</td><td>' + esc((r.places.get(l.place) || {}).label || '') + '</td><td>' + esc(NET_VERDICT[l.v].label) + '</td></tr>').join('') +
+      '</tbody></table></div>';
+    Swal.fire({ title: 'รายการที่พบร่วมกัน — ' + title, html, width: 1000, confirmButtonText: 'ปิด', customClass: { htmlContainer: 'text-start' } });
+  }
+
+  /* ---------- ตาราง ---------- */
+  function renderNetPairTable(r) {
+    const box = el('details', 'sheet-table net-table mb-2');
+    const sum = el('summary', 'small fw-bold');
+    sum.append(el('i', 'fas fa-people-arrows me-1 text-accent'), document.createTextNode('คู่บัญชีที่พบร่วมกัน (' + r.pairs.length + ')'));
+    box.append(sum);
+    const host = el('div', 'mt-2');
+    box.append(host);
+    box.addEventListener('toggle', () => {
+      if (!box.open || host.childNodes.length) return;
+      if (!Shell.tables['net:pairs'] || Shell.tables['net:pairs'].caseId !== AppNav.caseId) Shell.tables['net:pairs'] = { caseId: AppNav.caseId, sort: 'v', dir: -1, filters: {}, q: '' };
+      dataTable(host, {
+        state: Shell.tables['net:pairs'], rows: r.pairs, empty: 'ไม่พบคู่บัญชีตามเงื่อนไข',
+        columns: [
+          { key: 'a', label: 'บัญชี A', wrap: true, get: p => netAccName(r.reg.acc.get(p.a)), render: p => { const x = r.reg.acc.get(p.a); const w = el('div'); w.append(el('div', 'fw-bold', x.name || '-'), el('div', 'small text-secondary font-monospace', x.label || x.no)); return w; } },
+          { key: 'b', label: 'บัญชี B', wrap: true, get: p => netAccName(r.reg.acc.get(p.b)), render: p => { const x = r.reg.acc.get(p.b); const w = el('div'); w.append(el('div', 'fw-bold', x.name || '-'), el('div', 'small text-secondary font-monospace', x.label || x.no)); return w; } },
+          { key: 'n', label: 'ครั้ง', get: p => p.n },
+          { key: 'places', label: 'จุด', get: p => p.places.size },
+          { key: 'days', label: 'วัน', get: p => p.days.size },
+          { key: 'near', label: 'ใกล้สุด (ม.)', get: p => p.nearM },
+          { key: 'gap', label: 'ห่างกันน้อยสุด', get: p => (p.minGap === null ? 99999 : p.minGap), text: p => netGapText(p.minGap) },
+          { key: 'v', label: 'ผลประเมิน', filter: true, get: p => NET_VERDICT[p.v].rank, text: p => NET_VERDICT[p.v].label, render: p => recChip('', NET_VERDICT[p.v].label, NET_VERDICT[p.v].why, NET_VERDICT[p.v].tone) }
+        ],
+        onRow: p => netShowLinks([p], netAccName(r.reg.acc.get(p.a)) + ' + ' + netAccName(r.reg.acc.get(p.b)))
+      });
+    });
+    return box;
+  }
+
+  function renderNetRequestTable(r) {
+    const box = el('details', 'sheet-table net-table mb-2');
+    const sum = el('summary', 'small fw-bold');
+    sum.append(el('i', 'fas fa-file-circle-question me-1 text-accent'), document.createTextNode('บัญชีที่ควรขอข้อมูลเพิ่ม (' + r.request.length + ') — ใช้จุดเดียวกับบัญชีที่มี Statement'));
+    box.append(sum);
+    const host = el('div', 'mt-2');
+    box.append(host);
+    box.addEventListener('toggle', () => {
+      if (!box.open || host.childNodes.length) return;
+      if (!r.request.length) return host.append(el('div', 'small text-secondary', 'ไม่พบบัญชีใหม่ที่ใช้จุดเดียวกับบัญชีในสำนวน'));
+      host.append(actionButton('btn-sm btn-outline-light mb-2', 'fa-file-csv', 'ดาวน์โหลดรายชื่อ (CSV)', () => netRequestCsv(r)));
+      const t = el('div');
+      host.append(t);
+      if (!Shell.tables['net:req'] || Shell.tables['net:req'].caseId !== AppNav.caseId) Shell.tables['net:req'] = { caseId: AppNav.caseId, sort: 'places', dir: -1, filters: {}, q: '' };
+      dataTable(t, {
+        state: Shell.tables['net:req'], rows: r.request, empty: '-',
+        columns: [
+          { key: 'acc', label: 'บัญชี', wrap: true, get: q => q.acc.no, render: q => { const w = el('div'); w.append(el('div', 'fw-bold', q.acc.name || '-'), el('div', 'small text-secondary font-monospace', (q.acc.bank || '') + ' ' + q.acc.no)); return w; } },
+          { key: 'count', label: 'รายการ', get: q => q.acc.count },
+          { key: 'places', label: 'จุดที่ใช้ร่วม', get: q => q.places },
+          { key: 'with', label: 'ใช้ร่วมกับ', wrap: true, get: q => q.partners.length, text: q => q.partners.map(k => netAccName(r.reg.acc.get(k))).join(', ') },
+          { key: 'act', label: '', noSort: true, render: q => (q.acc.accountId ? el('span', 'small text-success', '✓ อยู่ในคดีแล้ว') : Cases.detail.caseData.isMember ? actionButton('btn-sm btn-outline-warning', 'fa-plus', 'เพิ่มเข้าคดี', () => netAddAccount(q)) : el('span')) }
+        ]
+      });
+    });
+    return box;
+  }
+
+  function netCsv(rows) {
+    const cell = v => '"' + String(v === null || v === undefined ? '' : v).replace(/"/g, '""') + '"';
+    return '﻿' + rows.map(r => r.map(cell).join(',')).join('\r\n');
+  }
+
+  function netRequestCsv(r) {
+    const head = ['ลำดับ', 'ธนาคาร', 'เลขบัญชี', 'ชื่อผู้ถือบัญชี', 'จำนวนรายการ', 'จุดที่ใช้ร่วมกับบัญชีในสำนวน', 'ใช้ร่วมกับบัญชี'];
+    const rows = r.request.map((q, i) => [i + 1, q.acc.bank, q.acc.no, q.acc.name, q.acc.count, q.places, q.partners.map(k => netAccName(r.reg.acc.get(k))).join(' / ')]);
+    downloadBlob(new Blob([netCsv([head].concat(rows))], { type: 'text/csv;charset=utf-8' }), 'บัญชีที่ควรขอข้อมูลเพิ่ม ' + formatThaiDate(new Date().toISOString().slice(0, 10)) + '.csv');
+  }
+
+  /* ---------- ส่งออก i2 (แบบเดียวกับโปรแกรม KPLUS Analysis) ---------- */
+  function renderNetExport(r) {
+    const box = el('div', 'net-export mt-2');
+    const t = el('div', 'small fw-bold mb-1');
+    t.append(el('i', 'fas fa-box-archive me-1 text-accent'), document.createTextNode('ส่งออกผังทั้งหมดสำหรับ i2 Analyst\'s Notebook (สถานที่ · IP · เบอร์โทร ในผังเดียว)'));
+    const b = el('div', 'd-flex flex-wrap gap-2');
+    b.append(actionButton('btn-sm btn-accent fw-bold', 'fa-diagram-project', 'ไฟล์ผัง i2 (.anx — เปิดในโปรแกรมได้เลย)', () => netExportI2('anx')),
+      actionButton('btn-sm btn-outline-light', 'fa-file-zipper', 'ชุดไฟล์สำรอง (xml + csv + graphml)', () => netExportI2('zip')));
+    box.append(t, b, el('div', 'small text-secondary mt-1', 'Entity บัญชีใช้เลขบัญชีอย่างเดียว บัญชีเดียวจึงเป็นโหนดเดียว · ดับเบิลคลิก .anx เพื่อเปิดใน i2 แล้ว File → Save As → .anb (ไฟล์ .anb สร้างได้เฉพาะโปรแกรม i2 ในเครื่อง)'));
+    return box;
+  }
+
+  // ผังความเชื่อมโยงต่อชนิด (place / ip / phone) — เหมือน build_link_graph ของโปรแกรมเดิม (พิกัดปัด 2 ตำแหน่ง)
+  function netLinkGraph(r, kind) {
+    const keyOf = kind === 'place' ? e => (e.la !== undefined ? String(Math.round(e.la * 100) / 100) + ', ' + String(Math.round(e.lo * 100) / 100) : '')
+      : kind === 'ip' ? e => e.ip : e => e.ph;
+    const otherType = kind === 'place' ? 'สถานที่' : kind === 'ip' ? 'IP' : 'เบอร์โทร';
+    const pairs = new Map();
+    r.ev.forEach(e => {
+      const k = keyOf(e);
+      if (!k) return;
+      const id = e.acc + '\u0001' + k;
+      let p = pairs.get(id);
+      if (!p) { p = { acc: e.acc, key: k, count: 0, amount: 0, first: e.t, last: e.t }; pairs.set(id, p); }
+      p.count++; p.amount += e.a; if (e.t < p.first) p.first = e.t; if (e.t > p.last) p.last = e.t;
+    });
+    if (!pairs.size) return [[], []];
+    const accN = new Map(), keyN = new Map(), accDeg = new Map(), keyDeg = new Map();
+    r.ev.forEach(e => { const k = keyOf(e); if (!k) return; accN.set(e.acc, (accN.get(e.acc) || 0) + 1); keyN.set(k, (keyN.get(k) || 0) + 1); });
+    pairs.forEach(p => { accDeg.set(p.acc, (accDeg.get(p.acc) || 0) + 1); keyDeg.set(p.key, (keyDeg.get(p.key) || 0) + 1); });
+    const entities = [];
+    [...accDeg.keys()].sort().forEach(a => {
+      const x = r.reg.acc.get(a);
+      entities.push({ id: 'ACC:' + a, type: 'บัญชี', label: x.no || a, holder: x.name || '', bank: (x.bank || '').replace(/^KBNK$/, 'KBANK'), has_statement: x.hasStatement, count: accN.get(a) || 0, degree: accDeg.get(a) || 0 });
+    });
+    [...keyDeg.keys()].sort().forEach(k => entities.push({ id: otherType + ':' + k, type: otherType, label: k, holder: '', bank: '', has_statement: true, count: keyN.get(k) || 0, degree: keyDeg.get(k) || 0 }));
+    const links = [...pairs.values()].sort((x, y) => y.count - x.count).map(p => ({ source: 'ACC:' + p.acc, target: otherType + ':' + p.key, count: p.count, amount: p.amount, first: p.first, last: p.last, label: p.count + ' ครั้ง' }));
+    return [entities, links];
+  }
+
+  function netExportI2(format) {
+    const r = Net.res || netCompute();
+    const charts = { place: netLinkGraph(r, 'place'), ip: netLinkGraph(r, 'ip'), phone: netLinkGraph(r, 'phone') };
+    const total = charts.place[0].length + charts.ip[0].length + charts.phone[0].length;
+    if (!total) return Swal.fire({ icon: 'info', title: 'ยังไม่มีพิกัด / IP / เบอร์โทร ให้สร้างผัง' });
+    const stamp = formatThaiDate(new Date().toISOString().slice(0, 10));
+    const caseName = (Net.data && Net.data.caseName) || 'KPLUS Analysis';
+    if (format === 'anx') {
+      const out = kplusI2Anx(charts, caseName);
+      downloadBlob(new Blob([out.xml], { type: 'application/xml' }), 'ผังความเชื่อมโยง ' + stamp + '.anx');
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2200, showConfirmButton: false, title: 'Entity ' + out.entities + ' รายการ · Link ' + out.links + ' เส้น' });
+      return;
+    }
+    const zip = kplusI2Bundle(charts, caseName);
+    downloadBlob(new Blob([zip], { type: 'application/zip' }), 'ชุดไฟล์ผัง i2 ' + stamp + '.zip');
+  }
+
+  /* ---------- สร้างรายการพิกัดย้อนหลังจากไฟล์ดิบที่เก็บไว้ (Statement ที่นำเข้าก่อนมีหน้านี้) ---------- */
+  async function backfillNetworkEvents() {
+    if (Net.backfill) return;
+    if (typeof XLSX === 'undefined') return Swal.fire({ icon: 'error', title: 'โหลดตัวอ่านไฟล์ Excel ไม่สำเร็จ', text: 'ตรวจการเชื่อมต่ออินเทอร์เน็ตแล้วรีเฟรช' });
+    Net.backfill = true;
+    drawNetworkSection(document.getElementById('networkPane'));
+    const failed = [];
+    let done = 0;
+    try {
+      const list = await callApi('apiListStatementFiles', Cases.detail.caseData.caseId);
+      if (!list || !list.success) throw new Error(list ? list.message : 'โหลดรายการไฟล์ไม่สำเร็จ');
+      const todo = list.files.filter(f => Net.data.statements.some(s => s.statementId === f.statementId && !s.hasEvents));
+      for (let i = 0; i < todo.length; i++) {
+        const f = todo[i];
+        Swal.fire({ toast: true, position: 'top', icon: 'info', showConfirmButton: false, timer: 60000, title: 'กำลังสร้างรายการพิกัด ' + (i + 1) + '/' + todo.length + ': ' + f.fileName });
+        try {
+          const res = await callApi('apiGetAttachment', f.rawFileId);
+          if (!res || !res.success) throw new Error(res ? res.message : 'เปิดไฟล์ไม่สำเร็จ');
+          const results = await StatementEngine.analyzeFiles([{ name: f.fileName, workbook: XLSX.read(res.base64, { type: 'base64', cellDates: false }) }], {});
+          const one = results[0];
+          if (!one || one.error) throw new Error(one ? one.error : 'อ่านไฟล์ไม่ได้');
+          const up = await callApi('apiSaveStatementEvents', f.statementId, one.fingerprint, statementEventsPayload(one));
+          if (!up || !up.success) throw new Error(up ? up.message : 'บันทึกไม่สำเร็จ');
+          done++;
+        } catch (e) {
+          failed.push(f.fileName + ': ' + (e && e.message ? e.message : e));
+        }
+      }
+    } catch (e) {
+      failed.push(e && e.message ? e.message : String(e));
+    }
+    Net.backfill = false;
+    Swal.close();
+    if (failed.length) Swal.fire({ icon: 'warning', title: 'สร้างแล้ว ' + done + ' ไฟล์ · ไม่สำเร็จ ' + failed.length, text: failed.join('\n') });
+    else Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: 'สร้างรายการพิกัดแล้ว ' + done + ' ไฟล์' });
+    await loadNetwork(true);
+    drawNetworkSection(document.getElementById('networkPane'));
+  }
+
+  // รายการพิกัดของ Statement -> ส่งเป็น base64 ของ JSON (UTF-8)
+  function statementEventsPayload(r) {
+    if (!r || !r.events || !r.events.length) return null;
+    const bytes = new TextEncoder().encode(JSON.stringify(r.events));
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return { base64: btoa(bin) };
+  }
+
+  /* ================= หน้ารายละเอียดบัญชี (หน้าต่างบัญชี): ผู้ถือ / สถานที่ / บัญชีที่อยู่ร่วมกัน ================= */
+  function renderAccountNetworkBox(account) {
+    const box = el('div', 'acc-net mb-3');
+    box.append(el('div', 'small text-secondary', 'กำลังโหลดบุคคล/สถานที่ของบัญชีนี้...'));
+    loadNetwork().then(() => {
+      const r = netCompute();
+      const fd = Field.data || { persons: [], places: [] };
+      const key = netNo(account.accountNo);
+      const canEdit = Cases.detail.caseData.isMember;
+      const persons = fd.persons.filter(p => p.accountIds.includes(account.accountId));
+      const places = fd.places.filter(p => p.accountIds.includes(account.accountId));
+      const pairs = r.pairs.filter(p => p.a === key || p.b === key);
+      const g = r.groups.find(x => x.accs.includes(key));
+      const head = el('div', 'rec-head px-0');
+      const t = el('span', 'rec-title');
+      t.append(el('i', 'fas fa-diagram-project'), el('span', '', 'ผู้ถือ · สถานที่ · เครือข่ายของบัญชีนี้'));
+      head.append(t, recChip('fa-user', String(persons.length), 'บุคคลที่ผูกบัญชีนี้', persons.length ? 'ok' : 'warn'),
+        recChip('fa-location-dot', String(places.length), 'สถานที่ที่ผูกบัญชีนี้', places.length ? 'ok' : ''),
+        recChip('fa-people-arrows', String(pairs.length), 'บัญชีที่พบร่วมกัน', pairs.length ? 'part' : ''),
+        g ? recChip('fa-users-viewfinder', 'กลุ่ม ' + g.no + ' · ' + NET_VERDICT[g.v].label, NET_VERDICT[g.v].why, NET_VERDICT[g.v].tone) : null);
+      const rows = el('div', 'd-flex flex-column gap-1 mt-1');
+      persons.forEach(p => rows.append(netLinkRow('fa-user', p.fullName, [p.role, p.warrantStatus].filter(Boolean).join(' · '), () => openFieldForm('person', p))));
+      if (!persons.length && account.accountName) rows.append(netLinkRow('fa-id-card', account.accountName, 'ชื่อตาม KYC — ยังไม่ได้บันทึกเป็นบุคคล', canEdit ? () => netAddPerson({ name: account.accountName, accountId: account.accountId }) : null, 'บันทึกเป็นบุคคล'));
+      places.forEach(p => rows.append(netLinkRow(PLACE_ICON[p.type] || 'fa-location-dot', p.name, [p.type, p.status].filter(Boolean).join(' · '), () => openFieldForm('place', p))));
+      pairs.slice(0, 6).forEach(p => {
+        const other = r.reg.acc.get(p.a === key ? p.b : p.a);
+        rows.append(netLinkRow('fa-people-arrows', netAccName(other) + ' · ' + (other.label || other.no), NET_VERDICT[p.v].label + ' · ' + p.n + ' ครั้ง · ใกล้สุด ' + p.nearM + ' ม.',
+          other.accountId ? () => openAccountFlow('caseChart', other.accountId, '', false, account.accountId) : null, other.accountId ? 'เปิดบัญชี' : 'ยังไม่อยู่ในคดี'));
+      });
+      const btns = el('div', 'd-flex flex-wrap gap-2 mt-2');
+      if (canEdit) btns.append(actionButton('btn-sm btn-outline-light', 'fa-user-plus', 'เพิ่มผู้ถือบัญชี', () => netAddPerson({ name: account.accountName, accountId: account.accountId })),
+        actionButton('btn-sm btn-outline-light', 'fa-location-dot', 'เพิ่มสถานที่ของบัญชีนี้', () => openFieldForm('place', null, '', { accountIds: [account.accountId], personIds: [] })));
+      btns.append(actionButton('btn-sm btn-link link-accent', 'fa-diagram-project', 'ดูในวิเคราะห์บุคคลและสถานที่', () => { closeAccountFlow(); Net.sel = { type: 'acc', key }; goNetwork(); }));
+      box.replaceChildren(head, rows, btns);
+    }).catch(e => box.replaceChildren(el('div', 'small text-danger', e && e.message ? e.message : String(e))));
+    return box;
+  }
+
+  function netLinkRow(icon, title, sub, onClick, actionLabel) {
+    const row = el(onClick ? 'button' : 'div', 'net-link-row');
+    if (onClick) { row.type = 'button'; row.addEventListener('click', onClick); }
+    const info = el('span', 'min-w-0 me-auto text-start');
+    info.append(el('span', 'd-block fw-bold text-truncate', title), el('span', 'd-block small text-secondary text-truncate', sub || ''));
+    row.append(el('i', 'fas ' + icon + ' text-accent'), info);
+    if (actionLabel) row.append(el('span', 'small text-secondary', actionLabel));
+    else if (onClick) row.append(el('i', 'fas fa-chevron-right text-secondary'));
+    return row;
+  }
+
+  // ไปหัวข้อ "วิเคราะห์บุคคลและสถานที่" (ด่าน 5) ที่มีผังสถานะบัญชี + เครือข่าย
+  function goNetwork() {
+    const t = ((Cases.detail && Cases.detail.tasks) || []).find(x => x.playbookCode === 'N01' && x.status !== 'ยกเลิก');
+    Net.scroll = true;
+    goCase('stage', { stage: 'ST05', task: t ? t.taskId : '' });
+  }
+
+  function netScrollIntoView() {
+    const sec = document.getElementById('networkSection');
+    if (!sec) return;
+    if (Net.data) drawNetworkSection(document.getElementById('networkPane'));
+    if (typeof scrollCenterTo === 'function') scrollCenterTo(sec); else sec.scrollIntoView();
+  }
+</script>

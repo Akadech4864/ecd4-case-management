@@ -1,0 +1,1141 @@
+<script>
+  /* ================= ภารกิจของแต่ละขั้นตอน (กรอกในกล่องกลาง ไม่ใช้หน้าต่างแยก) ================= */
+  // หน้าขั้นตอนใหญ่ -> แถบงานย่อยด้านบน (script_shell) -> เนื้อหาของงานที่เลือก: สถานะ / ข้อมูลที่มีแล้ว / ใส่ข้อมูล / ปุ่มหลัก
+  // วิธีทำ/หลักฐานที่ต้องเก็บ แสดงที่แถบคำแนะนำขวา · คำแนะนำภาพที่ควรแนบ อยู่ติดช่องอัปโหลด
+  // rec = สถานะเปิด/ปิดของแถบรายการ (key -> true/false) · adding = 'taskId|ชนิด' ที่กำลังเพิ่มใหม่
+  const StepView = { taskId: '', picker: null, category: '', adding: '', fieldAdding: '', rec: {} };
+  // ภารกิจที่บันทึกได้มากกว่า 1 ชนิด (เลือกชนิดในฟอร์ม)
+  // (H01 Phishing รวมตรวจ ISP ไว้ในรายการเดียวแล้ว — รายการ "ตรวจ IP / ISP" เดิมยังเปิดแก้ได้)
+  const BAIT_STEP_TYPES = {};
+  // หัวข้อย่อยของภารกิจ (ส่วนท้าย action "bait:<ชนิด>|<หัวข้อ>") -> หมวดของฟอร์มที่แสดงในหน้านั้น
+  const BAIT_SECTION_SCOPE = { about: ['about'], admin: ['admin'], whois: ['whois'], capture: ['send', 'result'], isp: ['isp'], response: ['response'] };
+
+  // โดเมนจากช่องทางเข้าเว็บที่กรอก (หัวข้อเกี่ยวกับเว็บไซต์) + URL ของคดี — ไม่ซ้ำ
+  function siteDomains() {
+    const site = Cases.detail.baitEvents.filter(e => e.eventType === 'ตรวจสอบเว็บไซต์').slice(-1)[0];
+    const raw = [].concat(String(site && site.extra && site.extra.urls || '').split(/\n+/), String(Cases.detail.caseData.websiteUrls || '').split(/\n+/));
+    const seen = new Set();
+    const out = [];
+    raw.map(u => u.trim()).filter(Boolean).forEach(u => {
+      const host = u.replace(/^https?:\/\//i, '').split(/[\/?#:]/)[0].toLowerCase();
+      if (!host || seen.has(host) || !/\./.test(host)) return;
+      seen.add(host);
+      out.push({ host, url: u });
+    });
+    return out;
+  }
+
+  function renderSiteDomainsBox() {
+    const box = el('div', 'site-domains mb-3');
+    const head = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-1');
+    const t = el('div', 'fw-bold me-auto', '');
+    t.append(el('i', 'fas fa-globe me-2 text-accent'), document.createTextNode('เว็บไซต์ที่ต้องตรวจ (จากหัวข้อ "เกี่ยวกับเว็บไซต์")'));
+    head.append(t);
+    const about = (Cases.detail.tasks || []).find(x => x.playbookCode === 'W01');
+    if (about) head.append(actionButton('btn-sm btn-link link-accent px-0', 'fa-pen', 'แก้ช่องทางเข้าเว็บ', () => goCase('stage', { stage: about.stageCode, task: about.taskId })));
+    box.append(head);
+    const list = siteDomains();
+    if (!list.length) {
+      box.append(el('div', 'small text-secondary', 'ยังไม่ได้กรอกช่องทางเข้าเว็บ — กรอกที่หัวข้อ "เกี่ยวกับเว็บไซต์" ก่อน แล้วกลับมาตรวจที่นี่'));
+      return box;
+    }
+    const link = (label, icon, href) => {
+      const a = el('a', 'btn btn-sm btn-outline-light', '');
+      a.href = href;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.append(el('i', 'fas ' + icon + ' me-1'), document.createTextNode(label));
+      return a;
+    };
+    list.forEach(d => {
+      const row = el('div', 'site-domain-row');
+      row.append(el('span', 'fw-bold font-monospace text-break me-auto', d.host),
+        link('WHOIS', 'fa-id-card', 'https://who.is/whois/' + encodeURIComponent(d.host)),
+        link('ICANN', 'fa-magnifying-glass', 'https://lookup.icann.org/en/lookup?name=' + encodeURIComponent(d.host)),
+        link('IP / DNS', 'fa-network-wired', 'https://www.nslookup.io/domains/' + encodeURIComponent(d.host) + '/dns-records/'));
+      box.append(row);
+    });
+    box.append(el('div', 'small text-secondary mt-1', 'เปิดผลในแท็บใหม่ แคปหน้าจอผลตรวจ แล้วกรอกช่องด้านล่างและแนบภาพในช่องของหัวข้อนี้'));
+    return box;
+  }
+
+  // หมวดที่กำหนดของรายการนี้กรอกแล้วหรือยัง (ข้อมูลช่องใดช่องหนึ่ง หรือมีภาพในหมวด)
+  function baitScopeFilled(e, type, scope) {
+    const def = BAIT_EXTRA[type];
+    if (!e || !def || !def.sections) return !!e;
+    const secs = def.sections.filter(s => scope.includes(s.key));
+    const x = e.extra || {};
+    return secs.some(s => s.fields.some(f => extraFilled(x[f.key]))) || (e.attachments || []).some(a => scope.includes(String(a.slot || '').split('.')[0]));
+  }
+  // ชนิดที่มีได้รายการเดียวต่อคดี: กรอกแล้ว = แก้ไขรายการเดิม ไม่เพิ่มใหม่
+  const SINGLE_BAIT_TYPES = ['ตรวจสอบเว็บไซต์'];
+
+  document.addEventListener('DOMContentLoaded', () => {
+    StepView.picker = createFilePicker('stepFiles', 'stepFileList', {
+      maxBytes: 10 * 1024 * 1024,
+      guessCategory: () => StepView.category || 'เอกสารอื่นๆ',
+      categories: () => ['คำร้องขอหมาย', 'ภาพถ่ายประกอบ', 'แผนที่', 'เอกสารอื่นๆ'],
+      onChange: items => {
+        const btn = document.getElementById('stepUploadBtn');
+        if (btn) btn.classList.toggle('d-none', !items.length);
+      }
+    });
+  });
+
+  // เปิดภารกิจ = ไปหน้าขั้นตอนของงานนั้น เลือกแถบงานนั้น
+  function openStepWorkspace(task) {
+    if (!task) return;
+    goCase('stage', { stage: task.stageCode || '', task: task.taskId });
+  }
+
+  // เรียกซ้ำหลังโหลดข้อมูลคดีใหม่ ให้เห็นข้อมูลล่าสุดในหน้าเดิม
+  function refreshStepWorkspace() {
+    if (AppNav.page === 'caseDetail' && Cases.tab === 'stage') {
+      renderStageHead();
+      renderStagePage();
+    }
+  }
+
+  // หัวข้อรวม (ไม่มีงานตามคู่มือเป็นเจ้าของ): หัว + ตารางรายการ + ปุ่มถัดไป
+  function renderGroupWorkspace(task, host) {
+    StepView.taskId = task.taskId;
+    const head = el('div', 'quest-head');
+    const title = el('div', 'min-w-0 me-auto');
+    title.append(el('h2', 'sheet-title mb-1', task.taskName), el('div', 'small text-secondary', groupBadge(task) + ' · รวมทุกรายการที่สั่งการไว้ในตารางเดียว'));
+    head.append(title);
+    const body = [head, renderGroupTable(task)];
+    const tasks = stageTasks(Cases.stage).filter(t => t.status !== 'ยกเลิก');
+    const idx = tasks.findIndex(t => t.taskId === task.taskId);
+    if (idx >= 0 && idx < tasks.length - 1) {
+      const foot = el('div', 'quest-foot');
+      foot.append(actionButton('btn-outline-light ms-auto', 'fa-arrow-right', 'ภารกิจถัดไป', () => goCase('stage', { stage: Cases.stage, task: tasks[idx + 1].taskId })));
+      body.push(foot);
+    }
+    host.replaceChildren(...body);
+  }
+
+  // รายการย่อยที่สั่งการไว้ จัดกลุ่มตามบัญชี (จุดถอนเงิน) / สถานที่ / บุคคล — หุบ/ขยายรายกลุ่ม แต่ละกลุ่มมีตารางจุดของตัวเอง
+  function memberEntityKey(m) {
+    const code = m.playbookCode || '';
+    return code.indexOf('CNV:') === 0 || code.indexOf('FLD:') === 0 ? code.split(':')[1] || '' : '';
+  }
+
+  function memberEntityLabel(group, key) {
+    if (group.key === 'cnv') {
+      const a = (Cases.detail.accounts || []).find(x => x.accountId === key);
+      return a ? { title: [a.bank, formatAccountDisplay(a.bank, a.accountNo)].filter(Boolean).join(' '), sub: a.accountName || '', icon: 'fa-building-columns', account: a } : { title: key, sub: '', icon: 'fa-building-columns' };
+    }
+    const d = Field.data && Field.caseId === Cases.detail.caseData.caseId ? Field.data : null;
+    if (group.key === 'fldpl') {
+      const p = d && d.places.find(x => x.placeId === key);
+      return { title: p ? p.name : key, sub: p ? p.address || p.type : '', icon: p ? PLACE_ICON[p.type] || 'fa-location-dot' : 'fa-location-dot' };
+    }
+    const p = d && d.persons.find(x => x.personId === key);
+    return { title: p ? p.fullName : key, sub: p ? p.role : '', icon: p ? PERSON_ICON[p.role] || 'fa-user' : 'fa-user' };
+  }
+
+  function groupMembersByEntity(task) {
+    const order = [];
+    const by = {};
+    (task.groupMembers || []).forEach(m => {
+      const k = memberEntityKey(m) || '_';
+      if (!by[k]) { by[k] = []; order.push(k); }
+      by[k].push(m);
+    });
+    return order.map(k => ({ key: k, members: by[k] }));
+  }
+
+  function renderGroupTable(task) {
+    const box = el('div', 'inline-form mb-3');
+    const parts = groupMembersByEntity(task);
+    const unitOf = { cnv: 'บัญชี', fldpl: 'สถานที่', fldps: 'ราย' };
+    const head = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+    head.append(el('div', 'fw-bold inline-form-title me-auto', task.group.name + ' — ' + groupBadge(task) + (parts.length > 1 ? ' · ' + parts.length + ' ' + (unitOf[task.group.key] || 'กลุ่ม') : '')));
+    if (!Shell.openGroups) Shell.openGroups = new Set();
+    const keyOf = p => task.group.key + ':' + p.key;
+    if (parts.length > 1) {
+      const allOpen = parts.every(p => Shell.openGroups.has(keyOf(p)));
+      head.append(actionButton('btn-sm btn-outline-light', allOpen ? 'fa-down-left-and-up-right-to-center' : 'fa-up-right-and-down-left-from-center', allOpen ? 'หุบทั้งหมด' : 'ขยายทั้งหมด', () => {
+        parts.forEach(p => { if (allOpen) Shell.openGroups.delete(keyOf(p)); else Shell.openGroups.add(keyOf(p)); });
+        refreshStepWorkspace();
+      }));
+    }
+    box.append(head);
+    // ข้อมูลบุคคล/สถานที่ยังไม่โหลด: โหลดแล้ววาดชื่อใหม่
+    if ((task.group.key === 'fldpl' || task.group.key === 'fldps') && !(Field.data && Field.caseId === Cases.detail.caseData.caseId)) ensureFieldData().then(refreshStepWorkspace).catch(() => {});
+    const statusOrder = { 'กำลังดำเนินการ': 0, 'รอดำเนินการ': 1, 'รอขั้นก่อนหน้า': 2, 'เสร็จสิ้น': 3 };
+    const statuses = ['รอดำเนินการ', 'กำลังดำเนินการ', 'เสร็จสิ้น'];
+    const list = el('div', 'd-flex flex-column gap-2');
+    parts.forEach(p => {
+      const info = memberEntityLabel(task.group, p.key);
+      const done = p.members.filter(m => m.status === 'เสร็จสิ้น').length;
+      const over = p.members.filter(m => m.isPending && m.urgency === 'overdue').length;
+      const det = el('details', 'grp-entity qs-' + (done === p.members.length ? 'done' : done || p.members.some(m => m.status === 'กำลังดำเนินการ') ? 'active' : 'todo'));
+      det.open = parts.length === 1 || Shell.openGroups.has(keyOf(p)) || (Cases.stageMember && p.members.some(m => m.taskId === Cases.stageMember));
+      det.addEventListener('toggle', () => { if (det.open) Shell.openGroups.add(keyOf(p)); else Shell.openGroups.delete(keyOf(p)); });
+      const sum = el('summary', 'grp-entity-head');
+      const ic = el('span', 'grp-entity-ic');
+      ic.append(el('i', 'fas ' + info.icon));
+      const txt = el('span', 'min-w-0 me-auto');
+      txt.append(el('span', 'fw-bold d-block text-break', info.title), el('span', 'small text-secondary d-block text-break', info.sub));
+      const bar = el('span', 'grp-entity-bar');
+      const fill = el('span');
+      fill.style.width = Math.round(done / p.members.length * 100) + '%';
+      bar.append(fill);
+      const cnt = el('span', 'grp-entity-count');
+      cnt.append(el('b', '', done + '/' + p.members.length), document.createTextNode(' ' + (task.group.unit || 'จุด')), bar);
+      sum.append(ic, txt, cnt);
+      if (over) sum.append(el('span', 'qm-over ms-2', 'เกินกำหนด ' + over));
+      det.append(sum);
+      const body = el('div', 'grp-entity-body');
+      if (info.account) body.append(actionButton('btn-sm btn-link link-accent px-0 mb-1', 'fa-diagram-project', 'ดูบัญชีนี้บนผังเส้นเงิน', () => {
+        Flow.accountId = info.account.accountId;
+        MoneyChart.selected.caseChart = info.account.accountId;
+        goCase('accounts', { stage: 'ST04' });
+      }));
+      const tableHost = el('div', 'grp-table');
+      body.append(tableHost);
+      const tkey = 'grp:' + task.group.key + ':' + p.key;
+      if (!Shell.tables[tkey] || Shell.tables[tkey].caseId !== AppNav.caseId) Shell.tables[tkey] = { caseId: AppNav.caseId, sort: 'status', dir: 1, filters: {}, q: '' };
+      dataTable(tableHost, {
+        state: Shell.tables[tkey], rows: p.members, empty: 'ยังไม่มีรายการ',
+        columns: [
+          { key: 'name', label: 'จุด / รายการ', wrap: true, get: m => m.taskName,
+            render: m => { const x = el('div', Cases.stageMember === m.taskId ? 'fw-bold text-accent' : ''); x.textContent = m.taskName; return x; } },
+          { key: 'who', label: 'ผู้รับผิดชอบ', filter: true, get: m => m.assigneeName || 'ยังไม่มอบหมาย' },
+          { key: 'due', label: 'กำหนด', get: m => m.dueDate || '', text: m => m.dueDate ? formatThaiDate(m.dueDate) : '-' },
+          { key: 'status', label: 'สถานะ', filter: true, get: m => statusOrder[m.status] === undefined ? 9 : statusOrder[m.status], text: m => m.status,
+            render: m => {
+              if (!m.canUpdate) return el('span', 'small', m.status);
+              const sel = el('select', 'form-select form-select-sm grp-status');
+              sel.setAttribute('aria-label', 'สถานะ ' + m.taskName);
+              statuses.forEach(st => sel.append(new Option(st, st)));
+              if (statuses.indexOf(m.status) === -1) sel.append(new Option(m.status, m.status));
+              sel.value = m.status;
+              sel.addEventListener('change', () => setMemberStatus(m, sel.value));
+              return sel;
+            } },
+          { key: 'open', label: '', noSort: true, render: m => {
+            const w = el('div', 'd-flex flex-wrap gap-1');
+            w.append(actionButton('btn-sm btn-outline-light', 'fa-up-right-from-square', 'รายละเอียด', () => openTaskForm(m)));
+            if (m.canUpdate && m.status === 'เสร็จสิ้น') w.append(actionButton('btn-sm btn-outline-warning', 'fa-person-walking-arrow-right', 'สั่งการอีกครั้ง', () => redispatchMember(m)));
+            return w;
+          } }
+        ],
+        onRow: m => openTaskForm(m)
+      });
+      det.append(body);
+      list.append(det);
+    });
+    box.append(list);
+    return box;
+  }
+
+  // สั่งการลงพื้นที่จุดเดิมอีกครั้ง: เปิดงานกลับเป็น "รอดำเนินการ" แล้วให้ตั้งผู้รับผิดชอบ/กำหนดใหม่ในหน้ารายละเอียด
+  async function redispatchMember(m) {
+    const ok = await Swal.fire({ icon: 'question', title: 'สั่งการลงพื้นที่อีกครั้ง?', text: m.taskName + ' — งานจะกลับเป็น "รอดำเนินการ" แล้วเปิดรายละเอียดให้ตั้งผู้รับผิดชอบ/กำหนดส่งใหม่',
+      showCancelButton: true, confirmButtonText: 'สั่งการอีกครั้ง', cancelButtonText: 'ยกเลิก' });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiSaveTask', { taskId: m.taskId, status: 'รอดำเนินการ' });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'สั่งการไม่สำเร็จ');
+      await loadCaseDetail();
+      const fresh = (Cases.detail.tasks || []).find(t => t.taskId === m.taskId);
+      if (fresh) openTaskForm(fresh);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function setMemberStatus(m, status) {
+    showLoader(true);
+    try {
+      const res = await callApi('apiSaveTask', { taskId: m.taskId, status: status });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'เปลี่ยนสถานะไม่สำเร็จ');
+      loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function renderStepWorkspace(task, host) {
+    if (task.isGroup) return renderGroupWorkspace(task, host);
+    if (task.isSection) return renderSectionWorkspace(task, host);
+    if (StepView.taskId !== task.taskId) {
+      StepView.picker.clear();
+      if (StepView.adding && StepView.adding.indexOf(task.taskId + '|') !== 0) StepView.adding = '';
+      if (StepView.fieldAdding !== task.taskId) StepView.fieldAdding = '';
+    }
+    StepView.taskId = task.taskId;
+    const evidence = (Cases.detail.stepEvidence || {})[task.playbookCode] || { lines: [] };
+    const action = task.action || '';
+    const body = [];
+    StepView.afterRender = null;
+
+    // หัวภารกิจ + สถานะ + ผู้รับผิดชอบ
+    const head = el('div', 'quest-head');
+    const title = el('div', 'min-w-0 me-auto');
+    title.append(el('h2', 'sheet-title mb-1', task.taskName));
+    const status = el('div', 'd-flex flex-wrap align-items-center gap-2');
+    const meta = taskMeta(task);
+    const chip = el('span', 'urgency-badge');
+    const icon = el('i', 'fas ' + meta.icon + ' me-1');
+    icon.style.color = toneVar(meta.color);
+    chip.append(icon, document.createTextNode(task.status));
+    status.append(chip, assigneeControl(task));
+    if (task.dueDate) status.append(el('span', 'small text-secondary', 'ครบกำหนด ' + formatThaiDate(task.dueDate)));
+    title.append(status);
+    head.append(title);
+    if (task.canManage || task.canUpdate) head.append(actionButton('btn-sm btn-outline-light', 'fa-sliders', 'สถานะ / รายละเอียด', () => openTaskForm(task, { fromStep: true })));
+    body.push(head);
+
+    if (task.status === 'รอขั้นก่อนหน้า' && task.blockedReason) {
+      const wait = el('div', 'app-notice mb-3');
+      wait.append(el('i', 'fas fa-hourglass-half me-2'), document.createTextNode(task.blockedReason + ' (เริ่มทำก่อนได้)'));
+      body.push(wait);
+    }
+    // ข้อมูลที่มีแล้ว — หน้าที่กรอกเป็นรายการ (บันทึก / IP / บุคคล / สถานที่): ยังไม่กรอก = ฟอร์มเปิดรอ · กรอกแล้ว = แถบละรายการ กดขยายแก้ได้ทันที
+    // หน้าอื่น (เอกสาร รายงาน บัญชี): แถบสรุปเดียว ไอคอน + ตัวเลข กดขยายดูรายละเอียด
+    const ownRecords = action.indexOf('bait:') === 0 || action.indexOf('ipreg:') === 0 || action === 'places' || action === 'persons' || action === 'network';
+    // งานทำรายงาน/หนังสือ: แสดงข้อมูลที่ต้องเติมเต็มรายการ (แบบหน้าออกรายงาน) + ฉบับที่ทำแล้ว + ปุ่มไปทำต่อที่หน้ารายงาน
+    const stepReportType = action.indexOf('report:') === 0 ? action.slice(7) : action === 'report' ? task.reportType || '' : '';
+    if (stepReportType && Cases.detail.canSeeBait) body.push(renderStepReportBox(task, stepReportType));
+    else if (!ownRecords) body.push(renderHaveBar(task, evidence, action, renderStepDetail(task, evidence, action)));
+    // หน้า WHOIS: เว็บไซต์ที่กรอกไว้ในหัวข้อ "เกี่ยวกับเว็บไซต์" + ลิงก์ตรวจ (รู้ทันทีว่าต้องตรวจโดเมนไหน)
+    if (action === 'bait:ตรวจสอบเว็บไซต์|whois' && Cases.detail.canSeeBait) body.push(renderSiteDomainsBox());
+    if (task.groupMembers && task.groupMembers.length) body.push(renderGroupTable(task));
+
+    // รายการบันทึกล่อเล่น/เว็บ/Phishing ของหัวข้อนี้ (แถบ = ข้อมูลที่มีแล้ว + แก้ไข) + ฟอร์มกรอกใหม่
+    if (action.indexOf('bait:') === 0 && Cases.detail.canSeeBait) {
+      const input = renderBaitStepInput(task, action, evidence);
+      if (input) body.push(input);
+    }
+    // วิเคราะห์บุคคลและสถานที่: ผังสถานะบัญชี + เครือข่าย (script_network.html) วาดหลังใส่หน้า
+    if (action === 'network' && Cases.detail.canSeeBait) {
+      body.push(renderNetMapBox());
+      const sec = el('section', 'sheet mb-3');
+      sec.id = 'networkSection';
+      const pane = el('div');
+      pane.id = 'networkPane';
+      sec.append(pane);
+      body.push(sec);
+      StepView.afterRender = () => { renderNetworkSection(); if (Net.scroll) { Net.scroll = false; setTimeout(netScrollIntoView, 300); } };
+    }
+    // งานบุคคล/สถานที่: รายการที่เกี่ยวข้อง + แก้/ลบ/เพิ่ม ในกล่องนี้เลย
+    // ด่าน 5 ใช้ตารางบุคคล/สถานที่ใต้หัวข้อ (กรองตามหัวข้อนี้) ไม่ทำรายการซ้ำ · ด่านอื่น/งานลงพื้นที่รายจุด = รายการในกล่องนี้
+    const inPeopleStage = stageOf(task.stageCode) === 'ST05' && (task.playbookCode || '').indexOf('FLD:') !== 0;
+    if ((action === 'places' || action === 'persons') && Cases.detail.canSeeBait && !inPeopleStage) body.push(renderInlineFieldList(action === 'persons' ? 'person' : 'place', task));
+    // ด่าน Phishing: ทะเบียน IP ของหัวข้อย่อย (ตรวจ ISP / หนังสือ / สถานที่ใช้งาน)
+    if (action.indexOf('ipreg:') === 0 && Cases.detail.canSeeBait) body.push(renderIpRegisterBox(task, action.slice(6)));
+
+    // อัปโหลดเอกสารในหน้านี้เลย (ภารกิจที่ต้องใช้เอกสาร) + คำแนะนำภาพที่ควรแนบติดช่องอัปโหลด
+    const holder = document.getElementById('stepFileHolder');
+    if (action.indexOf('docs:') === 0 && Cases.detail.caseData.isMember) {
+      StepView.category = action.slice(5);
+      const up = el('div', 'upload-box mb-3');
+      const label = el('label', 'form-label small fw-bold', 'เพิ่มเอกสาร (หมวด "' + StepView.category + '") — AI อ่านเป็นข้อความให้เอง');
+      label.htmlFor = 'stepFiles';
+      const photoList = PHOTO_GUIDE.step[task.playbookCode] || PHOTO_GUIDE.docs[StepView.category];
+      if (photoList) up.append(renderPhotoGuide(photoList, 'ควรแนบภาพ/ไฟล์อะไรในภารกิจนี้', !(evidence.lines && evidence.lines.length)), el('div', 'mb-2'));
+      const input = document.getElementById('stepFiles');
+      const list = document.getElementById('stepFileList');
+      const btn = actionButton('btn-accent btn-sm fw-bold mt-2' + (StepView.picker.items.length ? '' : ' d-none'), 'fa-cloud-arrow-up', 'อัปโหลดและให้ AI อ่าน', uploadStepFiles);
+      btn.id = 'stepUploadBtn';
+      input.classList.remove('d-none');
+      up.append(label, input, list, btn);
+      body.push(up);
+    } else {
+      holder.append(document.getElementById('stepFiles'), document.getElementById('stepFileList'));
+    }
+
+    // ปัญหาอุปสรรคของงานย่อยนี้ -> ส่งถึงผู้บังคับบัญชา (Module 7) — แถบเล็กท้ายหน้า
+    if (task.canUpdate || task.obstacle) body.push(renderObstacleBox(task));
+
+    // ปุ่มหลักของภารกิจนี้
+    const footer = el('div', 'quest-foot');
+    if (action.indexOf('bait:') === 0) {
+      // กรอก/แก้ไขในหน้านี้แล้ว ไม่มีปุ่มเปิดหน้าต่างแยก
+    } else if (action === 'register') {
+      footer.append(actionButton('btn-accent fw-bold', 'fa-table-list', 'เปิดทะเบียนบัญชี (ขอข้อมูล / ติดตามสถานะ)', () => goCase('register')));
+      if (Cases.detail.caseData.isMember) footer.append(actionButton('btn-outline-light', 'fa-envelope-open-text', 'ออกหนังสือขอข้อมูลธนาคาร', () => runFixAction('report:หนังสือขอข้อมูลบัญชีธนาคาร')));
+    } else if (stepReportType && Cases.detail.canSeeBait) {
+      // ปุ่มอยู่ในกล่องรายงานด้านบนแล้ว
+    } else if (action.indexOf('report:') === 0) {
+      const type = action.slice(7);
+      footer.append(actionButton('btn-accent fw-bold', 'fa-envelope-open-text', 'ไปทำ "' + type + '"', () => runFixAction(action)));
+    } else if (action === 'report') {
+      footer.append(actionButton('btn-accent fw-bold', 'fa-file-lines', 'ไปทำรายงาน' + (task.reportType ? ' "' + task.reportType + '"' : ''), () => goToReportFromStep(evidence, task.reportType)));
+    } else if (action === 'statement') {
+      if (Cases.detail.caseData.isMember) footer.append(actionButton('btn-accent fw-bold', 'fa-file-import', 'เพิ่มไฟล์ Statement จากธนาคาร', () => runFixAction('statement')));
+      footer.append(actionButton('btn-outline-light', 'fa-diagram-project', 'ดูผังเส้นทางการเงิน', () => goCase('accounts', { stage: 'ST04' })));
+    } else if (action === 'accounts') {
+      footer.append(actionButton('btn-outline-light', 'fa-diagram-project', 'ดูบนผังเส้นทางการเงิน', () => goCase('accounts', { stage: 'ST04' })));
+    } else if ((action === 'places' || action === 'persons') && stageOf(task.stageCode) === 'ST05') {
+      // ตารางอยู่ใต้หัวข้อนี้แล้ว
+    } else if (action === 'places' || action === 'persons') {
+      footer.append(actionButton('btn-accent fw-bold', action === 'places' ? 'fa-map-location-dot' : 'fa-user-group', action === 'places' ? 'ไปตารางสถานที่ (อัปเดตผลลงพื้นที่)' : 'ไปตารางบุคคล / นิติบุคคล', () => goCase(action)));
+    } else if (action === 'editCase') {
+      footer.append(actionButton('btn-accent fw-bold', 'fa-pen', 'แก้ไขข้อมูลคดี', () => runFixAction('editCase')));
+    }
+    const hasForm = body.some(n => n && n.matches && (n.matches('form.inline-form') || !!n.querySelector('form.inline-form')));
+    if (!hasForm && !task.autoClose && task.canUpdate && task.status !== 'เสร็จสิ้น' && task.status !== 'ยกเลิก') {
+      footer.append(actionButton('btn-outline-success', 'fa-check', 'ทำเสร็จแล้ว', () => markStepDone(task)));
+    }
+    // ภารกิจถัดไปในด่านเดียวกัน (มีฟอร์มอยู่แล้ว = ใช้ปุ่ม "บันทึกแล้วไปขั้นตอนถัดไป" ของฟอร์ม)
+    const tasks = stageTasks(Cases.stage).filter(t => t.status !== 'ยกเลิก');
+    const idx = tasks.findIndex(t => t.taskId === task.taskId);
+    if (!hasForm && idx >= 0 && idx < tasks.length - 1) {
+      const nextBtn = actionButton('btn-outline-light ms-auto', 'fa-arrow-right', 'ภารกิจถัดไป', () => goCase('stage', { stage: Cases.stage, task: tasks[idx + 1].taskId }));
+      footer.append(nextBtn);
+    }
+    if (footer.childNodes.length) body.push(footer);
+    host.replaceChildren(...body);
+    if (StepView.afterRender) { const fn = StepView.afterRender; StepView.afterRender = null; setTimeout(fn, 0); }
+  }
+
+  // งานแต่ละชนิด -> แสดงบุคคล/สถานที่กลุ่มไหน และปุ่มเพิ่มตั้งชนิดให้
+  const FIELD_STEP_SCOPE = {
+    H04: { types: ['จากการ Phishing / IP'], preset: 'จากการ Phishing / IP', title: 'จุดใช้งาน IP (จาก Phishing)' },
+    P02: { types: ['จุดกดเงิน ATM/ADM', 'สาขาธนาคาร / ถอนเงินสด'], preset: 'จุดกดเงิน ATM/ADM', title: 'จุดกดเงิน / สาขา' },
+    L01: { types: ['ที่พัก / ที่อยู่ผู้ต้องหา', 'ที่ทำการ / บริษัท'], preset: 'ที่พัก / ที่อยู่ผู้ต้องหา', title: 'ที่พัก / ที่ทำการ' },
+    M02: { roles: ['นิติบุคคล / บริษัท', 'กรรมการบริษัท'], preset: 'นิติบุคคล / บริษัท', title: 'นิติบุคคล / กรรมการ' }
+  };
+
+  function renderInlineFieldList(kind, task) {
+    const isPerson = kind === 'person';
+    const code = task.playbookCode || '';
+    const fld = code.indexOf('FLD:') === 0 ? code.split(':')[1] : '';
+    const scope = FIELD_STEP_SCOPE[code] || {};
+    const box = el('div', 'rec-list mb-3');
+    box.append(el('div', 'small text-secondary', 'กำลังโหลด...'));
+    const canEdit = Cases.detail.caseData.isMember;
+    // ข้อมูลบุคคล ↔ บัญชี ↔ สถานที่ เชื่อมกันหมด: กรอกครบในหน้าเดียวที่ผังเส้นเงิน (ผังเครือข่ายใต้ผังเงิน)
+    const toNet = el('button', 'net-jump');
+    toNet.type = 'button';
+    toNet.append(el('i', 'fas fa-diagram-project'), el('span', 'me-auto text-start', 'วิเคราะห์บุคคลและสถานที่ — ผังสถานะบัญชี + เครือข่าย เห็นบัญชี ผู้ถือ และสถานที่พร้อมกัน'), el('i', 'fas fa-arrow-right'));
+    toNet.addEventListener('click', goNetwork);
+    ensureFieldData().then(d => {
+      let items = isPerson ? d.persons : d.places;
+      if (fld) items = items.filter(x => (isPerson ? x.personId : x.placeId) === fld);
+      else if (scope.types) items = items.filter(x => scope.types.includes(x.type));
+      else if (scope.roles) items = items.filter(x => scope.roles.includes(x.role));
+      const adding = canEdit && !fld && (!items.length || StepView.fieldAdding === task.taskId);
+      // ฟอร์มใช้ id ตายตัว: เพิ่มใหม่ = หุบแถบที่เปิดอยู่
+      if (adding) items.forEach(x => { StepView.rec[fieldRecKey(kind, x)] = false; });
+      const nodes = items.map(x => fieldRecordBar(kind, x, canEdit));
+      if (adding) {
+        const f = el('div', 'inline-form rec-new');
+        f.dataset.recGroup = 'field';
+        nodes.push(f);
+        if (isPerson) openFieldForm('person', null, '', scope.preset ? { role: scope.preset, accountIds: [] } : null, f);
+        else openFieldForm('place', null, scope.preset || '', null, f);
+      } else if (canEdit && !fld) {
+        nodes.push(actionButton('btn-sm btn-outline-light align-self-start', 'fa-plus', 'เพิ่ม', () => { StepView.fieldAdding = task.taskId; refreshStepWorkspace(); }));
+      }
+      if (!nodes.length) nodes.push(el('div', 'small text-secondary', 'ยังไม่มีรายการ'));
+      box.replaceChildren(toNet, ...nodes);
+    }).catch(e => box.replaceChildren(el('div', 'small text-danger', e && e.message ? e.message : String(e))));
+    return box;
+  }
+
+  function fieldRecKey(kind, x) { return kind + ':' + (kind === 'person' ? x.personId : x.placeId); }
+
+  function fieldRecordBar(kind, x, canEdit) {
+    const isPerson = kind === 'person';
+    const chips = isPerson
+      ? [recChip('fa-id-badge', x.role || '-', 'บทบาท'), x.warrantStatus ? recChip('fa-gavel', x.warrantStatus, 'หมายจับ') : null]
+      : [recChip('fa-tag', x.type || '-', 'ประเภท'), recChip('fa-magnifying-glass', x.status || '-', 'สถานะการตรวจสอบ', x.status === 'ยังไม่ตรวจ' ? 'warn' : '')];
+    return recordBar({ key: fieldRecKey(kind, x), group: 'field', icon: isPerson ? (PERSON_ICON[x.role] || 'fa-user') : (PLACE_ICON[x.type] || 'fa-location-dot'),
+      title: isPerson ? x.fullName : x.name, chips, build: () => {
+        const host = el('div');
+        if (!canEdit) {
+          [x.address, x.detail].filter(Boolean).forEach(t => host.append(el('div', 'small text-break mb-1', t)));
+          if (!host.childNodes.length) host.append(el('div', 'small text-secondary', 'ไม่มีรายละเอียด'));
+          return host;
+        }
+        const keep = Field.keepTyped && Field.keepTyped.key === fieldRecKey(kind, x) ? Field.keepTyped.typed : null;
+        Field.keepTyped = null;
+        openFieldForm(kind, keep ? Object.assign({}, x, keep, isPerson ? { personId: x.personId } : { placeId: x.placeId }) : x, '', null, host);
+        return host;
+      } });
+  }
+
+  async function deleteInlineField(kind, x) {
+    const isPerson = kind === 'person';
+    const ok = await Swal.fire({ icon: 'warning', title: 'ลบ' + (isPerson ? 'บุคคล' : 'สถานที่') + 'นี้?', text: isPerson ? x.fullName : x.name,
+      showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b', focusCancel: true });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi(isPerson ? 'apiDeletePerson' : 'apiDeletePlace', Cases.detail.caseData.caseId, isPerson ? x.personId : x.placeId);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'ลบไม่สำเร็จ');
+      Field.data = null;
+      loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // แถบงาน "วิเคราะห์เส้นเงิน" บนหน้าผังเส้นเงิน: สถานะ · ได้ข้อมูล X/Y บัญชี · ผู้รับผิดชอบ · ภารกิจถัดไป
+  function renderMoneyTaskBar() {
+    const host = document.getElementById('moneyTaskBar');
+    if (!host) return;
+    const task = (Cases.detail.tasks || []).find(t => t.playbookCode === 'M01' && t.status !== 'ยกเลิก');
+    if (!task) return host.replaceChildren();
+    const ev = (Cases.detail.stepEvidence || {}).M01 || {};
+    const bar = el('section', 'sheet mb-3 money-task');
+    const head = el('div', 'quest-head');
+    const title = el('div', 'min-w-0 me-auto');
+    title.append(el('h2', 'sheet-title mb-1', task.taskName + (ev.badge ? ' · ' + ev.badge : '')));
+    const status = el('div', 'd-flex flex-wrap align-items-center gap-2');
+    const meta = taskMeta(task);
+    const chip = el('span', 'urgency-badge');
+    const icon = el('i', 'fas ' + meta.icon + ' me-1');
+    icon.style.color = toneVar(meta.color);
+    chip.append(icon, document.createTextNode(task.status));
+    status.append(chip, assigneeControl(task));
+    if (task.dueDate) status.append(el('span', 'small text-secondary', 'ครบกำหนด ' + formatThaiDate(task.dueDate)));
+    if (ev.lines && ev.lines[0]) status.append(el('span', 'small text-secondary', ev.lines[0]));
+    title.append(status);
+    head.append(title);
+    if (task.canManage || task.canUpdate) head.append(actionButton('btn-sm btn-outline-light', 'fa-sliders', 'สถานะ / รายละเอียด', () => openTaskForm(task)));
+    if (Cases.detail.caseData.isMember) head.append(actionButton('btn-sm btn-outline-light', 'fa-envelope-open-text', 'ออกหนังสือขอข้อมูลธนาคาร', () => runFixAction('report:หนังสือขอข้อมูลบัญชีธนาคาร')));
+    const tasks = stageTasks('ST04').filter(t => t.status !== 'ยกเลิก');
+    const idx = tasks.findIndex(t => t.taskId === task.taskId);
+    if (idx >= 0 && idx < tasks.length - 1) head.append(actionButton('btn-sm btn-outline-light', 'fa-arrow-right', 'ภารกิจถัดไป', () => goCase('stage', { stage: 'ST04', task: tasks[idx + 1].taskId })));
+    bar.append(head);
+    host.replaceChildren(bar);
+  }
+
+  // ชื่อผู้รับผิดชอบในหน้า เปลี่ยนได้โดยแอดมิน/หัวหน้าคดี (เหมือน OnePolice)
+  function assigneeControl(task) {
+    const caseData = Cases.detail.caseData;
+    const canAssign = Cases.me.isAdmin || caseData.leadId === Cases.me.userId;
+    if (!canAssign) return el('span', 'small text-secondary', 'ผู้รับผิดชอบ: ' + (task.assigneeName || 'ยังไม่มอบหมาย'));
+    const wrap = el('span', 'assignee-inline');
+    wrap.append(el('i', 'fas fa-user-pen'));
+    const select = el('select', 'form-select form-select-sm');
+    select.setAttribute('aria-label', 'ผู้รับผิดชอบ');
+    const users = assignableUsers(caseData);
+    select.append(new Option('ยังไม่มอบหมาย', ''));
+    users.forEach(u => select.append(new Option(u.name, u.userId)));
+    if (task.assigneeId && !users.some(u => u.userId === task.assigneeId)) select.append(new Option(task.assigneeName || task.assigneeId, task.assigneeId));
+    select.value = task.assigneeId || '';
+    select.addEventListener('change', () => inlineReassign(task, select.value));
+    wrap.append(select);
+    return wrap;
+  }
+
+  async function inlineReassign(task, assigneeId) {
+    showLoader(true);
+    try {
+      const result = await callApi('apiSaveTask', {
+        taskId: task.taskId, taskName: task.taskName, stageCode: task.stageCode || '',
+        track: task.track || '', priority: task.priority || '', dueDate: task.dueDate || '', assigneeId: assigneeId
+      });
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'เปลี่ยนผู้รับผิดชอบไม่สำเร็จ');
+      loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // ช่องกรอกของภารกิจบันทึกล่อเล่น/ตรวจเว็บ/Phishing:
+  // ยังไม่มีข้อมูล -> เปิดฟอร์มให้เลย · มีแล้ว -> ซ่อนฟอร์ม เหลือปุ่ม "แก้ไข" (ชนิดรายการเดียว) หรือ "+ เพิ่มอีกรายการ"
+  // แถบรายการ: บรรทัดเดียว (ไอคอน + ชื่อสั้น + ป้ายตัวเลข) กดขยาย = ข้อมูลเดิมในฟอร์ม แก้แล้วบันทึกได้ทันที
+  // o: { key, icon, title, mono, chips, build, defaultOpen, group } · group = เปิดได้ทีละแถบ (ฟอร์มที่ใช้ id ตายตัว)
+  function recChip(icon, text, title, tone) {
+    const c = el('span', 'have-chip' + (tone ? ' is-' + tone : ''));
+    if (icon) c.append(el('i', 'fas ' + icon));
+    c.append(document.createTextNode(text));
+    if (title) { c.title = title; c.setAttribute('aria-label', title); }
+    return c;
+  }
+
+  function recordBar(o) {
+    const box = el('details', 'rec-bar');
+    box.dataset.recKey = o.key;
+    if (o.group) box.dataset.recGroup = o.group;
+    const sum = el('summary', 'rec-head');
+    const t = el('span', 'rec-title' + (o.mono ? ' font-monospace' : ''));
+    t.append(el('i', 'fas ' + (o.icon || 'fa-file')), el('span', 'text-truncate', o.title));
+    sum.append(t, ...(o.chips || []).filter(Boolean));
+    const body = el('div', 'rec-body');
+    box.append(sum, body);
+    let built = false;
+    const build = () => { if (!built) { built = true; body.replaceChildren(o.build()); } };
+    box.clearBody = () => { body.replaceChildren(); built = false; };
+    box.addEventListener('toggle', () => {
+      StepView.rec[o.key] = box.open;
+      if (box.open) {
+        if (o.group) {
+          document.querySelectorAll('details.rec-bar[data-rec-group="' + o.group + '"]').forEach(d => {
+            if (d !== box && d.open) { d.open = false; StepView.rec[d.dataset.recKey] = false; if (d.clearBody) d.clearBody(); }
+          });
+          document.querySelectorAll('.rec-new[data-rec-group="' + o.group + '"]').forEach(n => n.remove());
+          StepView.fieldAdding = '';
+        }
+        build();
+      } else if (o.group) box.clearBody();
+    });
+    const st = StepView.rec[o.key];
+    if (st === undefined ? !!o.defaultOpen : st) { box.open = true; build(); }
+    return box;
+  }
+
+  // บันทึกแล้ว = หุบแถบของรายการนั้น (เห็นสรุปที่อัปเดตแล้ว)
+  function recCloseFor(id) {
+    Object.keys(StepView.rec).forEach(k => { if (k.split(/[:|]/).includes(id)) StepView.rec[k] = false; });
+  }
+
+  // แถบ "ข้อมูลที่มีแล้ว" ของหน้าที่ไม่ได้กรอกเป็นรายการ (เอกสาร / รายงาน / บัญชี / สรุป)
+  function renderHaveBar(task, evidence, action, detail) {
+    const ev = evidence || {};
+    const lines = ev.lines || [];
+    const chips = [];
+    if ((ev.docIds || []).length) chips.push(recChip('fa-file', String(ev.docIds.length), 'เอกสาร ' + ev.docIds.length + ' ไฟล์'));
+    if ((ev.reportIds || []).length) chips.push(recChip('fa-file-lines', String(ev.reportIds.length), 'รายงาน ' + ev.reportIds.length + ' ฉบับ'));
+    if (ev.badge) chips.push(recChip('fa-chart-simple', ev.badge, ev.badge, ev.pct >= 100 ? 'ok' : ev.pct ? 'part' : ''));
+    if (!chips.length && lines.length) chips.push(recChip('fa-list-ul', String(lines.length), 'สรุป ' + lines.length + ' ข้อ'));
+    if (!chips.length && detail) chips.push(recChip('fa-check', 'มีข้อมูล', 'มีข้อมูลแล้ว', 'ok'));
+    if (!chips.length && !detail) {
+      const box = el('div', 'have-bar mb-3');
+      const sum = el('div', 'rec-head');
+      const t = el('span', 'rec-title');
+      t.append(el('i', 'fas fa-folder-open'), el('span', '', 'ข้อมูลที่มีแล้ว'));
+      sum.append(t, recChip('fa-circle-minus', 'ยังไม่มี', 'ยังไม่มีข้อมูล', 'warn'));
+      box.append(sum);
+      return box;
+    }
+    const bar = recordBar({ key: 'have:' + task.taskId, icon: 'fa-folder-open', title: 'ข้อมูลที่มีแล้ว', chips, build: () => {
+      const w = el('div');
+      if (lines.length) {
+        const ls = el('div', 'evidence-lines mb-2');
+        lines.forEach(line => ls.append(el('div', 'small', '• ' + line)));
+        w.append(ls);
+      }
+      if (detail) w.append(detail);
+      return w;
+    } });
+    bar.classList.add('mb-3');
+    return bar;
+  }
+
+  // หน้าหัวข้อย่อยของบันทึกล่อเล่น/เว็บ/Phishing: ยังไม่เคยกรอก = ฟอร์มเปิดรอ · กรอกแล้ว = แถบละรายการ (กดขยาย = แก้ได้เลย) + ปุ่ม "+ เพิ่ม"
+  function renderBaitStepInput(task, action, evidence) {
+    const [type, hint] = action.slice(5).split('|');
+    const scope = BAIT_SECTION_SCOPE[hint] || null;
+    const single = SINGLE_BAIT_TYPES.includes(type);
+    const canAdd = Cases.detail.caseData.isMember && task.status !== 'ยกเลิก';
+    const events = single
+      ? Cases.detail.baitEvents.filter(x => x.eventType === type).slice(-1)
+      : Cases.detail.baitEvents.filter(e => (evidence.eventIds || []).includes(e.eventId));
+    if (single && canAdd) {
+      const latest = events[0];
+      if (!latest) return renderInlineBaitForm(type, hint, task, null);
+      if (latest.canManage && scope && !baitScopeFilled(latest, type, scope)) return renderInlineBaitForm(type, hint, task, latest);
+    }
+    const wrap = el('div', 'rec-list mb-3');
+    events.forEach(e => wrap.append(baitRecordBar(e, hint, scope, task)));
+    if (canAdd && !single) {
+      if (StepView.adding === task.taskId + '|' + type || !events.length) wrap.append(renderInlineBaitForm(type, hint, task, null));
+      else wrap.append(actionButton('btn-sm btn-outline-light align-self-start', 'fa-plus', 'เพิ่ม', () => { StepView.adding = task.taskId + '|' + type; refreshStepWorkspace(); }));
+    }
+    return wrap.childNodes.length ? wrap : null;
+  }
+
+  function baitRecordBar(e, hint, scope, task) {
+    const def = BAIT_EXTRA[e.eventType] || {};
+    const meta = BAIT_META[e.eventType] || BAIT_META['อื่นๆ'];
+    const x = e.extra || {};
+    const single = SINGLE_BAIT_TYPES.includes(e.eventType);
+    const secs = def.sections ? def.sections.filter(sc => !scope || scope.includes(sc.key)) : [];
+    const keys = secs.flatMap(sc => sc.fields.map(f => f.key));
+    const filled = keys.filter(k => extraFilled(x[k])).length;
+    const pics = (e.attachments || []).filter(a => !scope || scope.includes(String(a.slot || '').split('.')[0])).length;
+    const isPhish = e.eventType === PHISH_TYPE;
+    const title = isPhish ? (e.refNo || 'IP ?') + (x.port ? ':' + x.port : '') : single && secs.length ? secs.map(sc => sc.title).join(' · ') : e.eventType;
+    const chips = [];
+    if (!single && e.eventAt) chips.push(recChip('fa-clock', formatThaiDate(String(e.eventAt).slice(0, 10)), formatThaiDateTime(e.eventAt)));
+    if (keys.length) chips.push(recChip('fa-pen-to-square', filled + '/' + keys.length, 'กรอกแล้ว ' + filled + ' จาก ' + keys.length + ' ช่อง', filled === keys.length ? 'ok' : filled ? 'part' : 'warn'));
+    chips.push(recChip('fa-image', String(pics), 'ภาพ ' + pics + ' ภาพ', pics ? '' : 'warn'));
+    if (e.amount) chips.push(recChip('fa-baht-sign', formatBaht(e.amount).replace(' บาท', ''), 'จำนวนเงิน ' + formatBaht(e.amount)));
+    if (isPhish) chips.push(x.isp ? recChip('fa-network-wired', x.isp, 'ผู้ให้บริการ', 'ok') : recChip('fa-network-wired', '?', 'ยังไม่ตรวจ ISP', 'warn'));
+    chips.push(recChip('', e.eventId, 'รหัสรายการ', 'id'));
+    const canEdit = e.canManage && Cases.detail.caseData.isMember;
+    return recordBar({ key: 'bait:' + e.eventId + '|' + (hint || ''), icon: meta.icon, title, mono: isPhish, chips,
+      build: () => canEdit ? renderInlineBaitForm(e.eventType, hint, task, e, { inBar: true }) : renderBaitItem(e, scope, hint) });
+  }
+
+  // ฟอร์มกรอกในหน้า (เพิ่มใหม่ / แก้ไขรายการเดิม): หัวข้อละกรอบสี + แผนภาพหัวข้อด้านบน + ช่องภาพในแต่ละหัวข้อ (กล่อง "+ เพิ่มรูป")
+  function renderInlineBaitForm(type, hint, task, editEvent, opts) {
+    const inBar = !!(opts && opts.inBar);
+    const meta = BAIT_META[type] || BAIT_META['อื่นๆ'];
+    const def = BAIT_EXTRA[type] || {};
+    const e = editEvent || null;
+    const box = el('form', 'inline-form bait-form mb-3');
+    box.dataset.bait = type;
+    if (inBar) box.classList.add('is-in-bar');
+
+    // ภารกิจที่มีหลายชนิด: เลือกชนิดก่อนกรอก
+    const types = BAIT_STEP_TYPES[task.playbookCode];
+    if (types && !e) {
+      const pick = el('div', 'btn-group btn-group-sm flex-wrap mb-2');
+      types.forEach((t, i) => {
+        const id = 'ibType' + i;
+        const r = Object.assign(el('input', 'btn-check'), { type: 'radio', name: 'ibType', id: id, checked: t === type });
+        const lb = el('label', 'btn btn-outline-primary');
+        lb.htmlFor = id;
+        lb.append(el('i', 'fas ' + (BAIT_META[t] || BAIT_META['อื่นๆ']).icon + ' me-1'), document.createTextNode(t));
+        r.addEventListener('change', () => { StepView.adding = task.taskId + '|' + t; refreshStepWorkspace(); });
+        pick.append(r, lb);
+      });
+      box.append(pick);
+    }
+
+    const field = (label, node, wide) => { const f = el('label', 'inline-field' + (wide ? ' is-wide' : '')); f.append(el('span', 'small fw-bold', label), node); return f; };
+    const inp = (ph, type2) => Object.assign(el('input', 'form-control form-control-sm'), { type: type2 || 'text', placeholder: ph || '' });
+
+    // หัวข้อ: ชนิดที่แบ่งหมวด = ตามหมวด · ชนิดอื่น = หัวข้อเดียว "ข้อมูลรายการ" (+ หมายเหตุ)
+    const extra = baitExtraParts(type, e ? e.extra : null, true);
+    const secDefs = def.sections
+      ? extra.parts.map(p => ({ key: p.key, title: p.title, icon: p.icon, hint: p.hint, part: p }))
+      : [{ key: 'main', title: 'ข้อมูล "' + type + '"', icon: meta.icon, part: extra.parts[0] || null }];
+    const baseKey = def.baseIn || secDefs[0].key;
+    const scope = def.sections ? BAIT_SECTION_SCOPE[hint] || null : null;
+    const shownDefs = scope ? secDefs.filter(d => scope.includes(d.key)) : secDefs;
+    const showBase = shownDefs.some(d => d.key === baseKey);
+    const slotsDef = baitPhotoSlotsOf(type);
+    const photoKeys = Object.keys(slotsDef);
+    const atts = e ? e.attachments : [];
+    const secOfAtt = a => String(a.slot || '').split('.')[0];
+    const globalFirst = (secDefs.find(d => slotsDef[d.key]) || secDefs[0]).key;
+    // ภาพที่ไม่ระบุหมวด แสดงในหมวดแรกของรายการ (เฉพาะหน้าที่มีหมวดนั้น)
+    const homeless = shownDefs.some(d => d.key === globalFirst) ? atts.filter(a => !secDefs.some(d => d.key === secOfAtt(a) && slotsDef[d.key])) : [];
+    const firstPhotoSec = (shownDefs.find(d => slotsDef[d.key]) || shownDefs[0]).key;
+    const canDelete = att => Cases.me.isAdmin || Cases.detail.caseData.leadId === Cases.me.userId || att.uploadedById === Cases.me.userId;
+
+    // ช่องพื้นฐาน (วันเวลา จำนวนเงิน บัญชี เลขอ้างอิง) อยู่ในหัวข้อ baseKey
+    const atInput = inp('', 'datetime-local');
+    atInput.value = e ? e.eventAt : nowLocalInput();
+    const fields = {};
+    const baseGrid = el('div', 'inline-form-grid mb-2');
+    baseGrid.append(field(def.atLabel || 'วันเวลา *', atInput));
+    if (meta.fields.includes('amount')) { fields.amount = inp('0', 'number'); baseGrid.append(field(meta.amountLabel || 'จำนวนเงิน (บาท)', fields.amount)); }
+    if (meta.fields.includes('game')) { fields.game = inp('เช่น บาคาร่า ห้อง A'); baseGrid.append(field('เกม / ห้อง', fields.game)); }
+    if (meta.fields.includes('account')) {
+      const bank = el('select', 'form-select form-select-sm');
+      bank.append(new Option('— ธนาคาร —', ''));
+      Cases.lookups.banks.forEach(b => bank.append(new Option(b.abbr + ' — ' + b.name, b.abbr)));
+      if (e && e.bank && !Cases.lookups.banks.some(b => b.abbr === e.bank)) bank.append(new Option(e.bank, e.bank));
+      fields.bank = bank;
+      fields.accountNo = inp('เลขบัญชี');
+      fields.accountName = inp('ชื่อบัญชี');
+      baseGrid.append(field(meta.accountLabel || 'บัญชี', bank), field('เลขบัญชี', fields.accountNo), field('ชื่อบัญชี', fields.accountName));
+    }
+    if (meta.fields.includes('ref')) { fields.ref = inp(meta.refLabel || ''); baseGrid.append(field(meta.refLabel || 'เลขอ้างอิง', fields.ref)); }
+    if (e) {
+      if (fields.amount && e.amount !== null && e.amount !== undefined) fields.amount.value = e.amount;
+      if (fields.game) fields.game.value = e.game || '';
+      if (fields.bank) fields.bank.value = e.bank || '';
+      if (fields.accountNo) fields.accountNo.value = e.accountNo || '';
+      if (fields.accountName) fields.accountName.value = e.accountName || '';
+      if (fields.ref) fields.ref.value = e.refNo || '';
+    }
+    // Phishing: ช่องทางที่ส่งเติมจาก LINE แอดมินที่บันทึกในหน้าตรวจเว็บ
+    if (!e && type === 'Phishing (ได้ IP)') {
+      const site = Cases.detail.baitEvents.find(x => x.eventType === 'ตรวจสอบเว็บไซต์' && x.extra && x.extra.adminLine);
+      const ch = extra.parts[0] && extra.parts[0].node.querySelector('input');
+      if (site && ch && !ch.value) ch.value = 'LINE แอดมิน ' + site.extra.adminLine;
+    }
+    const baseInputs = [atInput].concat(Object.keys(fields).map(k => fields[k]));
+
+    const detail = el('textarea', 'form-control form-control-sm');
+    detail.rows = 2;
+    detail.placeholder = def.sections ? 'สิ่งที่ไม่มีช่องให้กรอกด้านบน' : 'รายละเอียด / สิ่งที่พบ';
+    detail.value = e ? e.detail || '' : '';
+
+    let map = null;
+    const refresh = () => { if (map) map.refresh(); };
+    const sections = [];
+    const grids = [];
+    shownDefs.forEach((d, i) => {
+      const sec = formSection(d, scope ? secDefs.indexOf(d) : i);
+      if (d.key === baseKey) sec.body.append(baseGrid);
+      if (d.hint) sec.body.append(el('div', 'small text-secondary mb-1', d.hint));
+      if (d.part) sec.body.append(d.part.node);
+      if (!def.sections) sec.body.append(field('รายละเอียด', detail, true));
+      let grid = null;
+      if (slotsDef[d.key] || d.key === firstPhotoSec) {
+        const existing = atts.filter(a => secOfAtt(a) === d.key && slotsDef[d.key]).concat(d.key === firstPhotoSec ? homeless : []);
+        grid = photoSlotGrid({ key: photoKeys.includes(d.key) ? d.key : photoKeys[0], slots: slotsDef[d.key] || [], existing,
+          onDelete: att => deleteInlinePhoto(att), canDelete, onChange: refresh });
+        const ph = el('div', 'form-sec-photos');
+        ph.append(el('div', 'small fw-bold mb-1', 'ภาพประกอบหัวข้อนี้'), grid.node);
+        sec.body.append(ph);
+        grids.push(grid);
+      }
+      sections.push({ sec, part: d.part, grid, base: d.key === baseKey });
+    });
+    // หมายเหตุพิมพ์ต่อท้ายในหัวข้อที่มีวันเวลา (ไม่แยกเป็นหัวข้อของตัวเอง)
+    if (def.sections && showBase) {
+      const baseSec = sections.find(x => x.base);
+      if (baseSec) {
+        const f = field(def.detailLabel || 'หมายเหตุ', detail, true);
+        f.classList.add('mt-2');
+        const photos = baseSec.sec.body.querySelector('.form-sec-photos');
+        if (photos) baseSec.sec.body.insertBefore(f, photos); else baseSec.sec.body.append(f);
+      }
+    }
+
+    // สถานะของแต่ละหัวข้อ: ข้อมูลที่กรอก / ภาพในช่องที่มีชื่อ (+ ภาพเพิ่มเติม)
+    const status = s => {
+      if (s.note) return detail.value.trim() ? { text: 'มีหมายเหตุ', state: 'done' } : { text: 'ไม่บังคับ', state: 'todo' };
+      let filled = s.part ? s.part.filled() : 0;
+      let total = s.part ? s.part.keys.length : 0;
+      if (s.base) { total += baseInputs.length; filled += baseInputs.filter(x => String(x.value || '').trim()).length; }
+      if (!s.part && !s.base) { total += 1; filled += detail.value.trim() ? 1 : 0; }
+      const c = s.grid ? s.grid.count() : { filled: 0, total: 0, extra: 0 };
+      const text = 'ข้อมูล ' + filled + '/' + total + (s.grid ? ' · ภาพ ' + c.filled + '/' + c.total + (c.extra ? ' +' + c.extra : '') : '');
+      const all = filled + c.filled + c.extra, need = total + c.total;
+      return { text, state: all >= need && need ? 'done' : all ? 'part' : 'todo' };
+    };
+    const firstHead = !inBar && sections[0] && sections[0].sec.node.querySelector('.form-sec-head');
+    if (firstHead) {
+      const tag = el('span', 'form-sec-tag');
+      tag.append(el('i', 'fas ' + (e ? 'fa-pen' : 'fa-plus') + ' me-1'), document.createTextNode(e ? e.eventId : 'ใหม่'));
+      tag.title = e ? 'กรอกต่อในรายการ ' + e.eventId : 'รายการใหม่';
+      firstHead.insertBefore(tag, firstHead.querySelector('.form-sec-count'));
+    }
+    map = formSectionMap(sections.map(s => ({ sec: s.sec, status: () => status(s) })));
+    if (sections.length > 1) box.append(map.node);   // หน้าเดียวหัวข้อเดียว: แผนภาพอยู่ที่แถบหัวข้อย่อยของด่านแล้ว
+    sections.forEach(s => box.append(s.sec.node));
+    box.addEventListener('input', refresh);
+    box.addEventListener('change', refresh);
+
+    const tips = el('details', 'photo-guide mt-2');
+    const tipSum = el('summary', 'small fw-bold');
+    tipSum.append(el('i', 'fas fa-lightbulb me-2 text-accent'), document.createTextNode('เคล็ดลับให้ภาพใช้เป็นหลักฐานได้'));
+    tips.append(tipSum);
+    PHOTO_TIPS.forEach(t => tips.append(el('div', 'small', '• ' + t)));
+    box.append(tips);
+
+    const btns = el('div', 'd-flex flex-wrap gap-2 mt-2');
+    const saveBtn = actionButton('btn-accent fw-bold', 'fa-floppy-disk', 'บันทึก', null);
+    saveBtn.type = 'submit';
+    btns.append(saveBtn);
+    const tasks = stageTasks(Cases.stage).filter(t => t.status !== 'ยกเลิก');
+    const idx = tasks.findIndex(t => t.taskId === task.taskId);
+    const nextBtn = idx >= 0 && idx < tasks.length - 1 ? actionButton('btn-outline-light', 'fa-arrow-right', 'บันทึกแล้วไปขั้นตอนถัดไป', null) : null;
+    if (nextBtn) { nextBtn.type = 'button'; btns.append(nextBtn); }
+    const hasEvents = Cases.detail.baitEvents.some(x => x.eventType === type);
+    if (inBar || (!e && hasEvents && StepView.adding)) {
+      const cancel = actionButton('btn-link text-secondary', '', inBar ? 'หุบ' : 'ยกเลิก', () => {
+        const bar = box.closest('details.rec-bar');
+        if (bar) { bar.open = false; return; }
+        StepView.adding = '';
+        refreshStepWorkspace();
+      });
+      cancel.type = 'button';
+      btns.append(cancel);
+    }
+    if (e) {
+      const del = actionButton('btn-outline-danger ms-auto', 'fa-trash', 'ลบรายการนี้', () => deleteBaitEvent(e, false));
+      del.type = 'button';
+      btns.append(del);
+    }
+    box.append(btns);
+
+    const submit = goNext => submitInlineBait(type, { at: atInput, detail: detail, fields: fields, extra: extra, grids: grids, eventId: e ? e.eventId : '' }, task, goNext);
+    box.addEventListener('submit', ev => { ev.preventDefault(); submit(false); });
+    if (nextBtn) nextBtn.addEventListener('click', () => submit(true));
+    return box;
+  }
+
+  // ลบภาพที่แนบแล้วจากช่องภาพ (ยืนยันก่อน — ไฟล์จริงยังอยู่ใน Drive)
+  async function deleteInlinePhoto(att) {
+    const ok = await Swal.fire({ icon: 'warning', title: 'ลบภาพนี้?', text: att.fileName + ' (ไฟล์จริงยังเก็บใน Drive กู้คืนได้)',
+      showCancelButton: true, confirmButtonText: 'ลบภาพ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b', focusCancel: true });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiDeleteAttachment', att.attachmentId);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'ลบภาพไม่สำเร็จ');
+      await loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function submitInlineBait(type, dom, task, goNext) {
+    if (!dom.at.value) return Swal.fire({ icon: 'warning', title: 'กรุณาระบุวันเวลา' });
+    const big = dom.grids.map(g => g.tooBig()).find(Boolean);
+    if (big) return Swal.fire({ icon: 'warning', title: 'ไฟล์ใหญ่เกิน 10 MB', text: big.file.name });
+    const photos = [].concat(...dom.grids.map(g => g.items()));
+    const f = dom.fields;
+    const form = {
+      caseId: Cases.detail.caseData.caseId, eventId: dom.eventId || '', eventType: type, eventAt: dom.at.value,
+      amount: f.amount ? f.amount.value : '', game: f.game ? f.game.value : '',
+      bank: f.bank ? f.bank.value : '', accountNo: f.accountNo ? f.accountNo.value : '', accountName: f.accountName ? f.accountName.value : '',
+      refNo: f.ref ? f.ref.value : '', detail: dom.detail.value, extra: dom.extra ? dom.extra.read() : null
+    };
+    showLoader(true);
+    try {
+      const result = await callApi('apiSaveBaitEvent', form);
+      if (!result || !result.success) { showLoader(false); return showApiError(result, 'บันทึกไม่สำเร็จ'); }
+      const failed = [];
+      for (const p of photos) {
+        const up = await callApi('apiUploadAttachment', { caseId: form.caseId, refType: 'BAIT_EVENT', refId: result.eventId, slot: p.slot,
+          fileName: p.file.name, mimeType: p.file.type || 'image/jpeg', base64: await readFileBase64(p.file) });
+        if (!up || !up.success) failed.push(p.file.name);
+      }
+      showLoader(false);
+      if (dom.eventId) recCloseFor(dom.eventId);
+      StepView.adding = '';
+      Swal.fire({ toast: true, position: 'top', icon: failed.length ? 'warning' : 'success', timer: 1800, showConfirmButton: false,
+        title: failed.length ? 'บันทึกแล้ว แต่แนบภาพไม่สำเร็จ: ' + failed.join(', ') : (dom.eventId ? 'แก้ไข "' : 'บันทึก "') + type + '" แล้ว' + (photos.length ? ' · ภาพ ' + photos.length + ' รูป' : '') });
+      if (goNext) {
+        const tasks = stageTasks(Cases.stage).filter(t => t.status !== 'ยกเลิก');
+        const idx = tasks.findIndex(t => t.taskId === task.taskId);
+        if (idx >= 0 && idx < tasks.length - 1) Cases.stageTask = tasks[idx + 1].taskId;
+      }
+      await loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // รายละเอียดตามชนิดข้อมูลของภารกิจ
+  function renderStepDetail(task, evidence, action) {
+    if (action.indexOf('bait:') === 0) return null;   // แสดงเป็นแถบรายการ (renderBaitStepInput)
+    if (action === 'accounts' && evidence.accountId) {
+      const account = Cases.detail.accounts.find(a => a.accountId === evidence.accountId);
+      if (!account) return null;
+      const box = el('div', 'd-flex flex-column gap-2');
+      box.append(renderAccountCard(account), actionButton('btn-sm btn-outline-light align-self-start', 'fa-magnifying-glass-chart', 'ดูบัญชีนี้บนผัง', () => {
+        Flow.accountId = account.accountId;
+        MoneyChart.selected.caseChart = account.accountId;
+        goCase('accounts', { stage: 'ST04' });
+      }));
+      return box;
+    }
+    if (action === 'report' && evidence.reportIds && evidence.reportIds.length) {
+      const box = el('div', 'd-flex flex-column gap-2');
+      evidence.reportIds.forEach(id => box.append(actionButton('btn-sm btn-outline-light text-start', 'fa-file-lines', 'เปิดรายงาน ' + id, () => goToReportFromStep({ reportIds: [id] }))));
+      return box;
+    }
+    if (action.indexOf('docs:') === 0 && evidence.docIds && evidence.docIds.length) {
+      const box = el('div', 'file-list');
+      box.append(el('div', 'small text-secondary', 'กำลังโหลดรายการเอกสาร...'));
+      ensureHubLoaded().then(() => {
+        const docs = (Hub.data ? Hub.data.docs : []).filter(d => evidence.docIds.includes(d.attachmentId));
+        box.replaceChildren(...(docs.length ? docs.map(renderHubDoc) : [el('div', 'small text-secondary', 'ไม่พบเอกสาร')]));
+      });
+      return box;
+    }
+    return null;
+  }
+
+  /* ---------- งานทำรายงาน/หนังสือในหน้าหัวข้อย่อย: ต่อกับหน้าออกรายงานแบบไร้รอยต่อ ----------
+     - ข้อมูลที่ต้องใช้ทุกข้อ (มีแล้ว / ต้องมี / ควรมี / ต้องมีก่อนสร้าง) + ปุ่ม "ไปกรอก" ต้นทาง — ชุดเดียวกับหน้าออกรายงาน
+     - ฉบับที่ทำแล้วของชนิดนี้ (ขั้น: ทำค้าง / รอส่งออก / ผลิตแล้ว) กดเปิดได้
+     - ไปหน้ารายงานแล้วมีปุ่ม "กลับไปหัวข้อ ..." พากลับมาหน้านี้ (Report.returnTo) */
+  function renderStepReportBox(task, type) {
+    const box = el('div', 'step-report mb-3');
+    box.append(el('div', 'small text-secondary', 'กำลังโหลดข้อมูลเอกสาร...'));
+    ensureReportData().then(() => {
+      const slot = (Report.data.slots || []).find(sl => sl.type === type);
+      if (!slot) return box.replaceChildren(el('div', 'small text-secondary', 'ไม่พบชนิดเอกสาร "' + type + '"'));
+      const r = slot.readiness;
+      const st = slotState(slot);
+      const latest = slot.reports[slot.reports.length - 1];
+      const canEdit = Cases.detail.caseData.isMember;
+      const head = el('div', 'rec-head step-report-head');
+      const t = el('span', 'rec-title');
+      t.append(el('i', 'fas ' + (slot.icon || 'fa-file-lines')), el('span', 'text-truncate', slot.type));
+      head.append(t, recChip('fa-list-check', r.ready + '/' + r.total, 'ข้อมูลพร้อม ' + r.ready + ' จาก ' + r.total, r.ready === r.total ? 'ok' : r.ready ? 'part' : 'warn'),
+        recChip(st.key === 'done' ? 'fa-file-circle-check' : r.blocked && !latest ? 'fa-lock' : 'fa-circle-info', st.label, 'สถานะเอกสาร', st.key === 'done' ? 'ok' : r.blocked && !latest ? 'warn' : ''),
+        slot.reports.length ? recChip('fa-file-lines', String(slot.reports.length), 'ทำแล้ว ' + slot.reports.length + ' ฉบับ') : null);
+      const parts = [head];
+      if (r.blocked) parts.push(el('div', 'app-notice my-2', '🔒 ' + r.blockReason));
+      const reqTitle = el('div', 'small fw-bold mt-2 mb-1');
+      reqTitle.append(el('i', 'fas fa-list-check me-1 text-accent'), document.createTextNode('ข้อมูลที่ต้องใช้ — ขาดข้อไหน กด "ไปกรอก"'));
+      parts.push(reqTitle, renderReqList(r));
+      if (slot.reports.length) {
+        const list = el('div', 'step-report-list mt-2');
+        list.append(el('div', 'small fw-bold mb-1', 'ฉบับที่ทำแล้ว'));
+        slot.reports.slice().reverse().forEach(rep => {
+          const ph = reportPhase(rep);
+          const row = el('button', 'step-report-row');
+          row.type = 'button';
+          const info = el('span', 'min-w-0 me-auto text-start');
+          info.append(el('span', 'd-block fw-bold text-truncate', rep.title), el('span', 'd-block small text-secondary', rep.reportId + ' · ' + rep.status + (rep.updatedAt ? ' · ' + formatThaiStamp(rep.updatedAt) : '')));
+          row.append(el('i', 'fas fa-file-lines text-accent'), info, recChip(ph.icon, ph.label, rep.status, ph.key === 'done' ? 'ok' : 'part'), el('i', 'fas fa-arrow-right text-secondary'));
+          row.addEventListener('click', () => goReportFromStep(task, slot, 'report', rep.reportId));
+          list.append(row);
+        });
+        parts.push(list);
+      }
+      const btns = el('div', 'd-flex flex-wrap gap-2 mt-3');
+      if (latest) btns.append(actionButton('btn-accent fw-bold', 'fa-file-lines', 'เปิดฉบับล่าสุด', () => goReportFromStep(task, slot, 'report', latest.reportId)));
+      if (canEdit) {
+        const make = actionButton(latest ? 'btn-outline-light' : 'btn-accent fw-bold', 'fa-wand-magic-sparkles', latest ? 'ทำฉบับใหม่' : 'สร้างด้วย AI', () => goReportFromStep(task, slot, 'start'));
+        if (r.blocked) { make.disabled = true; make.title = r.blockReason || ''; }
+        btns.append(make, actionButton('btn-outline-light', 'fa-file-import', 'นำเข้าไฟล์ที่ทำนอกระบบ', () => { goReportFromStep(task, slot, 'slots'); chooseImportFile(slot.type); }));
+      }
+      btns.append(actionButton('btn-link link-accent', 'fa-eye', 'ดูโครงเอกสาร', () => showSlotOutline(slot, r.blocked ? null : () => goReportFromStep(task, slot, 'start'))));
+      parts.push(btns);
+      box.replaceChildren(...parts);
+    }).catch(e => box.replaceChildren(el('div', 'small text-danger', e && e.message ? e.message : String(e))));
+    return box;
+  }
+
+  // ไปหน้าออกรายงาน/หนังสือขอข้อมูล ที่เอกสารนั้น (view: start = เริ่มสร้าง · report = เปิดฉบับ · slots = ผังโดยขยายแถวชนิดนี้)
+  function goReportFromStep(task, slot, view, reportId) {
+    const letters = (slot.group || '') === 'request';
+    Report.returnTo = { stage: task.stageCode || '', taskId: task.taskId, name: task.taskName };
+    goCase(letters ? 'letters' : 'report');
+    Report.returnTo = { stage: task.stageCode || '', taskId: task.taskId, name: task.taskName };
+    Object.assign(Report, { slotType: slot.type, selectedId: reportId || '', view: view, focus: view === 'slots' ? slot.type : Report.focus });
+    if (view === 'slots') Report.expanded = new Set([slot.type]);
+    if (Report.data) renderReportPane();
+  }
+
+  /* ---------- หัวข้อรวมของด่าน (STAGE_SECTIONS): ตารางของหัวข้อ + งานในหัวข้อนี้ (หุบ) ---------- */
+  function renderSectionWorkspace(task, host) {
+    StepView.taskId = task.taskId;
+    StepView.afterRender = null;
+    const sec = task.section;
+    const head = el('div', 'quest-head');
+    const title = el('div', 'min-w-0 me-auto');
+    title.append(el('h2', 'sheet-title mb-1', task.taskName));
+    const meta = taskMeta(task);
+    const chip = el('span', 'urgency-badge');
+    const ic = el('i', 'fas ' + meta.icon + ' me-1');
+    ic.style.color = toneVar(meta.color);
+    chip.append(ic, document.createTextNode(task.status));
+    const st = el('div', 'd-flex flex-wrap align-items-center gap-2');
+    st.append(chip, el('span', 'small text-secondary', groupBadge(task)));
+    title.append(st);
+    head.append(title);
+    const body = [head];
+    if (Cases.detail.canSeeBait) body.push(renderPeoplePlacesHub(null, sec.key === 'places' ? 'places' : 'persons'));
+    body.push(renderSectionTasks(task));
+    const tasks = stageTasks(Cases.stage).filter(t => t.status !== 'ยกเลิก');
+    const idx = tasks.findIndex(t => t.taskId === task.taskId);
+    if (idx >= 0 && idx < tasks.length - 1) {
+      const foot = el('div', 'quest-foot');
+      foot.append(actionButton('btn-outline-light ms-auto', 'fa-arrow-right', 'หัวข้อถัดไป: ' + tasks[idx + 1].taskName, () => goCase('stage', { stage: Cases.stage, task: tasks[idx + 1].taskId })));
+      body.push(foot);
+    }
+    host.replaceChildren(...body);
+  }
+
+  // งานตามคู่มือของหัวข้อ (หุบไว้ หัวแถบบอกเสร็จ x/y) — สถานะ ผู้รับผิดชอบ กำหนด + ปุ่มทำ / รายการที่สั่งการ
+  function renderSectionTasks(task) {
+    const box = el('details', 'sheet sec-tasks mb-3');
+    const focusId = Cases.sectionFocus;   // เปิดงานในหัวข้อจากที่อื่น = ขยายและเน้นงานนั้น (ล้างเมื่อเปลี่ยนหัวข้อ)
+    box.open = !!focusId || !!(Shell.openFieldTable && Shell.openFieldTable['sec:' + task.taskId]);
+    box.addEventListener('toggle', () => { Shell.openFieldTable = Shell.openFieldTable || {}; Shell.openFieldTable['sec:' + task.taskId] = box.open; });
+    const sum = el('summary', 'd-flex flex-wrap align-items-center gap-2');
+    const t = el('span', 'sheet-title me-auto');
+    t.append(el('i', 'fas fa-list-check me-2 text-accent'), document.createTextNode('งานในหัวข้อนี้'));
+    const n = task.sectionTasks.length, done = task.sectionTasks.filter(m => m.status === 'เสร็จสิ้น').length;
+    const over = task.sectionTasks.filter(m => m.isPending && m.urgency === 'overdue').length;
+    sum.append(t, recChip('fa-circle-check', done + '/' + n, 'เสร็จ ' + done + ' จาก ' + n + ' งาน', done === n ? 'ok' : done ? 'part' : ''));
+    if (over) sum.append(recChip('fa-clock', 'เกินกำหนด ' + over, 'งานที่เกินกำหนด', 'warn'));
+    box.append(sum);
+    const list = el('div', 'sec-task-list mt-2');
+    task.sectionTasks.forEach(m => {
+      const row = el('div', 'sec-task' + (m.taskId === focusId || (m.groupMembers || []).some(x => x.taskId === focusId) ? ' is-focus' : ''));
+      const tm = taskMeta(m);
+      const i2 = el('i', 'fas ' + tm.icon);
+      i2.style.color = toneVar(tm.color);
+      const info = el('div', 'min-w-0 me-auto');
+      info.append(el('div', 'fw-bold text-break', m.taskName),
+        el('div', 'small text-secondary', [m.status, m.assigneeName || 'ยังไม่มอบหมาย', m.dueDate ? 'ครบ ' + formatThaiDate(m.dueDate) : '', m.groupMembers ? groupBadge(m) : ''].filter(Boolean).join(' · ')));
+      row.append(i2, info);
+      const action = m.action || '';
+      if (action.indexOf('report:') === 0 && Cases.detail.canSeeBait) {
+        const type = action.slice(7);
+        row.append(actionButton('btn-sm btn-outline-primary text-nowrap', 'fa-file-lines', 'ทำรายงาน', () => hubGoReport(type, '')));
+      }
+      if (!m.isGroup) row.append(actionButton('btn-sm btn-outline-light text-nowrap', 'fa-sliders', 'สถานะ / วิธีทำ', () => openTaskForm(m)));
+      list.append(row);
+      // รายการที่สั่งการไว้ (จุดถอนเงิน / ลงพื้นที่) ของงานนี้
+      if (m.groupMembers && m.groupMembers.length) {
+        const g = el('details', 'sec-task-group');
+        g.open = (m.groupMembers || []).some(x => x.taskId === focusId);
+        const gs = el('summary', 'small text-accent');
+        gs.append(el('i', 'fas fa-table-list me-1'), document.createTextNode('รายการที่สั่งการ ' + m.groupMembers.length + ' ' + (m.group ? m.group.unit : 'รายการ') + ' — กดเพื่อดู'));
+        g.append(gs);
+        g.addEventListener('toggle', () => { if (g.open && g.childNodes.length === 1) g.append(renderGroupTable(m)); });
+        if (g.open) g.append(renderGroupTable(m));
+        list.append(g);
+      }
+    });
+    if (Cases.detail.caseData.isMember) list.append(actionButton('btn-sm btn-link link-accent align-self-start', 'fa-plus', 'เพิ่มงานในหัวข้อนี้', () => openTaskForm({ stageCode: Cases.stage })));
+    box.append(list);
+    return box;
+  }
+
+  // แผนที่จุดที่เกี่ยวข้อง (อยู่บนสุดของหัวข้อวิเคราะห์บุคคลและสถานที่)
+  function renderNetMapBox() {
+    const box = el('details', 'sheet mb-3 pp-map-box');
+    box.open = !(Shell.openFieldTable && Shell.openFieldTable.hubMap === false);
+    const sum = el('summary', 'd-flex flex-wrap align-items-center gap-2');
+    const t = el('span', 'sheet-title me-auto');
+    t.append(el('i', 'fas fa-map-location-dot me-2 text-accent'), document.createTextNode('แผนที่จุดที่เกี่ยวข้อง'));
+    const lg = el('span', 'pp-map-legend');
+    [['is-todo', 'ยังไม่ตรวจ'], ['is-wait', 'สั่งลงพื้นที่แล้ว'], ['is-ok', 'ตรวจแล้ว'], ['is-auto', 'บริเวณที่บัญชีพบร่วมกัน'], ['is-link', 'ใช้บัญชี/บุคคลร่วมกัน']].forEach(([c, tx]) => {
+      const x = el('span');
+      x.append(el('span', 'pp-dot ' + c), document.createTextNode(tx));
+      lg.append(x);
+    });
+    sum.append(t, lg);
+    const mapEl = el('div', 'pp-map mt-2');
+    box.append(sum, mapEl);
+    const draw = () => Promise.all([ensureFieldData(), loadNetwork().catch(() => null)]).then(() => renderPeopleMap(mapEl)).catch(() => {});
+    box.addEventListener('toggle', () => { Shell.openFieldTable = Shell.openFieldTable || {}; Shell.openFieldTable.hubMap = box.open; if (box.open) setTimeout(draw, 0); });
+    if (box.open) setTimeout(draw, 0);
+    return box;
+  }
+
+  async function ensureHubLoaded() {
+    if (Hub.data && Hub.caseId === Cases.detail.caseData.caseId) return;
+    await loadHubPane(true);
+  }
+
+  async function uploadStepFiles() {
+    const uploaded = await uploadHubFiles('CASE', StepView.picker);
+    if (uploaded && uploaded.length) await loadCaseDetail();
+  }
+
+  async function markStepDone(task) {
+    showLoader(true);
+    try {
+      const result = await callApi('apiSaveTask', { taskId: task.taskId, status: 'เสร็จสิ้น' });
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'บันทึกไม่สำเร็จ');
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: 'ภารกิจสำเร็จ: ' + truncate(task.taskName, 40) });
+      loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // ภารกิจรายงาน -> หน้าออกรายงาน เปิดฉบับที่เกี่ยวข้อง (หรือกล่องรายงานทั้งหมด)
+  // มีประเภทรายงานของขั้นนี้: มีฉบับแล้ว = เปิดฉบับล่าสุด / ยังไม่มี = หน้าเริ่มทำประเภทนั้น
+  function goToReportFromStep(evidence, reportType) {
+    const id = evidence && evidence.reportIds && evidence.reportIds[evidence.reportIds.length - 1];
+    if (reportType) Object.assign(Report, { pendingSlot: reportType, view: 'start', slotType: reportType, selectedId: '' });
+    else Object.assign(Report, id ? { view: 'report', selectedId: id } : { view: 'slots', selectedId: '' });
+    goCase('report');
+  }
+</script>

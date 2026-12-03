@@ -1,0 +1,250 @@
+<script>
+  /* ================= Module 9 มุมมองพยานหลักฐาน (สลับกับมุมมองการสืบสวนบนกระดานเดียวกัน) =================
+     ข้อมูลชุดเดียว (Co.doc.evidence) ไม่กรอกซ้ำ: พยานแต่ละชิ้นผูกกับหัวข้อสืบสวน (CM_EV_TOPICS) → ประเด็น (CM_BRANCHES)
+     - มุมมองการสืบสวน: การ์ดประเด็นแสดงพยานของประเด็นนั้น (ได้แล้ว/ทั้งหมด แยก 3 ชนิด) กด = สลับมามุมมองพยานเฉพาะประเด็น
+     - มุมมองพยานหลักฐาน (ตามสไลด์ "พยานหลักฐาน"): พยานบุคคล · พยานเอกสาร · พยานวัตถุ — รายการที่บันทึกแล้ว + รายการที่ควรมี (กด + เพิ่ม)
+       แต่ละรายการมีชิปประเด็นที่ใช้พิสูจน์ · ปุ่มเลื่อนสถานะ · คลิกชื่อ = เปิดรายละเอียดในหัวข้อ 7.x
+     - บุคคลที่บันทึกในประเด็น "บุคคล" (กรรมการ ผู้ถือหุ้น ผู้ทำบัญชี …) ถูกเสนอเป็นพยานบุคคลโดยอัตโนมัติ */
+  const CM_EV_DOC_TOPICS = {
+    'นิติบุคคล': { 'ข้อบังคับของนิติบุคคล': ['5.1', '5.2'], 'สมุดทะเบียนผู้ถือหุ้น': ['2.1', '5.3'], 'บัญชีรับชำระค่าหุ้นและเอกสารประกอบ': ['6.1'], 'หลักฐานการจ่ายเงินปันผล': ['6.4'], 'ใบหุ้น': ['5.3'] },
+    'กรมพัฒนาธุรกิจการค้า': { 'หนังสือรับรองการจดทะเบียน': ['1.1', '2.2'], 'รายชื่อกรรมการและการเปลี่ยนแปลง': ['2.2', '4.2'], 'ทุนจดทะเบียนและการเปลี่ยนแปลง': ['6.1', '6.2'],
+      'บอจ.5 ผู้ถือหุ้นและการเปลี่ยนแปลง': ['2.1', '2.3'], 'งบการเงิน': ['6.3'], 'แบบ ส.บช.3': ['6.3'], 'เอกสารการตรวจสอบของกรม': ['2.3', '3.2'] },
+    'กรมสรรพากร': { 'ภ.ง.ด.90–94 ของผู้ถือหุ้น': ['4.1'], 'ภ.ง.ด.50/51': ['6.3'], 'ภ.ง.ด.1/1ก/3/53': ['3.1', '4.2'], 'ภ.ง.ด.54': ['6.4', '6.5'], 'ภ.พ.30 / ภ.ธ.40': ['3.1'], 'ภ.พ.36': ['6.5'] },
+    'สำนักงานประกันสังคม': { '*': ['4.2', '3.1'] }, 'กรมการจัดหางาน': { '*': ['4.2', '2.2'] }, 'สำนักงานตรวจคนเข้าเมือง': { '*': ['4.2'] },
+    'ธนาคารแห่งประเทศไทย': { '*': ['6.2', '6.5'] }, 'สถาบันการเงิน': { '*': ['6.1', '6.2', '6.4'] }, 'กรมที่ดิน': { '*': ['3.1', '6.2'] }
+  };
+  const CM_EV_WIT_TOPICS = { 'เจ้าหน้าที่กรมพัฒนาธุรกิจการค้า': ['1.1', '2.3'], 'เจ้าพนักงานผู้สืบสวน': ['3.1'], 'กรรมการ / ผู้บริหาร': ['4.2', '2.2'], 'ผู้ถือหุ้น': ['4.1', '6.1'],
+    'พนักงานของนิติบุคคล': ['3.1', '4.2'], 'ผู้ทำบัญชี': ['6.3', '6.1'], 'ผู้สอบบัญชี': ['6.3'], 'ผู้ยื่นจดทะเบียน / สำนักงานทนาย': ['2.1', '4.1'], 'พยานแวดล้อม': ['3.1'],
+    'คู่ค้า': ['3.1'], 'เจ้าหน้าที่ที่ดิน': ['6.2'], 'สถาบันการเงิน': ['6.1', '6.2', '6.4'] };
+  const CM_EV_OBJ_TOPICS = { 'สินค้า / บริการ': ['3.1'], 'ทรัพย์สิน / ที่ดินที่เกี่ยวข้อง': ['6.2'], 'ภาพถ่ายสถานที่ประกอบการ': ['3.1'], 'ป้ายโฆษณา': ['3.1'], 'วีดีทัศน์ / แผ่นพับ': ['3.1'] };
+  // กลุ่มตามสไลด์
+  const CM_EV_COLS = [
+    { kind: 'witness', title: 'พยานบุคคล', icon: 'fa-user-group', color: '#d4a20a', topic: '7.1', groups: [
+      { title: 'เจ้าหน้าที่รัฐ', roles: ['เจ้าหน้าที่กรมพัฒนาธุรกิจการค้า', 'เจ้าพนักงานผู้สืบสวน', 'เจ้าหน้าที่ที่ดิน'] },
+      { title: 'บุคคลที่เกี่ยวข้องบริษัท', roles: ['กรรมการ / ผู้บริหาร', 'ผู้ถือหุ้น', 'พนักงานของนิติบุคคล'] },
+      { title: 'บัญชี', roles: ['ผู้ทำบัญชี', 'ผู้สอบบัญชี'] },
+      { title: 'บุคคลอื่น ๆ', roles: ['ผู้ยื่นจดทะเบียน / สำนักงานทนาย', 'พยานแวดล้อม', 'คู่ค้า', 'สถาบันการเงิน'] }] },
+    { kind: 'doc', title: 'พยานเอกสาร', icon: 'fa-folder-open', color: '#f5c518', topic: '7.2', groups: [
+      { title: 'เอกสารนิติบุคคล', agencies: ['นิติบุคคล'] },
+      { title: 'เอกสารกรมพัฒนาธุรกิจการค้า', agencies: ['กรมพัฒนาธุรกิจการค้า'] },
+      { title: 'เอกสารกรมสรรพากร', agencies: ['กรมสรรพากร'] },
+      { title: 'หน่วยงานอื่น', agencies: ['สำนักงานประกันสังคม', 'กรมการจัดหางาน', 'สำนักงานตรวจคนเข้าเมือง', 'ธนาคารแห่งประเทศไทย', 'สถาบันการเงิน', 'กรมที่ดิน'] }] },
+    { kind: 'object', title: 'พยานวัตถุ', icon: 'fa-house-flag', color: '#fde68a', topic: '7.3', groups: [
+      { title: 'สินค้าหรือบริการ', types: ['สินค้า / บริการ'] },
+      { title: 'ทรัพย์สิน / ที่ดินที่เกี่ยวข้อง', types: ['ทรัพย์สิน / ที่ดินที่เกี่ยวข้อง'] },
+      { title: 'ภาพถ่ายสถานที่ประกอบการ', types: ['ภาพถ่ายสถานที่ประกอบการ', 'ป้ายโฆษณา', 'วีดีทัศน์ / แผ่นพับ'] }] }
+  ];
+  // บทบาทบุคคลในบริษัท → บทบาทพยาน (เสนอสอบปากคำอัตโนมัติ)
+  const CM_PERSON_WIT = [['กรรมการ', 'กรรมการ / ผู้บริหาร'], ['ผู้มีอำนาจลงนาม', 'กรรมการ / ผู้บริหาร'], ['หุ้นส่วนผู้จัดการ', 'กรรมการ / ผู้บริหาร'], ['ผู้บริหาร / ผู้จัดการ', 'กรรมการ / ผู้บริหาร'],
+    ['ผู้ถือหุ้น', 'ผู้ถือหุ้น'], ['ผู้ทำบัญชี', 'ผู้ทำบัญชี'], ['ผู้สอบบัญชี', 'ผู้สอบบัญชี'], ['ผู้ยื่นจดทะเบียน', 'ผู้ยื่นจดทะเบียน / สำนักงานทนาย'], ['พนักงาน', 'พนักงานของนิติบุคคล']];
+
+  function cmEvTopics(e) {
+    if (e.kind === 'doc') { const m = CM_EV_DOC_TOPICS[e.role] || {}; return m[e.name] || m['*'] || []; }
+    if (e.kind === 'witness') return CM_EV_WIT_TOPICS[e.role] || [];
+    return CM_EV_OBJ_TOPICS[e.role] || [];
+  }
+  function cmEvBranches(topics) { return CM_BRANCHES.filter(b => topics.some(t => b.groups.some(g => g.items.some(i => i.topic === t)))); }
+  function cmEvDone(e) { return e.status === NOM_EV_DONE[e.kind]; }
+
+  // พยานของประเด็น (ใช้บนการ์ดในมุมมองการสืบสวน)
+  function cmBranchEvidence(b) {
+    const mine = Co.doc.evidence.filter(e => cmEvBranches(cmEvTopics(e)).indexOf(b) !== -1);
+    return ['witness', 'doc', 'object'].map(k => { const l = mine.filter(e => e.kind === k); return { kind: k, done: l.filter(cmEvDone).length, total: l.length }; });
+  }
+  function cmBranchEvFooter(b) {
+    const counts = cmBranchEvidence(b);
+    const total = counts.reduce((s, c) => s + c.total, 0);
+    const btn = el('button', 'cm-evfoot');
+    btn.type = 'button';
+    btn.append(el('span', 'cm-evfoot-t', 'พยาน'));
+    const icons = { witness: 'fa-user-group', doc: 'fa-file-lines', object: 'fa-camera' };
+    counts.forEach(c => { const s = el('span', 'cm-evfoot-c' + (!c.total ? ' is-empty' : c.done === c.total ? ' is-done' : '')); s.append(el('i', 'fas ' + icons[c.kind]), document.createTextNode(' ' + (c.total ? c.done + '/' + c.total : '-'))); btn.append(s); });
+    btn.append(el('span', 'cm-evfoot-go', total ? 'ดู' : 'เพิ่ม'));
+    btn.title = 'สลับไปมุมมองพยานหลักฐานของประเด็น "' + b.title + '"';
+    btn.addEventListener('click', () => { Co.cmFocus = b.key; cmSetView('evidence'); });
+    return btn;
+  }
+
+  function cmSetView(v) {
+    Co.cmView = v;
+    if (v !== 'evidence') Co.cmFocus = '';
+    cmRender(coAnalysis());
+    const board = document.querySelector('.cm-board');
+    if (board && board.getBoundingClientRect().top < 0) board.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
+  function cmViewSwitch() {
+    const sw = el('div', 'cm-switch');
+    sw.setAttribute('role', 'group');
+    sw.setAttribute('aria-label', 'สลับมุมมอง');
+    [['issues', 'fa-magnifying-glass', 'มุมมองการสืบสวน'], ['evidence', 'fa-box-archive', 'มุมมองพยานหลักฐาน']].forEach(([k, icon, label]) => {
+      const on = (Co.cmView || 'issues') === k;
+      const b = el('button', 'cm-switch-b' + (on ? ' is-on' : ''));
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(on));
+      b.append(el('i', 'fas ' + icon), document.createTextNode(' ' + label));
+      b.addEventListener('click', () => cmSetView(k));
+      sw.append(b);
+    });
+    return sw;
+  }
+
+  // เพิ่มพยานจากรายการที่ควรมี (ยังไม่บันทึก = กด "บันทึก" ภายหลัง)
+  function cmAddEv(kind, role, name) {
+    Co.doc.evidence.push({ id: 'E' + Date.now().toString(36) + Math.floor(Math.random() * 1000), kind, role: role || '', name: name || '', date: '', status: NOM_EV_STATUS[kind][0], summary: '' });
+    Co.dirty = true;
+    coRefresh();
+    Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1500, showConfirmButton: false, title: 'เพิ่มในรายการพยานแล้ว — อย่าลืมกด "บันทึก"' });
+  }
+  // เลื่อนสถานะไปขั้นถัดไป (ยังไม่ขอ → ขอแล้ว → ได้รับแล้ว ฯลฯ) · ใส่วันที่วันนี้ถ้ายังว่าง
+  function cmAdvanceEv(e) {
+    const list = NOM_EV_STATUS[e.kind];
+    const i = list.indexOf(e.status);
+    if (i === -1 || i >= list.length - 1) return;
+    e.status = list[i + 1];
+    if (!e.date) e.date = new Date().toISOString().slice(0, 10);
+    Co.dirty = true;
+    coRefresh();
+  }
+  function cmOpenEv(e) {
+    Co.evFilter = '';
+    cmOpenTopic(e.kind === 'witness' ? '7.1' : e.kind === 'doc' ? '7.2' : '7.3');
+    Co.open = e.id;
+    coRenderTopic();
+  }
+
+  // กระดานพยานหลักฐาน: วงกลม 3 วง (ตามสไลด์) + 3 คอลัมน์รายการ
+  function cmEvidenceBoard(a, x) {
+    const wrap = el('div', 'cm-evb');
+    const focus = CM_BRANCHES.find(b => b.key === Co.cmFocus);
+    if (focus) {
+      const f = el('div', 'cm-ev-focus');
+      f.append(el('span', '', 'แสดงพยานที่ใช้พิสูจน์ประเด็น '), el('b', '', focus.title));
+      const clr = actionButton('btn-sm btn-outline-secondary', 'fa-xmark', 'แสดงทั้งหมด', () => { Co.cmFocus = ''; cmRender(coAnalysis()); });
+      f.append(clr);
+      wrap.append(f);
+    }
+    const ev = Co.doc.evidence;
+    const venn = el('div', 'cm-venn');
+    CM_EV_COLS.forEach((c, i) => {
+      const l = ev.filter(e => e.kind === c.kind);
+      const ring = el('button', 'cm-venn-c is-' + i);
+      ring.type = 'button';
+      ring.append(el('b', '', c.title), el('span', '', l.length ? l.filter(cmEvDone).length + '/' + l.length + ' ' + NOM_EV_DONE[c.kind] : 'ยังไม่มี'));
+      ring.addEventListener('click', () => { const col = document.getElementById('cmEvCol' + c.kind); if (col) col.scrollIntoView({ block: 'start', behavior: 'smooth' }); });
+      venn.append(ring);
+    });
+    wrap.append(venn);
+    const docAct = el('div', 'cm-ev-actions');
+    docAct.append(actionButton('btn-sm btn-primary', 'fa-building-columns', 'หนังสือขอข้อมูลรายหน่วยงาน (ส่ง/ตอบกลับ/AI สรุป)', () => crqOpen('')));
+    if ((Co.drafts || []).length) docAct.append(actionButton('btn-sm btn-outline-secondary', 'fa-folder-open', 'เอกสารที่ร่าง (' + Co.drafts.length + ')', cmdOpenDocs));
+    wrap.append(docAct);
+    const cols = el('div', 'cm-ev-cols');
+    CM_EV_COLS.forEach(c => cols.append(cmEvColumn(c, x, focus)));
+    wrap.append(cols);
+    wrap.append(el('div', 'cm-ev-note small', 'ปุ่ม → = เลื่อนสถานะ · คลิกชื่อ = เปิดรายละเอียด/ชุดคำถาม/ร่างหนังสือ'));
+    return wrap;
+  }
+
+  function cmEvColumn(c, x, focus) {
+    const col = el('section', 'cm-ev-col');
+    col.id = 'cmEvCol' + c.kind;
+    const h = el('div', 'cm-ev-col-h');
+    const ic = el('span', 'cm-ico3d is-sm');
+    ic.append(el('i', 'fas ' + c.icon));
+    const ev = Co.doc.evidence.filter(e => e.kind === c.kind);
+    const nDone = ev.filter(cmEvDone).length;
+    if (ev.length && nDone === ev.length) ic.dataset.st = 'done';
+    h.append(ic, el('b', '', c.title), el('small', '', ev.length ? nDone + '/' + ev.length : 'ยังไม่มี'));
+    col.append(h);
+    const used = new Set();
+    const offered = new Set();   // เสนอบุคคลคนละครั้ง (บทบาทแรกตามลำดับกลุ่ม: กรรมการก่อนผู้ถือหุ้น)
+    c.groups.forEach(g => {
+      const grp = el('div', 'cm-ev-grp');
+      if (c.kind === 'doc') {
+        const gt = el('button', 'cm-group-t cm-group-link');
+        gt.type = 'button';
+        gt.append(document.createTextNode(g.title + ' '), el('i', 'fas fa-arrow-up-right-from-square'));
+        gt.title = 'เปิดหนังสือขอข้อมูลของหน่วยงานกลุ่มนี้';
+        gt.addEventListener('click', () => crqOpen(g.agencies[0]));
+        grp.append(gt);
+      } else grp.append(el('div', 'cm-group-t', g.title));
+      const rows = [];
+      if (c.kind === 'witness') {
+        g.roles.forEach(role => {
+          const have = ev.filter(e => e.role === role);
+          have.forEach(e => { used.add(e); rows.push({ e, topics: cmEvTopics(e) }); });
+          // บุคคลในบริษัทที่ยังไม่ได้เป็นพยาน → เสนอ
+          const people = x.named.filter(p => p.kind !== 'นิติบุคคล' && CM_PERSON_WIT.some(([r, w]) => w === role && p.roles.indexOf(r) !== -1));
+          const isWitness = p => ev.some(e => String(e.name || '').trim() === String(p.name).trim());
+          people.forEach(p => {
+            const key = String(p.name).trim();
+            if (offered.has(key) || isWitness(p)) return;
+            offered.add(key);
+            rows.push({ suggest: { kind: 'witness', role, name: p.name, label: p.name + ' (' + role + ')' }, topics: CM_EV_WIT_TOPICS[role] || [] });
+          });
+          if (!have.length && !people.length) rows.push({ suggest: { kind: 'witness', role, name: '', label: role }, topics: CM_EV_WIT_TOPICS[role] || [] });
+        });
+      } else if (c.kind === 'doc') {
+        g.agencies.forEach(ag => {
+          (NOM_DOC_SOURCES[ag] || []).forEach(name => {
+            const have = ev.filter(e => e.role === ag && e.name === name);
+            have.forEach(e => { used.add(e); rows.push({ e, topics: cmEvTopics(e), agency: ag }); });
+            if (!have.length) rows.push({ suggest: { kind: 'doc', role: ag, name, label: name }, topics: cmEvTopics({ kind: 'doc', role: ag, name }), agency: ag });
+          });
+          ev.filter(e => e.role === ag && !used.has(e)).forEach(e => { used.add(e); rows.push({ e, topics: cmEvTopics(e), agency: ag }); });
+        });
+      } else {
+        g.types.forEach(type => {
+          const have = ev.filter(e => e.role === type);
+          have.forEach(e => { used.add(e); rows.push({ e, topics: cmEvTopics(e) }); });
+          if (!have.length) rows.push({ suggest: { kind: 'object', role: type, name: '', label: type }, topics: CM_EV_OBJ_TOPICS[type] || [] });
+        });
+      }
+      // เรียง: บันทึกแล้ว (ยังไม่ครบก่อน) → ที่ควรมี
+      rows.sort((p, q) => (p.suggest ? 1 : 0) - (q.suggest ? 1 : 0) || (p.e && q.e ? (cmEvDone(p.e) ? 1 : 0) - (cmEvDone(q.e) ? 1 : 0) : 0));
+      rows.forEach(r => grp.append(cmEvRow(r, c, focus)));
+      col.append(grp);
+    });
+    // พยานที่ไม่เข้ากลุ่มใด (บทบาท/ชนิดอื่น)
+    const rest = ev.filter(e => !used.has(e));
+    if (rest.length) {
+      const grp = el('div', 'cm-ev-grp');
+      grp.append(el('div', 'cm-group-t', 'อื่น ๆ'));
+      rest.forEach(e => grp.append(cmEvRow({ e, topics: cmEvTopics(e) }, c, focus)));
+      col.append(grp);
+    }
+    return col;
+  }
+
+  function cmEvRow(r, c, focus) {
+    const brs = cmEvBranches(r.topics);
+    const dim = focus && brs.indexOf(focus) === -1;
+    const row = el('div', 'cm-ev-row' + (r.suggest ? ' is-suggest' : cmEvDone(r.e) ? ' is-done' : r.e.status === NOM_EV_STATUS[r.e.kind][0] ? ' is-none' : ' is-part') + (dim ? ' is-off' : ''));
+    const main = el('button', 'cm-ev-main');
+    main.type = 'button';
+    const icon = r.suggest ? 'fas fa-circle-plus' : cmEvDone(r.e) ? 'fas fa-circle-check' : r.e.status === NOM_EV_STATUS[r.e.kind][0] ? 'far fa-circle' : 'fas fa-circle-half-stroke';
+    const txt = el('span', 'cm-ev-t');
+    if (r.suggest) {
+      txt.append(el('span', '', r.suggest.label), el('small', '', (r.agency && c.kind === 'doc' && r.agency !== 'นิติบุคคล' ? r.agency + ' · ' : '') + 'ยังไม่ได้เพิ่ม'));
+      main.addEventListener('click', () => cmAddEv(r.suggest.kind, r.suggest.role, r.suggest.name));
+      main.title = 'เพิ่มในรายการพยาน';
+    } else {
+      const e = r.e;
+      txt.append(el('span', '', e.name || e.role || '(ไม่มีชื่อ)'), el('small', '', [c.kind === 'witness' ? e.role : c.kind === 'doc' && e.role !== 'นิติบุคคล' ? e.role : '', e.status, e.date ? cmDate(e.date) : ''].filter(Boolean).join(' · ')));
+      main.addEventListener('click', () => cmOpenEv(e));
+      main.dataset.cmkey = 'ev:' + e.id;
+      main.title = 'เปิดรายละเอียด';
+    }
+    main.append(el('i', icon), txt);
+    row.append(main);
+    const chips = el('span', 'cm-ev-chips');
+    brs.forEach(b => { const ch = el('span', 'cm-ev-chip'); ch.title = 'ใช้พิสูจน์ประเด็น: ' + b.title; ch.append(el('i', 'fas ' + b.icon)); chips.append(ch); });
+    row.append(chips);
+    if (!r.suggest && !cmEvDone(r.e)) {
+      const list = NOM_EV_STATUS[r.e.kind];
+      const next = list[list.indexOf(r.e.status) + 1];
+      if (next) { const adv = el('button', 'cm-ev-adv', '→ ' + next); adv.type = 'button'; adv.title = 'เลื่อนสถานะเป็น "' + next + '"'; adv.addEventListener('click', () => cmAdvanceEv(r.e)); row.append(adv); }
+    }
+    return row;
+  }
+</script>

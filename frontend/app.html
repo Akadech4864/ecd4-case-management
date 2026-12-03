@@ -1,0 +1,968 @@
+<div id="appContainer" class="d-none">
+
+  <!-- ลายน้ำ: ยศชื่อผู้ใช้ + วันเวลา (กันภาพหน้าจอข้อมูลคดีหลุดโดยไม่รู้ที่มา) -->
+  <div id="appWatermark" class="app-watermark" aria-hidden="true"></div>
+
+  <!-- ================= โครง 3 คอลัมน์: เมนูซ้าย · งานกลาง · คำแนะนำขวา ================= -->
+  <div class="app-shell" id="appShell">
+
+    <!-- ---------- คอลัมน์ซ้าย: เมนู ---------- -->
+    <aside class="sb" id="sidebar" aria-label="เมนูหลัก">
+      <div class="sb-brand">
+        <a class="sb-brand-link" href="#" onclick="showCaseCat(''); return false;" aria-label="หน้าแรก">
+          <span class="brand-logo sb-logo" aria-hidden="true"></span>
+          <span class="sb-brand-text">
+            <span class="sb-brand-name"><span data-brand="appName">ECD4</span> <span class="sb-brand-case">Case</span></span>
+            <span class="sb-brand-sub" data-brand="sub">ECD POLICE · กก.4 บก.ปอศ.</span>
+          </span>
+        </a>
+        <button type="button" class="sb-collapse" onclick="toggleSidebar()" aria-label="ย่อ/ขยายเมนู" title="ย่อ/ขยายเมนู">
+          <i class="fas fa-chevron-left" aria-hidden="true"></i>
+        </button>
+      </div>
+      <nav class="sb-scroll">
+        <div class="sb-group">
+          <!-- รอบ 67: คดีทั้งหมด แยกหมวดแบบเมนูเอกสาร (หุบ/ขยายได้) · คดีนอมินี = หน้านิติบุคคลพร้อมแผนที่เดิม -->
+          <div class="sb-sub" data-sub="cases">
+            <button type="button" class="sb-item sb-parent" onclick="toggleSbGroup('cases')" aria-expanded="true" title="คดีทั้งหมด — คดีอาญาทั่วไป · คดีเว็บพนัน · คดีนอมินี">
+              <i class="fas fa-folder-open" aria-hidden="true"></i><span>คดีทั้งหมด</span><i class="fas fa-chevron-down sb-caret" aria-hidden="true"></i>
+            </button>
+            <div class="sb-children">
+              <button type="button" class="sb-item sb-child" data-nav="cases" data-cat="" onclick="showCaseCat('')">
+                <i class="fas fa-house" aria-hidden="true"></i><span>หน้าแรก · ทุกหมวด</span><span class="sb-count" data-cat-count=""></span>
+              </button>
+              <button type="button" class="sb-item sb-child" data-nav="cases" data-cat="general" onclick="showCaseCat('general')">
+                <i class="fas fa-scale-balanced" aria-hidden="true"></i><span>คดีอาญาทั่วไป</span><span class="sb-count" data-cat-count="general"></span>
+              </button>
+              <button type="button" class="sb-item sb-child" data-nav="cases" data-cat="gambling" onclick="showCaseCat('gambling')">
+                <i class="fas fa-dice" aria-hidden="true"></i><span>คดีเว็บพนัน</span><span class="sb-count" data-cat-count="gambling"></span>
+              </button>
+              <button type="button" class="sb-item sb-child" data-nav="companies" data-cat-alias="nominee" onclick="showPage('companies')" title="คดีนอมินี — แผนที่และตารางนิติบุคคลที่ตรวจสอบ (หน้าเดิม)">
+                <i class="fas fa-building-user" aria-hidden="true"></i><span>คดีนอมินี · แผนที่</span><span class="sb-count" data-cat-count="nominee"></span>
+              </button>
+            </div>
+          </div>
+          <button type="button" class="sb-item" data-nav="dashboard" onclick="showPage('dashboard')">
+            <i class="fas fa-list-check" aria-hidden="true"></i><span>งานของฉัน · ติดตามงาน</span>
+          </button>
+          <!-- รอบ 65: เมนูเอกสาร (หุบ/ขยายได้) -->
+          <div class="sb-sub" data-sub="docs">
+            <button type="button" class="sb-item sb-parent" onclick="toggleSbGroup('docs')" aria-expanded="true" title="เอกสาร — สร้าง / แปลงเอกสาร · เกษียนหนังสือ · แบบฟอร์ม · สอบปากคำ">
+              <i class="fas fa-folder-tree" aria-hidden="true"></i><span>เอกสาร</span><i class="fas fa-chevron-down sb-caret" aria-hidden="true"></i>
+            </button>
+            <div class="sb-children">
+              <button type="button" class="sb-item sb-child" data-nav="convert" onclick="showPage('convert')">
+                <i class="fas fa-file-word" aria-hidden="true"></i><span>สร้าง / แปลงเอกสาร</span>
+              </button>
+              <button type="button" class="sb-item sb-child" data-nav="endorse" onclick="showPage('endorse')">
+                <i class="fas fa-pen-nib" aria-hidden="true"></i><span>เกษียนหนังสือ</span>
+              </button>
+              <button type="button" class="sb-item sb-child" data-nav="forms" onclick="showPage('forms')">
+                <i class="fas fa-file-signature" aria-hidden="true"></i><span>แบบฟอร์มเอกสาร (ส.56)</span>
+              </button>
+              <button type="button" class="sb-item sb-child" data-nav="interview" onclick="showPage('interview')">
+                <i class="fas fa-microphone-lines" aria-hidden="true"></i><span>สอบปากคำ (คำให้การ)</span>
+              </button>
+            </div>
+          </div>
+          <button type="button" class="sb-item" data-nav="unit" onclick="showPage('unit')">
+            <i class="fas fa-people-group" aria-hidden="true"></i><span>กองของฉัน</span>
+          </button>
+          <button type="button" class="sb-item admin-only d-none" data-nav="users" onclick="showPage('users')">
+            <i class="fas fa-users" aria-hidden="true"></i><span>ผู้ใช้</span><span id="pendingUserBadge" class="tab-badge d-none"></span>
+          </button>
+        </div>
+        <div id="sbCase" class="sb-case d-none"></div>
+      </nav>
+      <div class="sb-foot">
+        <button type="button" class="sb-agency d-none" data-agency-switch onclick="openAgencyPicker()" title="สลับหน่วยงานที่แสดง">
+          <i class="fas fa-building-shield" aria-hidden="true"></i><span>หน่วยงาน: <b data-brand="short">กก.4 บก.ปอศ.</b></span>
+        </button>
+        <div class="dev-credit"><span>พัฒนาโดย พ.ต.ท.อัคเดช ลัดดาวัลย์</span><span>โทร. <a href="tel:0855563955">08-5556-3955</a></span></div>
+      </div>
+    </aside>
+
+    <!-- ---------- คอลัมน์กลาง + ขวา ---------- -->
+    <div class="shell-main">
+      <header class="topbar">
+        <button type="button" class="tb-btn tb-menu" onclick="toggleSidebar(true)" aria-label="เปิดเมนู"><i class="fas fa-bars"></i></button>
+        <nav id="crumbs" class="crumbs" aria-label="ตำแหน่งปัจจุบัน"></nav>
+        <div class="tb-actions">
+          <div class="tb-theme" role="radiogroup" aria-label="ธีมสี">
+            <button type="button" data-theme-set="light" title="สว่าง" aria-label="ธีมสว่าง"><i class="fas fa-sun"></i></button>
+            <button type="button" data-theme-set="dark" title="มืด" aria-label="ธีมมืด"><i class="fas fa-moon"></i></button>
+            <button type="button" data-theme-set="auto" title="ตามเครื่อง" aria-label="ธีมตามเครื่อง"><i class="fas fa-desktop"></i></button>
+          </div>
+          <button type="button" class="tb-btn" onclick="refreshCurrentPage()" title="โหลดข้อมูลใหม่" aria-label="โหลดข้อมูลใหม่"><i class="fas fa-rotate-right"></i></button>
+          <button type="button" class="tb-btn tb-guide-toggle" onclick="toggleGuide()" title="คำแนะนำ" aria-label="เปิด/ปิดแถบคำแนะนำ"><i class="fas fa-book-open"></i></button>
+          <div class="dropdown">
+            <button type="button" class="user-chip" data-bs-toggle="dropdown" aria-expanded="false" aria-label="เมนูผู้ใช้และการแสดงผล">
+              <span class="user-avatar" aria-hidden="true"><i class="fas fa-user-shield"></i></span>
+              <span class="user-chip-text">
+                <span id="currentUserName" class="user-chip-name"></span>
+                <span id="currentUserRole" class="user-chip-role"></span>
+              </span>
+              <i class="fas fa-chevron-down user-chip-caret" aria-hidden="true"></i>
+            </button>
+            <ul class="dropdown-menu dropdown-menu-end">
+              <li><button type="button" class="dropdown-item" onclick="openDisplaySettings()"><i class="fas fa-universal-access me-2 text-accent"></i>การแสดงผล (ธีม · ตัวอักษร · เสียง)</button></li>
+              <li class="d-none" data-agency-switch><button type="button" class="dropdown-item" onclick="openAgencyPicker()"><i class="fas fa-building-shield me-2 text-accent"></i>หน่วยงานที่แสดง (ตรา)</button></li>
+              <li><button type="button" class="dropdown-item" onclick="showChangePassword(false)"><i class="fas fa-key me-2"></i>เปลี่ยนรหัสผ่าน</button></li>
+              <li><hr class="dropdown-divider"></li>
+              <li><button type="button" class="dropdown-item text-danger" onclick="logout()"><i class="fas fa-right-from-bracket me-2"></i>ออกจากระบบ</button></li>
+            </ul>
+          </div>
+        </div>
+      </header>
+
+      <div class="shell-body">
+        <div class="shell-center" id="shellCenter">
+  <!-- หน้ากรอกที่เคยเป็นป๊อปอัป แสดงที่นี่แทน (script_panels) -->
+  <div id="panelHost" class="panel-host"></div>
+
+  <!-- ================= หน้าแรก: คดีทั้งหมด ================= -->
+  <main id="casesPage" class="app-page" data-page="cases">
+    <div class="page-head">
+      <span class="page-icon" aria-hidden="true"><i class="fas fa-folder-open" id="casesIcon"></i></span>
+      <div class="me-auto">
+        <h1 class="page-title" id="casesTitle">คดีทั้งหมด</h1>
+        <div class="page-sub" id="casesSub">ทั้งหมด <span id="caseCount">0</span> คดี · แยก 3 หมวด: คดีอาญาทั่วไป · คดีเว็บพนัน · คดีนอมินี · คลิกแถวเพื่อเปิดคดี</div>
+      </div>
+      <button type="button" class="btn btn-accent fw-bold btn-lg-pill" onclick="openNewCaseMenu()">
+        <i class="fas fa-plus me-2"></i>เพิ่มคดีใหม่
+      </button>
+    </div>
+    <section class="sheet mb-3">
+      <label class="sheet-label" for="caseSearch">ค้นหา</label>
+      <div class="search-row">
+        <div class="search-box">
+          <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+          <input type="search" id="caseSearch" class="form-control" placeholder="ชื่อเว็บ, URL, เลขคดี, หัวหน้าคดี, ทีมงาน">
+        </div>
+      </div>
+      <div class="chip-row mt-3" id="caseCatChips" role="group" aria-label="กรองหมวดคดี"></div>
+      <div class="chip-row mt-2" id="caseStatusChips" role="group" aria-label="กรองสถานะคดี"></div>
+    </section>
+    <section class="sheet sheet-table" id="caseList"></section>
+  </main>
+
+  <!-- ================= เพิ่ม / แก้ไขคดี (ทีละหน้า ในกล่องกลาง) ================= -->
+  <main id="caseFormPage" class="app-page d-none" data-page="caseForm">
+    <div class="page-head">
+      <span class="page-icon is-green" aria-hidden="true"><i class="fas fa-folder-plus"></i></span>
+      <div class="me-auto">
+        <h1 class="page-title" id="caseModalTitle">เพิ่มคดีใหม่</h1>
+        <div class="page-sub">กรอกทีละหน้า กด "ถัดไป" — บันทึกแล้วระบบสร้างขั้นตอนการทำคดี 8 ขั้นให้ทันที</div>
+      </div>
+    </div>
+    <ol class="wizard-steps" id="cfSteps">
+      <li data-step="1"><span>1</span>ข้อมูลคดี</li>
+      <li data-step="2"><span>2</span>ที่มาของเรื่อง</li>
+      <li data-step="3"><span>3</span>ทีมงานและกำหนดเวลา</li>
+    </ol>
+    <form id="caseForm" class="sheet wizard" novalidate>
+      <fieldset class="wizard-page" data-step="1">
+        <legend class="wizard-title">1. ข้อมูลคดี</legend>
+        <div class="row g-3">
+          <div class="col-12 col-lg-6">
+            <label class="form-label" for="cfType">ประเภทคดี</label>
+            <select id="cfType" class="form-select form-select-lg"></select>
+          </div>
+          <div class="col-12 col-lg-6">
+            <label class="form-label" for="cfUnit">กองที่รับผิดชอบ</label>
+            <select id="cfUnit" class="form-select form-select-lg"></select>
+            <div id="cfUnitHint" class="small text-secondary mt-1"></div>
+          </div>
+          <div class="col-12">
+            <label class="form-label" for="cfName"><span id="cfNameLabel">ชื่อเว็บไซต์ / ชื่อคดี</span> <span class="req">*</span></label>
+            <input type="text" id="cfName" class="form-control form-control-lg" maxlength="150" placeholder="เช่น hdk7.com">
+          </div>
+          <div class="col-12">
+            <label class="form-label" for="cfUrls"><span id="cfUrlsLabel">URL เว็บไซต์</span> <span class="text-secondary">(ถ้ามี · บรรทัดละ 1 URL)</span></label>
+            <textarea id="cfUrls" class="form-control font-monospace" rows="3" placeholder="https://..."></textarea>
+          </div>
+        </div>
+      </fieldset>
+      <fieldset class="wizard-page d-none" data-step="2">
+        <legend class="wizard-title">2. ที่มาของเรื่อง</legend>
+        <div class="row g-3">
+          <div class="col-12 col-lg-5">
+            <label class="form-label" for="cfSource">ที่มาของเรื่อง</label>
+            <select id="cfSource" class="form-select form-select-lg"></select>
+          </div>
+          <div class="col-12 col-lg-7">
+            <label class="form-label" for="cfSourceDetail">รายละเอียดที่มา</label>
+            <input type="text" id="cfSourceDetail" class="form-control form-control-lg" maxlength="300" placeholder="เช่น เลขรับเรื่องร้องเรียน / หน่วยที่ส่งต่อ / หนังสือสั่งการ">
+          </div>
+          <div class="col-12">
+            <label class="form-label" for="cfNote">หมายเหตุ</label>
+            <textarea id="cfNote" class="form-control" rows="3"></textarea>
+          </div>
+        </div>
+      </fieldset>
+      <fieldset class="wizard-page d-none" data-step="3">
+        <legend class="wizard-title">3. ทีมงานและกำหนดเวลา</legend>
+        <div class="row g-3">
+          <div class="col-12 col-lg-6">
+            <label class="form-label" for="cfLead">หัวหน้าคดี</label>
+            <select id="cfLead" class="form-select form-select-lg"></select>
+          </div>
+          <div class="col-12 col-lg-6">
+            <label class="form-label" for="cfStatus">สถานะคดี</label>
+            <select id="cfStatus" class="form-select form-select-lg"></select>
+          </div>
+          <div class="col-12">
+            <span class="form-label d-block">ทีมงานรับผิดชอบ</span>
+            <div id="cfTeam" class="team-picker"></div>
+          </div>
+          <div class="col-12 col-lg-4">
+            <span class="form-label d-block">ระดับความยาก</span>
+            <div id="cfStars" class="star-input" role="radiogroup" aria-label="ระดับความยาก"></div>
+          </div>
+          <div class="col-6 col-lg-4">
+            <label class="form-label" for="cfStart">วันเริ่ม</label>
+            <input type="date" id="cfStart" class="form-control form-control-lg">
+          </div>
+          <div class="col-6 col-lg-4">
+            <label class="form-label" for="cfDeadline">กำหนดเสร็จ</label>
+            <input type="date" id="cfDeadline" class="form-control form-control-lg">
+          </div>
+        </div>
+      </fieldset>
+      <div class="wizard-foot">
+        <button type="button" id="cfDeleteBtn" class="btn btn-outline-danger d-none" onclick="deleteCurrentCase()"><i class="fas fa-trash me-1"></i>ลบคดี</button>
+        <button type="button" class="btn btn-outline-secondary ms-auto" onclick="cancelCaseForm()">ยกเลิก</button>
+        <button type="button" id="cfBackBtn" class="btn btn-outline-light" onclick="caseWizardGo(-1)"><i class="fas fa-arrow-left me-1"></i>ย้อนกลับ</button>
+        <button type="button" id="cfNextBtn" class="btn btn-accent fw-bold btn-lg-pill" onclick="caseWizardGo(1)">ถัดไป<i class="fas fa-arrow-right ms-2"></i></button>
+        <button type="submit" id="cfSaveBtn" class="btn btn-accent fw-bold btn-lg-pill d-none"><i class="fas fa-floppy-disk me-2"></i>บันทึก</button>
+      </div>
+    </form>
+  </main>
+
+  <!-- ================= งานของฉัน / ติดตามงาน (Dashboard) ================= -->
+  <main id="dashboardBody" class="app-page d-none" data-page="dashboard">
+    <div class="page-head">
+      <span class="page-icon is-violet" aria-hidden="true"><i class="fas fa-list-check"></i></span>
+      <div class="me-auto">
+        <h1 class="page-title" id="kpiTitle">งานของฉัน</h1>
+        <div class="page-sub" id="lastUpdated"></div>
+      </div>
+    </div>
+
+    <button type="button" id="adminNotice" class="app-notice w-100 text-start mb-3 d-none" onclick="showPage('users')">
+      <i class="fas fa-user-clock me-2"></i>มีผู้สมัครรออนุมัติ <strong id="pendingRegCount"></strong> คน
+      <span class="text-secondary">— แตะเพื่อตรวจสอบข้อมูลและอนุมัติ</span>
+    </button>
+    <section id="obstacleInbox" class="glass-card mb-4 d-none" aria-live="polite"></section>
+    <div id="kpiRow" class="row g-2 g-md-3 mb-4"></div>
+
+    <section class="glass-card mb-4">
+      <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-2">
+        <h5 class="fw-bold mb-0">ความคืบหน้าคดี</h5>
+        <small class="text-secondary">% = งานที่เสร็จ / งานทั้งหมดของคดี · แตะเพื่อเปิดคดี</small>
+      </div>
+      <div id="caseProgressList" class="progress-list"></div>
+    </section>
+
+    <section id="dashChartSection" class="glass-card mb-4 d-none">
+      <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-2">
+        <h5 class="fw-bold mb-0"><i class="fas fa-diagram-project me-2 text-accent"></i>ผังเส้นทางการเงิน</h5>
+        <select id="dashChartCase" class="form-select form-select-sm w-auto" aria-label="เลือกคดีที่จะดูผังเส้นทางการเงิน"></select>
+      </div>
+      <div id="dashChart"></div>
+    </section>
+
+    <section id="adminMonitor" class="glass-card mb-4 d-none">
+      <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-3">
+        <h5 class="fw-bold mb-0">ติดตามงานค้าง</h5>
+        <div class="btn-group btn-group-sm" role="group" aria-label="มุมมอง">
+          <input type="radio" class="btn-check" name="groupMode" id="modePerson" value="person" checked>
+          <label class="btn btn-outline-primary" for="modePerson"><i class="fas fa-user me-1"></i>รายบุคคล</label>
+          <input type="radio" class="btn-check" name="groupMode" id="modeStage" value="stage">
+          <label class="btn btn-outline-primary" for="modeStage"><i class="fas fa-list-ol me-1"></i>ตามขั้นตอน</label>
+          <input type="radio" class="btn-check" name="groupMode" id="modeTrack" value="track">
+          <label class="btn btn-outline-primary" for="modeTrack"><i class="fas fa-route me-1"></i>ตามสายงาน</label>
+        </div>
+      </div>
+      <div id="urgencyLegend" class="urgency-legend mb-2"></div>
+      <div id="pendingChartWrap" class="chart-wrap"><canvas id="pendingChart" aria-label="กราฟงานค้าง"></canvas></div>
+      <p class="text-secondary small mb-0 mt-2"><i class="fas fa-hand-pointer me-1"></i>แตะแถบเพื่อดูรายการงานของแถวนั้น</p>
+    </section>
+
+    <section class="glass-card">
+      <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-3">
+        <h5 id="taskListTitle" class="fw-bold mb-0"></h5>
+        <button id="clearFilterChip" type="button" class="filter-chip d-none" onclick="clearDashboardFilters()">
+          <span id="filterChipLabel"></span><i class="fas fa-xmark ms-2"></i>
+        </button>
+      </div>
+      <div id="trackChips" class="track-chips mb-3"></div>
+      <div id="taskList" class="task-list"></div>
+      <p class="text-secondary small mb-0 mt-3"><i class="fas fa-hand-pointer me-1"></i>แตะงานเพื่อเปิดคดีนั้น</p>
+    </section>
+  </main>
+
+  <!-- ================= ในคดี: ภาพรวม / ขั้นตอนใหญ่ / เส้นเงิน / รายงาน / เอกสาร ================= -->
+  <main id="caseDetailPage" class="app-page d-none" data-page="caseDetail">
+
+    <!-- หัวหน้าขั้นตอนใหญ่ + แถบงานย่อย (ใช้กับหน้าขั้นตอน และผังเส้นเงินของ ST04 / ไทม์ไลน์ล่อเล่นของ ST01) -->
+    <section id="stageHead" class="stage-top d-none"></section>
+
+    <section class="case-pane" data-pane="overview">
+      <section id="caseHeader" class="sheet mb-3"></section>
+      <div id="ovKpis" class="ov-kpis mb-3"></div>
+      <section class="sheet mb-3">
+        <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+          <h2 class="sheet-title me-auto"><i class="fas fa-route me-2 text-accent"></i>ผังภารกิจการทำคดี</h2>
+          <button type="button" class="btn btn-sm btn-outline-light" onclick="questMapToggleAll(false)"><i class="fas fa-up-right-and-down-left-from-center me-1"></i>ขยายทั้งหมด</button>
+          <button type="button" class="btn btn-sm btn-outline-light" onclick="questMapToggleAll(true)"><i class="fas fa-down-left-and-up-right-to-center me-1"></i>หุบทั้งหมด</button>
+        </div>
+        <p class="small text-secondary mb-2">ด่าน = ขั้นตอนใหญ่ · ภารกิจ = งานย่อย (เสร็จ/ทั้งหมด) · คลิกกล่องเพื่อไปกรอกข้อมูลได้ทันที · ชี้กล่องเพื่อดูคำอธิบายที่แถบขวา</p>
+        <div id="questMap" class="qm-scroll"></div>
+      </section>
+      <details class="sheet sheet-table ov-tasks" id="ovTasksBox">
+        <summary class="ov-tasks-summary">
+          <span class="d-flex align-items-center gap-2"><i class="fas fa-table-list text-accent"></i><span class="sheet-title mb-0">งานค้างของคดี (ดูแบบตาราง)</span><span class="small text-secondary" id="ovTaskCount"></span></span>
+          <i class="fas fa-chevron-down ov-tasks-chev"></i>
+        </summary>
+        <div class="d-flex flex-wrap align-items-center gap-2 mb-2 mt-2">
+          <label class="form-check small mb-0 me-auto"><input type="checkbox" class="form-check-input" id="ovShowDone"> <span class="form-check-label">แสดงงานที่เสร็จ/ยกเลิกแล้วด้วย</span></label>
+          <button type="button" id="addTaskBtn" class="btn btn-accent btn-sm fw-bold d-none" onclick="openTaskForm()"><i class="fas fa-plus me-1"></i>เพิ่มงาน</button>
+          <button type="button" id="aiTaskBtn" class="btn btn-outline-light btn-sm d-none" onclick="askAiForTasks()"><i class="fas fa-wand-magic-sparkles me-1"></i>AI หางานที่ควรเพิ่ม</button>
+        </div>
+        <div id="ovTaskTable"></div>
+      </details>
+    </section>
+
+    <section class="case-pane d-none" data-pane="stage">
+      <section id="stageBody" class="sheet"></section>
+    </section>
+
+    <section class="case-pane d-none" data-pane="accounts">
+      <div id="moneyTaskBar"></div>
+      <section class="sheet mb-3"><div id="caseChart"></div></section>
+      <div id="registerPane"></div>
+    </section>
+
+    <section class="case-pane d-none" data-pane="places">
+      <div id="placesPane"></div>
+    </section>
+
+    <section class="case-pane d-none" data-pane="persons">
+      <div id="personsPane"></div>
+    </section>
+
+    <section class="case-pane d-none" data-pane="field">
+      <div id="fieldOpsPane"></div>
+    </section>
+
+    <section class="case-pane sheet d-none" data-pane="report">
+      <div id="reportPane"></div>
+    </section>
+
+    <section class="case-pane sheet d-none" data-pane="docs">
+      <h2 class="sheet-title mb-1">เอกสารคดี</h2>
+      <p class="text-secondary small mb-3">หลักฐานและไฟล์ประกอบคดี: ภาพถ่าย แผนที่ หนังสือตอบธนาคาร (KYC) และเอกสารอื่น — AI อ่านเป็นข้อความเก็บเป็นฐานข้อมูลของคดี ใช้ประกอบการร่างรายงาน · <b>หมายค้นที่ศาลออก</b> อัปโหลดที่หน้าออกรายงาน คอลัมน์หมายค้น</p>
+      <div id="hubMap"></div>
+      <div id="hubWorkTable"></div>
+      <div id="hubPhotoGuide" class="mb-2"></div>
+      <div class="upload-box mb-3">
+        <input type="file" id="hubFiles" class="form-control" multiple accept=".docx,application/pdf,image/*">
+        <div id="hubPending" class="file-list mt-2"></div>
+        <button type="button" id="hubUploadBtn" class="btn btn-accent btn-sm fw-bold mt-2 d-none" onclick="uploadHubFiles('CASE')">
+          <i class="fas fa-cloud-arrow-up me-1"></i>อัปโหลดและให้ AI อ่าน
+        </button>
+      </div>
+      <div id="hubFilters" class="d-flex flex-wrap gap-1 mb-3"></div>
+      <div id="hubDocs" class="file-list"></div>
+    </section>
+  </main>
+
+  <!-- ================= สอบปากคำ (คำให้การ) — script_interview ================= -->
+  <main id="interviewPage" class="app-page d-none" data-page="interview">
+    <div class="page-head">
+      <span class="page-icon" aria-hidden="true"><i class="fas fa-microphone-lines"></i></span>
+      <div class="me-auto">
+        <h1 class="page-title">สอบปากคำ (คำให้การ)</h1>
+        <div class="page-sub">ผู้กล่าวหา · พยาน · ผู้ต้องหา ทุกคดี · แนวคำถามตามประเด็นการสอบสวน 48 ฐานความผิด + คดีนอมินี · อัดเสียงให้ AI เติมถาม/ตอบ (ข้าฯ) · Word แบบพิมพ์ ส 56-4 / ส 56-5</div>
+      </div>
+    </div>
+    <div id="ivBody"></div>
+  </main>
+
+  <!-- ================= รอบ 66: นำเข้าข้อมูลคดี — script_intake ================= -->
+  <main id="intakePage" class="app-page d-none" data-page="intake">
+    <div class="page-head">
+      <span class="page-icon" aria-hidden="true"><i class="fas fa-file-import"></i></span>
+      <div class="me-auto">
+        <h1 class="page-title">นำเข้าข้อมูลคดี</h1>
+        <div class="page-sub">ข้อความ · ภาพ/PDF · คำให้การผู้มาแจ้ง · บันทึกประจำวัน → AI เติมข้อมูลคดี บุคคล บัญชี → ตรวจแล้วสร้างคดี (อาญาทั่วไป / เว็บพนัน / นอมินี) · ไม่เก็บไฟล์ไว้ในระบบ</div>
+      </div>
+      <button type="button" class="btn btn-outline-light" onclick="showPage('cases')"><i class="fas fa-arrow-left me-1"></i>คดีทั้งหมด</button>
+    </div>
+    <section id="intakeBody" class="sheet"></section>
+  </main>
+
+  <!-- ================= เกษียนหนังสือที่ได้รับ (ไม่ต้องร่าง) — script_endorse ================= -->
+  <main id="endorsePage" class="app-page d-none" data-page="endorse">
+    <div class="page-head">
+      <span class="page-icon" aria-hidden="true"><i class="fas fa-pen-nib"></i></span>
+      <div class="me-auto">
+        <h1 class="page-title">เกษียนหนังสือ</h1>
+        <div class="page-sub">เกษียนหนังสือที่ได้รับ (PDF / ภาพสแกน / ภาพถ่าย) ได้ทันทีโดยไม่ต้องร่าง · ระบบหาที่ว่างไม่ทับตัวอักษรเดิม · พิมพ์ทับลงหนังสือฉบับจริง หรือดาวน์โหลด PDF พร้อมเกษียน · เก็บหนังสือที่เคยเกษียนไว้ให้เปิดแก้ต่อได้ (เห็นเฉพาะคุณและ Admin)</div>
+      </div>
+    </div>
+    <section id="edoSaved" class="mb-2"></section>
+    <section class="conv-start mb-3">
+      <label id="edoDrop" class="conv-drop" for="edoFile">
+        <i class="fas fa-cloud-arrow-up fa-2x mb-2" aria-hidden="true"></i>
+        <span class="fw-bold">เลือกหนังสือที่ได้รับ หรือลากมาวางที่นี่</span>
+        <span class="small text-secondary">PDF หรือภาพ (สแกน/ถ่ายภาพ) · ไม่เกิน 10 MB · เกษียนแล้วระบบเก็บต้นฉบับและการเกษียนไว้ให้</span>
+      </label>
+      <input id="edoFile" type="file" class="d-none" accept=".pdf,image/*,application/pdf">
+    </section>
+    <section id="edoBody"></section>
+  </main>
+
+  <!-- ================= สร้าง / แปลงเอกสาร (ไม่ผูกกับคดี) — script_converter + script_docpage (รอบ 71: 3 ทางเข้า → ตัวแก้เดียว) ================= -->
+  <main id="convertPage" class="app-page d-none" data-page="convert">
+    <div class="page-head">
+      <span class="page-icon" aria-hidden="true"><i class="fas fa-file-word"></i></span>
+      <div class="me-auto">
+        <h1 class="page-title">สร้าง / แปลงเอกสาร</h1>
+        <div class="page-sub">แปลงไฟล์หรือข้อความ · เลือกจากคลังแบบฟอร์ม · ให้ AI เรียบเรียง — ทุกทางเปิดในตัวแก้เดียวกัน · เอกสารที่บันทึกเห็นเฉพาะคุณและ Admin</div>
+      </div>
+    </div>
+    <section id="convSaved" class="mb-2"></section>
+    <div id="convTabs" class="doc-tabs mb-3"></div>
+    <section id="convEntry-file" class="conv-start conv-entry mb-3" data-entry="file" role="tabpanel" aria-label="จากไฟล์ / ข้อความ">
+      <div class="conv-target">
+        <label class="small fw-bold" for="convTarget">แปลงลงแบบฟอร์ม</label>
+        <select id="convTarget" class="form-select form-select-sm w-auto"></select>
+        <button type="button" id="convNewBtn" class="btn btn-sm btn-outline-primary ms-auto" onclick="convNewFromTarget()"><i class="fas fa-file-circle-plus me-1"></i><span>ร่างบันทึกข้อความใหม่</span></button>
+      </div>
+      <label id="convDrop" class="conv-drop" for="convFile">
+        <i class="fas fa-cloud-arrow-up fa-2x mb-2" aria-hidden="true"></i>
+        <span class="fw-bold">เลือกไฟล์เอกสาร หรือลากมาวางที่นี่</span>
+        <span class="small text-secondary">Word (.docx) อ่านตรงจากไฟล์ · PDF / ภาพ ให้ AI ถอดข้อความ · ไม่เกิน 10 MB</span>
+      </label>
+      <input id="convFile" type="file" class="d-none" accept=".docx,.pdf,image/*,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf">
+      <details class="conv-paste" open>
+        <summary class="small fw-bold">หรือวางข้อความหนังสือทั้งฉบับ (ระบบแยกให้ทันทีที่วาง)</summary>
+        <textarea id="convPaste" class="form-control mt-2" rows="6" placeholder="ลากคลุมข้อความทั้งฉบับตั้งแต่ ที่ / ส่วนราชการ ถึงบรรทัดลงชื่อ แล้ววางที่นี่ — คัดลอกจาก PDF เว็บ หรือ LINE ที่บรรทัดติดกันหรือถูกตัดก็ได้ ระบบแยก หน่วยงาน · ที่ · วันที่ · เรื่อง · เรียน · เนื้อหา · ข้อย่อย · ลงชื่อ และตรวจว่าเป็นหนังสือภายในหรือภายนอกให้"></textarea>
+        <div class="conv-mode mt-2" role="radiogroup" aria-label="วิธีแยกส่วน">
+          <span class="small fw-bold">วิธีแยก:</span>
+          <label class="conv-mode-opt" title="ซ่อมสระที่เพี้ยน ต่อบรรทัดที่ถูกตัด ข้อย่อยขึ้นย่อหน้าใหม่ แล้วแยกส่วน"><input type="radio" name="convPasteMode" value="auto" checked> อัตโนมัติ</label>
+          <label class="conv-mode-opt" title="ไม่แก้ตัวอักษร ไม่ต่อบรรทัด ไม่แยกข้อย่อย — แยกเฉพาะช่องหัวหนังสือและลงชื่อ"><input type="radio" name="convPasteMode" value="keep"> ตามต้นฉบับ (ไม่เปลี่ยนข้อความ)</label>
+          <label class="conv-mode-opt" title="AI จัดโครงหนังสือ แยกส่วน ข้อย่อย และแก้สระ/คำพิมพ์ผิด โดยคงถ้อยคำเดิม"><input type="radio" name="convPasteMode" value="ai"> ให้ AI ช่วยแยกและจัดรูปแบบ</label>
+          <button type="button" class="btn btn-sm btn-link link-accent ms-auto" onclick="convReadText()" title="ใช้เมื่อพิมพ์ข้อความเอง (วางข้อความ ระบบแยกให้ทันที)"><i class="fas fa-scissors me-1"></i>แยกส่วนจากข้อความนี้</button>
+        </div>
+      </details>
+    </section>
+    <section id="convEntry-library" class="conv-entry mb-3 d-none" data-entry="library" role="tabpanel" aria-label="คลังแบบฟอร์ม"><div id="convEntryLibrary"></div></section>
+    <section id="convEntry-ai" class="conv-entry conv-ai mb-3 d-none" data-entry="ai" role="tabpanel" aria-label="ให้ AI ร่าง"><div id="convEntryAi"></div></section>
+    <section id="convBody"></section>
+  </main>
+
+  <!-- ================= แบบฟอร์มเอกสาร ส.56 (ไม่ผูกกับคดี + ในคดี) — script_formdocs + formlayout ================= -->
+  <main id="formsPage" class="app-page d-none" data-page="forms">
+    <div class="page-head">
+      <span class="page-icon" aria-hidden="true"><i class="fas fa-file-signature"></i></span>
+      <div class="me-auto">
+        <h1 class="page-title">แบบฟอร์มเอกสาร (ส.56)</h1>
+        <div class="page-sub">บันทึกการจับกุม / เด็กหรือเยาวชน / บันทึกการตรวจค้น / ค้นโดยไม่มีหมาย ม.92(4) · กรอกช่อง ข้อความตายตัวตามแบบพิมพ์ · แบบฟอร์มในคดีอยู่ที่หน้าออกรายงานของคดี</div>
+      </div>
+    </div>
+    <section id="formsBody" class="sheet"></section>
+  </main>
+
+  <!-- ================= กองของฉัน — script_units ================= -->
+  <main id="companiesPage" class="app-page d-none" data-page="companies">
+    <div class="page-head">
+      <span class="page-icon" aria-hidden="true"><i class="fas fa-building-user"></i></span>
+      <div class="me-auto">
+        <h1 class="page-title">นิติบุคคลที่ตรวจสอบ</h1>
+        <div class="page-sub">พ.ร.บ.การประกอบธุรกิจของคนต่างด้าว 2542 · ทุกบริษัท: ทำถึงด่านไหน มีพิรุธอะไร โอกาสผิดกี่ % เสี่ยงผิดมาตราใด</div>
+      </div>
+      <button type="button" class="btn btn-accent fw-bold" onclick="openCompany('')"><i class="fas fa-plus me-2"></i>เพิ่มบริษัท</button>
+    </div>
+    <div id="coListBody"></div>
+  </main>
+
+  <main id="companyPage" class="app-page d-none" data-page="company">
+    <div class="page-head">
+      <span class="page-icon" aria-hidden="true"><i class="fas fa-building"></i></span>
+      <div class="me-auto min-w-0">
+        <h1 class="page-title" id="coTitle">บริษัท</h1>
+        <div class="page-sub" id="coSub"></div>
+      </div>
+    </div>
+    <div id="coBody"></div>
+  </main>
+
+  <main id="unitPage" class="app-page d-none" data-page="unit">
+    <div class="page-head">
+      <span class="page-icon" aria-hidden="true"><i class="fas fa-people-group"></i></span>
+      <div class="me-auto">
+        <h1 class="page-title">กองของฉัน</h1>
+        <div class="page-sub">สถานที่ทำงาน · รายชื่อเจ้าหน้าที่ของกอง (เพิ่ม / แก้ / ลบ / นำเข้าจากไฟล์ให้ AI ช่วยกรอก)</div>
+      </div>
+    </div>
+    <div id="unitBody"></div>
+  </main>
+
+  <main id="formEditPage" class="app-page d-none" data-page="formEdit">
+    <div class="page-head">
+      <span class="page-icon" aria-hidden="true"><i class="fas fa-file-pen"></i></span>
+      <div class="me-auto">
+        <h1 id="formEditTitle" class="page-title">แบบฟอร์ม</h1>
+        <div id="formEditSub" class="page-sub"></div>
+      </div>
+    </div>
+    <section id="formEditBody" class="fe-layout"></section>
+  </main>
+
+  <!-- ================= ผู้ใช้ (Admin) ================= -->
+  <main id="usersPage" class="app-page d-none" data-page="users">
+    <div class="page-head">
+      <span class="page-icon is-violet" aria-hidden="true"><i class="fas fa-users"></i></span>
+      <div class="me-auto">
+        <h1 class="page-title">ผู้ใช้</h1>
+        <div class="page-sub">อนุมัติผู้สมัคร / ระงับผู้ใช้ / ข้อมูลตัวอย่าง</div>
+      </div>
+    </div>
+    <div class="d-flex flex-wrap gap-2 mb-3">
+      <a id="dbSheetLink" class="btn btn-sm btn-outline-light d-none" target="_blank" rel="noopener">
+        <i class="fas fa-table me-1"></i>เปิดฐานข้อมูล (Google Sheet)
+      </a>
+      <button type="button" class="btn btn-sm btn-outline-light" onclick="createDemoData()">
+        <i class="fas fa-flask me-1"></i>สร้างคดีตัวอย่าง (จำลองจากรายงานจริง)
+      </button>
+      <button type="button" class="btn btn-sm btn-outline-danger" onclick="deleteDemoData()">
+        <i class="fas fa-trash me-1"></i>ลบข้อมูลตัวอย่าง
+      </button>
+    </div>
+    <section class="mb-4">
+      <h5 class="fw-bold mb-1">รออนุมัติ <span id="pendingUserCount" class="text-secondary fw-normal"></span></h5>
+      <p class="text-secondary small mb-3">ตรวจสอบว่าเป็นทีมงานจริงก่อนอนุมัติ แตะเบอร์โทรเพื่อโทรสอบถามได้</p>
+      <div id="pendingUserList" class="user-list"></div>
+    </section>
+    <section>
+      <h5 class="fw-bold mb-3">ผู้ใช้ทั้งหมด <span id="userCount" class="text-secondary fw-normal"></span></h5>
+      <div id="userList" class="user-list"></div>
+    </section>
+  </main>
+
+        </div>
+
+        <!-- ---------- คอลัมน์ขวา: คำแนะนำ / คู่มือ ---------- -->
+        <aside class="guide" id="guidePanel" aria-label="คำแนะนำ" aria-live="polite">
+          <div class="guide-head">
+            <span class="guide-head-icon" aria-hidden="true"><i class="fas fa-compass"></i></span>
+            <span class="fw-bold">คำแนะนำ</span>
+            <button type="button" class="tb-btn ms-auto guide-close" onclick="toggleGuide(false)" aria-label="ปิดแถบคำแนะนำ"><i class="fas fa-xmark"></i></button>
+          </div>
+          <div id="guideBody" class="guide-body"></div>
+        </aside>
+      </div>
+    </div>
+  </div>
+  <div class="sb-backdrop" onclick="toggleSidebar(false)" aria-hidden="true"></div>
+  <!-- มือถือ: แถบลัดด้านล่าง (นิ้วโป้งเอื้อมถึง) -->
+  <nav id="mDock" class="m-dock" aria-label="ทางลัด"></nav>
+
+  <!-- ================= รายละเอียดสถานที่ / บุคคล (เปิดในกล่องกลาง) ================= -->
+  <div class="modal fade" id="fieldModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 id="fieldModalTitle" class="modal-title fw-bold"></h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+        </div>
+        <div class="modal-body" id="fieldModalBody"></div>
+        <div class="modal-footer">
+          <button type="button" id="fieldDeleteBtn" class="btn btn-outline-danger me-auto d-none"><i class="fas fa-trash me-1"></i>ลบ</button>
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="button" id="fieldSaveBtn" class="btn btn-accent fw-bold"><i class="fas fa-floppy-disk me-1"></i>บันทึก</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <input type="file" id="reportImportFile" class="d-none" accept=".docx,application/pdf">
+  <div id="stepFileHolder" class="d-none">
+    <input type="file" id="stepFiles" class="form-control" multiple accept=".docx,application/pdf,image/*">
+    <div id="stepFileList" class="file-list mt-2"></div>
+  </div>
+
+  <!-- ================= เพิ่ม/แก้บัญชีบนแผนผังเส้นเงิน ================= -->
+  <div class="modal fade" id="chartAccountModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-scrollable modal-fullscreen-sm-down">
+      <form id="chartAccountForm" class="modal-content" novalidate>
+        <div class="modal-header">
+          <h5 id="chartAccountTitle" class="modal-title fw-bold"></h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+        </div>
+        <div class="modal-body">
+          <div class="row g-3">
+            <div class="col-12 col-md-5"><label class="form-label small" for="caBank">ธนาคาร *</label><select id="caBank" class="form-select"></select></div>
+            <div class="col-12 col-md-7"><label class="form-label small" for="caNo">เลขบัญชี *</label><input type="text" id="caNo" class="form-control font-monospace" inputmode="numeric" maxlength="24"></div>
+            <div class="col-12 col-md-7"><label class="form-label small" for="caName">ชื่อบัญชี</label><input type="text" id="caName" class="form-control" maxlength="150"></div>
+            <div class="col-12 col-md-5"><label class="form-label small" for="caRole">บทบาท</label><select id="caRole" class="form-select"></select></div>
+            <div class="col-12">
+              <span class="form-label small d-block">รับเงินต่อจากบัญชี (ต้นทาง)</span>
+              <div id="caFrom" class="team-picker"></div>
+            </div>
+            <div class="col-6"><label class="form-label small" for="caCount">จำนวนครั้งที่รับโอน</label><input type="number" id="caCount" class="form-control" min="0" inputmode="numeric"></div>
+            <div class="col-6"><label class="form-label small" for="caAmount">ยอดรวม (บาท)</label><input type="text" id="caAmount" class="form-control" inputmode="decimal"></div>
+            <div class="col-12"><label class="form-label small" for="caNote">หมายเหตุ / ที่มา</label><textarea id="caNote" class="form-control" rows="2" placeholder="เช่น ตาม Statement ธ.กรุงไทย ช่วง 2 ธ.ค. 67 – 7 ม.ค. 68"></textarea></div>
+          </div>
+          <p class="small text-secondary mt-3 mb-0">บัญชีใหม่จะได้งาน "ขอข้อมูลบัญชี" ในด่านเส้นทางการเงินให้อัตโนมัติ</p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="submit" class="btn btn-accent fw-bold"><i class="fas fa-floppy-disk me-1"></i>บันทึก</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================= หน้าต่างรายละเอียดบัญชี (แตะบัญชีบนผัง) ================= -->
+  <div class="modal fade" id="accountModal" tabindex="-1" aria-hidden="true" aria-label="รายละเอียดบัญชี">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable modal-fullscreen-lg-down">
+      <div class="modal-content">
+        <div class="modal-body" id="caseFlow"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= เพิ่มปลายทางของเงิน (บัญชี / ถอนเงินสด / อื่นๆ) ================= -->
+  <div class="modal fade" id="destModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-scrollable modal-fullscreen-sm-down">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 id="destTitle" class="modal-title fw-bold"></h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+        </div>
+        <div class="modal-body" id="destBody"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="button" id="destSave" class="btn btn-accent fw-bold"><i class="fas fa-floppy-disk me-1"></i>บันทึก</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= แก้ไขเส้นเงินของบัญชี (ขาออก/ขาเข้า) เรียงยอดมากไปน้อย ================= -->
+  <div class="modal fade" id="flowEditModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable modal-fullscreen-lg-down">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 id="flowEditTitle" class="modal-title fw-bold"></h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+        </div>
+        <div class="modal-body" id="flowEditBody"></div>
+        <div class="modal-footer">
+          <span id="flowEditChanges" class="small me-auto"></span>
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="button" id="flowEditSave" class="btn btn-accent fw-bold" disabled><i class="fas fa-floppy-disk me-1"></i>บันทึกเส้นเงิน</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= นำเข้ารายการเดินบัญชี (Excel ดิบจากธนาคาร) ================= -->
+  <div class="modal fade" id="stmtImportModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable modal-fullscreen-md-down">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title fw-bold"><i class="fas fa-file-import me-2"></i>เพิ่มไฟล์ Statement จากธนาคาร</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+        </div>
+        <div class="modal-body">
+          <ol class="small text-secondary mb-2 ps-3">
+            <li>เลือกไฟล์ Excel ที่ธนาคารส่งมา ใช้ไฟล์ตามที่ได้รับ ไม่ต้องแก้ไข (.xlsx .xls .csv เลือกหลายไฟล์พร้อมกันได้)</li>
+            <li>ระบบอ่านและสรุปให้ทันทีในเครื่องนี้ (ยังไม่บันทึก) ตรวจชื่อบัญชี ช่วงวันที่ และยอดเงินที่แสดง</li>
+            <li>กด "บันทึกเข้าคดี" ไฟล์ต้นฉบับและไฟล์สรุปจะเก็บใน Drive ของคดี</li>
+          </ol>
+          <details class="small mb-2" id="stmtRematchRow">
+            <summary class="text-secondary"><i class="fas fa-gear me-1"></i>ตัวเลือกขั้นสูง (ปกติไม่ต้องแก้)</summary>
+            <label class="d-flex gap-2 align-items-start mt-1">
+              <input type="checkbox" class="form-check-input mt-1" id="stmtRematch" checked>
+              <span><b>วิเคราะห์ร่วมกับ Statement เดิมของคดีนี้</b> <span id="stmtRematchCount" class="text-secondary"></span><br>
+                <span class="text-secondary">เติมชื่อคู่โอนที่ไฟล์หนึ่งไม่มีจากไฟล์อื่น และอัปเดตไฟล์เดิม (ไฟล์เยอะจะใช้เวลานานขึ้น)</span></span>
+            </label>
+          </details>
+          <div class="upload-box mb-2">
+            <label class="form-label small fw-bold" for="stmtFiles">เลือกไฟล์ Statement (Excel)</label>
+            <input type="file" id="stmtFiles" class="form-control" multiple accept=".xlsx,.xls,.csv">
+          </div>
+          <div id="stmtStatus" class="small mb-2" aria-live="polite"></div>
+          <div id="stmtResults" class="d-flex flex-column gap-2"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="button" id="stmtSaveBtn" class="btn btn-accent fw-bold" disabled><i class="fas fa-floppy-disk me-1"></i>บันทึกเข้าคดี</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= ฟอร์มรายการล่อเล่น ================= -->
+  <div class="modal fade" id="baitModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-scrollable modal-fullscreen-sm-down">
+      <form id="baitForm" class="modal-content" novalidate>
+        <div class="modal-header">
+          <h5 id="baitModalTitle" class="modal-title fw-bold"></h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+        </div>
+        <div class="modal-body">
+          <div id="bfDraft"></div>
+          <div id="bfTypes" class="status-picker mb-3" role="radiogroup" aria-label="ประเภทรายการ"></div>
+          <div class="row g-3">
+            <div class="col-12 col-md-6">
+              <label class="form-label small" for="bfAt">วันเวลา *</label>
+              <input type="datetime-local" id="bfAt" class="form-control">
+            </div>
+            <div class="col-12 col-md-6 bf-field" data-field="amount">
+              <label class="form-label small" for="bfAmount" id="bfAmountLabel">จำนวนเงิน (บาท)</label>
+              <input type="text" id="bfAmount" class="form-control" inputmode="decimal" placeholder="0.00">
+            </div>
+            <div class="col-12 col-md-6 bf-field" data-field="game">
+              <label class="form-label small" for="bfGame">ประเภทเกม</label>
+              <input type="text" id="bfGame" class="form-control" list="gameList" maxlength="60">
+              <datalist id="gameList">
+                <option value="บาคาร่า"></option><option value="สล็อต"></option><option value="แทงบอล / กีฬา"></option>
+                <option value="หวย"></option><option value="ไฮโล"></option><option value="รูเล็ต"></option><option value="ไก่ชน"></option>
+              </datalist>
+            </div>
+            <div class="col-12 bf-field" data-field="account">
+              <span class="form-label small d-block" id="bfAccountLabel"></span>
+              <div class="row g-2">
+                <div class="col-5 col-md-3">
+                  <select id="bfBank" class="form-select" aria-label="ธนาคาร"></select>
+                </div>
+                <div class="col-7 col-md-4">
+                  <input type="text" id="bfAccountNo" class="form-control font-monospace" inputmode="numeric" placeholder="เลขบัญชี / พร้อมเพย์" maxlength="24">
+                </div>
+                <div class="col-12 col-md-5">
+                  <input type="text" id="bfAccountName" class="form-control" placeholder="ชื่อบัญชี" maxlength="150">
+                </div>
+              </div>
+            </div>
+            <div class="col-12 col-md-6 bf-field" data-field="ref">
+              <label class="form-label small" for="bfRef" id="bfRefLabel">เลขอ้างอิง</label>
+              <input type="text" id="bfRef" class="form-control" maxlength="60">
+            </div>
+            <div class="col-12" id="bfExtra"></div>
+            <div class="col-12">
+              <label class="form-label small" for="bfDetail">รายละเอียด</label>
+              <textarea id="bfDetail" class="form-control" rows="3"></textarea>
+            </div>
+            <div class="col-12">
+              <span class="form-label small d-block">ภาพหลักฐาน <span class="text-secondary">(ภาพหรือ PDF ไม่เกิน 10 MB ต่อไฟล์)</span></span>
+              <div id="bfPhotoGuide" class="mb-2"></div>
+              <div id="bfFiles" class="file-list mb-2"></div>
+              <input type="file" id="bfNewFiles" class="form-control" accept="image/*,application/pdf" multiple>
+              <div id="bfNewList" class="file-list mt-2"></div>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="bfDeleteBtn" class="btn btn-outline-danger me-auto d-none" onclick="deleteCurrentBaitEvent()">
+            <i class="fas fa-trash me-1"></i>ลบ
+          </button>
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ปิด</button>
+          <button type="submit" id="bfSaveBtn" class="btn btn-accent fw-bold"><i class="fas fa-floppy-disk me-1"></i>บันทึก</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================= แก้ไขหัวข้อรายงาน ================= -->
+  <div class="modal fade" id="sectionModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable modal-fullscreen-md-down">
+      <div class="modal-content">
+        <div class="modal-header">
+          <div>
+            <h5 id="sectionModalTitle" class="modal-title fw-bold"></h5>
+            <div id="sectionModalInfo" class="small text-secondary"></div>
+          </div>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+        </div>
+        <div class="modal-body">
+          <textarea id="sectionEditor" class="form-control report-editor" rows="14"></textarea>
+          <div class="d-flex flex-wrap gap-2 mt-3">
+            <button type="button" class="btn btn-sm btn-outline-primary" onclick="askAiForSection('revise')">
+              <i class="fas fa-wand-magic-sparkles me-1"></i>ให้ AI ปรับหัวข้อนี้
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-primary" onclick="askAiForSection('insert')">
+              <i class="fas fa-square-plus me-1"></i>แทรกข้อมูลใหม่
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-primary" onclick="openInsertFigure()" title="วางภาพตรงตำแหน่งเคอร์เซอร์ในข้อความ">
+              <i class="fas fa-image me-1"></i>แทรกภาพ
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-light" onclick="showSectionHistory()">
+              <i class="fas fa-clock-rotate-left me-1"></i>ประวัติ
+            </button>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="button" class="btn btn-accent fw-bold" onclick="saveCurrentSection()">
+            <i class="fas fa-floppy-disk me-1"></i>บันทึก
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= ส่งออกหนังสือราชการ ================= -->
+  <div class="modal fade" id="exportModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-scrollable modal-fullscreen-sm-down">
+      <form id="exportForm" class="modal-content" novalidate>
+        <div class="modal-header">
+          <h5 class="modal-title fw-bold"><i class="fas fa-file-export me-2"></i>ส่งออกเป็นหนังสือราชการ</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+        </div>
+        <div class="modal-body">
+          <div id="exportNotConfigured" class="app-notice mb-3 d-none">
+            ยังไม่ได้ตั้งค่าบริการจัดรูปแบบ — ใส่ <strong>GOV_DOC_URL</strong> และ <strong>GOV_DOC_KEY</strong> ใน Script Properties (ค่าเดียวกับโปรแกรมแปลงเอกสารเดิม)
+          </div>
+          <!-- หัวหนังสือ: เลือกแบบที่บันทึกไว้ หรือพิมพ์แล้วเลือกจากรายการที่เดาให้ -->
+          <section class="doc-part mb-3" aria-labelledby="exHeadTitle">
+            <div class="preset-bar">
+              <label id="exHeadTitle" class="fw-bold small text-nowrap" for="exHeadPreset">หัวหนังสือ</label>
+              <select id="exHeadPreset" class="form-select form-select-sm" onchange="applyDocPreset('head', true)"></select>
+              <button type="button" class="btn btn-sm btn-outline-light" onclick="saveDocPreset('head')" title="บันทึกเป็นแบบหัวหนังสือ" aria-label="บันทึกเป็นแบบหัวหนังสือ"><i class="fas fa-floppy-disk"></i></button>
+              <button type="button" id="exHeadDelete" class="btn btn-sm btn-outline-danger d-none" onclick="deleteDocPreset('head')" title="ลบแบบนี้" aria-label="ลบแบบหัวหนังสือนี้"><i class="fas fa-trash"></i></button>
+            </div>
+            <div class="row g-2 mt-1">
+              <div class="col-12 col-md-8"><label class="form-label small" for="exDepartment">ส่วนราชการ</label><input type="text" id="exDepartment" class="form-control" maxlength="160" list="exDepartmentList" autocomplete="off" placeholder="เช่น กก.4 บก.ปอศ."></div>
+              <div class="col-12 col-md-4"><label class="form-label small" for="exPhone">โทร.</label><input type="text" id="exPhone" class="form-control" maxlength="40" inputmode="tel" list="exPhoneList" autocomplete="off"></div>
+              <div class="col-7"><label class="form-label small" for="exDocNumber">ที่ (เลขหนังสือ)</label><input type="text" id="exDocNumber" class="form-control" maxlength="100" list="exDocNumberList" autocomplete="off" placeholder="เช่น ตช 0026.94/"></div>
+              <div class="col-5"><label class="form-label small" for="exDate">วันที่</label><input type="text" id="exDate" class="form-control" maxlength="60"></div>
+              <div class="col-12"><label class="form-label small" for="exSubject">เรื่อง *</label><input type="text" id="exSubject" class="form-control" maxlength="300"></div>
+              <div class="col-12"><label class="form-label small" for="exTo">เรียน *</label><input type="text" id="exTo" class="form-control" maxlength="200" list="exToList" autocomplete="off" placeholder="พิมพ์แล้วเลือกจากรายการ หรือพิมพ์ใหม่"></div>
+            </div>
+          </section>
+
+          <!-- ท้ายหนังสือ: ผู้ลงนาม เลือกจากผู้ใช้ในระบบ/ชื่อที่เคยใช้ หรือพิมพ์ชื่อใหม่ -->
+          <section class="doc-part" aria-labelledby="exFootTitle">
+            <div class="preset-bar">
+              <label id="exFootTitle" class="fw-bold small text-nowrap" for="exFootPreset">ผู้ลงนาม</label>
+              <select id="exFootPreset" class="form-select form-select-sm" onchange="applyDocPreset('foot', true)"></select>
+              <button type="button" class="btn btn-sm btn-outline-light" onclick="saveDocPreset('foot')" title="บันทึกเป็นแบบผู้ลงนาม" aria-label="บันทึกเป็นแบบผู้ลงนาม"><i class="fas fa-floppy-disk"></i></button>
+              <button type="button" id="exFootDelete" class="btn btn-sm btn-outline-danger d-none" onclick="deleteDocPreset('foot')" title="ลบแบบนี้" aria-label="ลบแบบผู้ลงนามนี้"><i class="fas fa-trash"></i></button>
+            </div>
+            <div class="row g-2 mt-1">
+              <div class="col-12"><label class="form-label small" for="exName">ชื่อ - นามสกุล</label><input type="text" id="exName" class="form-control" maxlength="120" list="exSignerList" autocomplete="off" placeholder="พิมพ์ชื่อหรือชื่อเล่น แล้วเลือก — ยศ/ตำแหน่งจะเติมให้"></div>
+              <div class="col-4"><label class="form-label small" for="exRank">ยศ</label><input type="text" id="exRank" class="form-control" maxlength="30"></div>
+              <div class="col-8"><label class="form-label small" for="exPosition">ตำแหน่ง</label><input type="text" id="exPosition" class="form-control" maxlength="200" list="exPositionList" autocomplete="off"></div>
+            </div>
+          </section>
+
+          <datalist id="exDepartmentList"></datalist>
+          <datalist id="exPhoneList"></datalist>
+          <datalist id="exDocNumberList"></datalist>
+          <datalist id="exToList"></datalist>
+          <datalist id="exSignerList"></datalist>
+          <datalist id="exPositionList"></datalist>
+          <div id="exSavedNote" class="small text-success mt-2 d-none"><i class="fas fa-circle-check me-1"></i>ใส่ค่าที่ใช้ครั้งก่อนไว้ให้แล้ว</div>
+          <p class="small text-secondary mt-3 mb-0">ระบบจำค่าทุกครั้งที่ส่งออก ครั้งหน้าพิมพ์แล้วเลือกจากรายการได้ · <i class="fas fa-floppy-disk"></i> = เก็บเป็นแบบ เลือกใช้ซ้ำได้หลายแบบ · เนื้อหาใช้หัวข้อ 1–5 และคำลงท้ายจากรายงาน สำเนาเก็บในโฟลเดอร์คดี "5_เอกสารที่ระบบสร้าง"</p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-light" onclick="exportReport('pdf')"><i class="fas fa-file-pdf me-1"></i>PDF</button>
+          <button type="button" class="btn btn-accent fw-bold" onclick="exportReport('docx')"><i class="fas fa-file-word me-1"></i>Word</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================= ข้อเสนอจาก AI / ประวัติ ================= -->
+  <div class="modal fade" id="proposalModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable modal-fullscreen-md-down">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 id="proposalTitle" class="modal-title fw-bold"></h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+        </div>
+        <div id="proposalBody" class="modal-body"></div>
+        <div id="proposalFooter" class="modal-footer"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= ดูไฟล์แนบ ================= -->
+  <div class="modal fade" id="fileViewerModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable modal-fullscreen-md-down">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 id="fileViewerTitle" class="modal-title fw-bold text-break"></h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+        </div>
+        <div id="fileViewerBody" class="modal-body text-center"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= ฟอร์มงาน ================= -->
+  <div class="modal fade" id="taskModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-scrollable modal-fullscreen-sm-down">
+      <form id="taskForm" class="modal-content" novalidate>
+        <div class="modal-header">
+          <h5 id="taskModalTitle" class="modal-title fw-bold"></h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+        </div>
+        <div class="modal-body">
+          <div id="tfBlockedNotice" class="app-notice mb-3 d-none"></div>
+          <div id="tfGuide" class="task-guide mb-3 d-none"></div>
+
+          <div id="tfDetailFields" class="row g-3 mb-3">
+            <div class="col-12">
+              <label class="form-label small" for="tfName">ชื่องาน *</label>
+              <input type="text" id="tfName" class="form-control" maxlength="200">
+            </div>
+            <div class="col-12 col-md-6">
+              <label class="form-label small" for="tfStage">ขั้นตอน</label>
+              <select id="tfStage" class="form-select"></select>
+            </div>
+            <div class="col-12 col-md-6">
+              <label class="form-label small" for="tfAssignee">ผู้รับผิดชอบ</label>
+              <select id="tfAssignee" class="form-select"></select>
+            </div>
+            <div class="col-6">
+              <label class="form-label small" for="tfDue">กำหนดส่ง</label>
+              <input type="date" id="tfDue" class="form-control">
+            </div>
+            <div class="col-6">
+              <label class="form-label small" for="tfPriority">ความเร่งด่วน</label>
+              <select id="tfPriority" class="form-select"></select>
+            </div>
+            <div class="col-12">
+              <label class="form-label small" for="tfTrack">สายงาน</label>
+              <select id="tfTrack" class="form-select"></select>
+            </div>
+          </div>
+
+          <div id="tfReadonly" class="task-readonly mb-3 d-none"></div>
+
+          <div id="tfProgressFields">
+            <span class="form-label small d-block">สถานะ</span>
+            <div id="tfStatus" class="status-picker mb-3" role="radiogroup" aria-label="สถานะงาน"></div>
+            <label class="form-label small" for="tfObstacle">ปัญหาอุปสรรค <span class="text-secondary">(ส่งถึงผู้บังคับบัญชา)</span></label>
+            <textarea id="tfObstacle" class="form-control" rows="2"></textarea>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="tfDeleteBtn" class="btn btn-outline-danger me-auto d-none" onclick="deleteCurrentTask()">
+            <i class="fas fa-trash me-1"></i>ลบงาน
+          </button>
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ปิด</button>
+          <button type="submit" id="tfSaveBtn" class="btn btn-accent fw-bold"><i class="fas fa-floppy-disk me-1"></i>บันทึก</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+</div>

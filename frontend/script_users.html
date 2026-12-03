@@ -1,0 +1,213 @@
+<script>
+  /* ================= ผู้ใช้ (Admin): อนุมัติผู้สมัคร / ระงับ / เปิดใช้งาน ================= */
+  const UserAdmin = { users: [], units: [] };
+
+  async function loadUserAdmin() {
+    const page = document.getElementById('usersPage');
+    if (!UserAdmin.users.length) {
+      document.getElementById('pendingUserList').replaceChildren(el('div', 'empty-state', 'กำลังโหลดรายชื่อ...'));
+      document.getElementById('userList').replaceChildren();
+    }
+    page.classList.add('is-refreshing');
+    try {
+      const result = await callApi('apiListUsers');
+      if (!result || !result.success) return showApiError(result, 'โหลดรายชื่อผู้ใช้ไม่สำเร็จ');
+      UserAdmin.users = result.users;
+      UserAdmin.units = result.units || [];
+      const sheetLink = document.getElementById('dbSheetLink');
+      sheetLink.href = result.sheetUrl;
+      sheetLink.classList.toggle('d-none', !result.sheetUrl);
+      renderUserAdmin();
+    } catch (error) {
+      showError(error);
+    } finally {
+      page.classList.remove('is-refreshing');
+    }
+  }
+
+  function renderUserAdmin() {
+    const pending = UserAdmin.users.filter(u => u.status === 'รออนุมัติ');
+    const others = UserAdmin.users.filter(u => u.status !== 'รออนุมัติ');
+    setPendingUserBadge(pending.length);
+
+    document.getElementById('pendingUserCount').textContent = '(' + pending.length + ')';
+    const pendingList = document.getElementById('pendingUserList');
+    if (pending.length) pendingList.replaceChildren(...pending.map(renderUserCard));
+    else pendingList.replaceChildren(el('div', 'empty-state', 'ไม่มีผู้สมัครรออนุมัติ'));
+
+    document.getElementById('userCount').textContent = '(' + others.length + ')';
+    document.getElementById('userList').replaceChildren(...others.map(renderUserCard));
+  }
+
+  function setPendingUserBadge(count) {
+    const badge = document.getElementById('pendingUserBadge');
+    badge.textContent = count;
+    badge.classList.toggle('d-none', !count);
+  }
+
+  function renderUserCard(u) {
+    const card = el('div', 'user-card' + (u.status === 'ระงับ' ? ' is-muted' : ''));
+
+    const top = el('div', 'd-flex justify-content-between align-items-start gap-2');
+    const names = el('div');
+    names.append(el('div', 'fw-bold', u.callName), el('div', 'small text-secondary', [u.displayName, u.position].filter(Boolean).join(' · ')));
+    const badges = el('div', 'd-flex flex-wrap gap-1 justify-content-end flex-shrink-0');
+    badges.append(userStatusBadge(u.status));
+    if (u.role === 'Admin') badges.append(countPill('fa-user-shield', 'Admin', ''));
+    top.append(names, badges);
+    card.append(top);
+
+    if (u.departments.length || u.team) {
+      const depts = el('div', 'd-flex flex-wrap gap-1 mt-2');
+      u.departments.forEach(d => depts.append(el('span', 'dept-chip', d)));
+      if (u.team) depts.append(el('span', 'dept-chip is-plain', u.team));
+      card.append(depts);
+    }
+
+    // กองที่สังกัด: กำหนดว่าผู้ใช้เห็นคดีของกองใด (สร้างกองที่เมนู "กองของฉัน")
+    if (u.status !== 'รออนุมัติ') {
+      const row = el('div', 'd-flex flex-wrap align-items-center gap-2 mt-2');
+      const sel = el('select', 'form-select form-select-sm w-auto');
+      sel.append(Object.assign(el('option', '', '— ไม่สังกัดกอง —'), { value: '' }));
+      UserAdmin.units.forEach(x => sel.append(Object.assign(el('option', '', x.name), { value: x.unitId })));
+      sel.value = u.unitId || '';
+      sel.setAttribute('aria-label', 'กองที่สังกัดของ ' + u.callName);
+      sel.addEventListener('change', async () => {
+        showLoader(true);
+        try {
+          const res = await callApi('apiSetUserUnit', u.userId, sel.value);
+          showLoader(false);
+          if (!res || !res.success) { sel.value = u.unitId || ''; return showApiError(res, 'บันทึกไม่สำเร็จ'); }
+          u.unitId = sel.value;
+          Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1600, showConfirmButton: false, title: res.message });
+        } catch (error) {
+          showError(error);
+        }
+      });
+      row.append(el('span', 'small text-secondary', 'กองที่สังกัด'), sel);
+      card.append(row);
+    }
+
+    const contact = el('div', 'user-contact');
+    if (u.phone) {
+      const tel = el('a', 'link-accent', formatPhone(u.phone));
+      tel.href = 'tel:' + u.phone.replace(/\D/g, '');
+      contact.append(contactItem('fa-phone', tel));
+    }
+    if (u.email) {
+      const mail = el('a', 'link-accent text-break', u.email);
+      mail.href = 'mailto:' + u.email;
+      const verified = el('span', 'small ms-2 ' + (u.emailVerified ? 'text-success' : 'text-warning'),
+        u.emailVerified ? '✓ ยืนยันอีเมลแล้ว' : 'ยังไม่ยืนยันอีเมล');
+      contact.append(contactItem('fa-envelope', mail, verified));
+    }
+    card.append(contact);
+
+    const meta = ['Username: ' + u.username];
+    if (u.createdAt) meta.push('สมัคร ' + formatThaiStamp(u.createdAt));
+    if (u.lastLoginAt) meta.push('เข้าระบบล่าสุด ' + formatThaiStamp(u.lastLoginAt));
+    card.append(el('div', 'task-meta', meta.join(' · ')));
+
+    if (!u.isSelf) {
+      const actions = el('div', 'd-flex gap-2 mt-3');
+      if (u.status === 'รออนุมัติ') {
+        actions.append(
+          actionButton('btn-success fw-bold flex-fill', 'fa-check', 'อนุมัติ', () => changeUserStatus(u, 'ใช้งาน')),
+          actionButton('btn-outline-danger', 'fa-xmark', 'ไม่อนุมัติ', () => changeUserStatus(u, 'ระงับ')));
+      } else if (u.status === 'ใช้งาน') {
+        actions.append(actionButton('btn-outline-danger btn-sm', 'fa-ban', 'ระงับบัญชี', () => changeUserStatus(u, 'ระงับ')));
+      } else {
+        actions.append(actionButton('btn-outline-light btn-sm', 'fa-rotate-left', 'เปิดใช้งานอีกครั้ง', () => changeUserStatus(u, 'ใช้งาน')));
+      }
+      card.append(actions);
+    }
+    return card;
+  }
+
+  async function changeUserStatus(u, status) {
+    const prompts = {
+      'ใช้งาน': { title: 'อนุมัติ ' + u.callName + '?', text: 'ผู้ใช้จะเข้าระบบได้ และได้รับอีเมลแจ้ง', confirm: 'อนุมัติ', color: '#0ca30c' },
+      'ระงับ': {
+        title: (u.status === 'รออนุมัติ' ? 'ไม่อนุมัติ ' : 'ระงับ ') + u.callName + '?',
+        text: 'บัญชีจะเข้าระบบไม่ได้ (เปิดใช้งานคืนได้ภายหลัง)', confirm: u.status === 'รออนุมัติ' ? 'ไม่อนุมัติ' : 'ระงับบัญชี', color: '#d03b3b'
+      }
+    };
+    const p = prompts[status];
+    const confirm = await Swal.fire({ icon: 'question', title: p.title, text: p.text, showCancelButton: true, confirmButtonText: p.confirm, cancelButtonText: 'ยกเลิก', confirmButtonColor: p.color });
+    if (!confirm.isConfirmed) return;
+    showLoader(true);
+    try {
+      const result = await callApi('apiSetUserStatus', u.userId, status);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'เปลี่ยนสถานะไม่สำเร็จ');
+      Swal.fire({ icon: 'success', title: 'เรียบร้อย', text: result.message });
+      loadUserAdmin();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= เครื่องมือ ================= */
+  function userStatusBadge(status) {
+    const meta = {
+      'รออนุมัติ': { icon: 'fa-hourglass-half', color: '#fab219' },
+      'ใช้งาน': { icon: 'fa-circle-check', color: '#0ca30c' },
+      'ระงับ': { icon: 'fa-ban', color: '#8fa1bb' }
+    }[status] || { icon: 'fa-circle', color: '#8fa1bb' };
+    return countPill(meta.icon, status, meta.color);
+  }
+
+  function contactItem(icon, ...children) {
+    const row = el('div', 'd-flex align-items-center flex-wrap');
+    row.append(el('i', 'fas ' + icon + ' me-2 text-secondary'), ...children);
+    return row;
+  }
+
+  // คดีจำลองจากรายงานตัวอย่าง (ชื่อและเลขบัญชีสมมติ) ใช้ทดสอบทั้งระบบ
+  async function createDemoData() {
+    showLoader(true);
+    try {
+      const result = await callApi('apiCreateDemoCases');
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'สร้างคดีตัวอย่างไม่สำเร็จ');
+      Swal.fire({ icon: 'success', title: result.message, text: 'ดูได้ที่หน้าภาพรวม (แผนผังเส้นเงิน) และแท็บคดี' });
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function deleteDemoData() {
+    const ok = await Swal.fire({ icon: 'warning', title: 'ลบข้อมูลตัวอย่างทั้งหมด?', text: 'ลบเฉพาะคดี/งาน/บัญชีที่รหัสขึ้นต้น DEMO- ข้อมูลจริงไม่ถูกแตะ',
+      showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b' });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const result = await callApi('apiDeleteDemoCases');
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'ลบไม่สำเร็จ');
+      Swal.fire({ icon: 'success', title: result.message, timer: 1800, showConfirmButton: false });
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function actionButton(classes, icon, text, onClick) {
+    const button = el('button', 'btn ' + classes);
+    button.type = 'button';
+    button.append(el('i', 'fas ' + icon + ' me-1'), document.createTextNode(text));
+    button.addEventListener('click', onClick);
+    return button;
+  }
+
+  function formatPhone(phone) {
+    const digits = String(phone).replace(/\D/g, '');
+    if (digits.length === 10) return digits.slice(0, 3) + '-' + digits.slice(3, 6) + '-' + digits.slice(6);
+    if (digits.length === 9) return digits.slice(0, 2) + '-' + digits.slice(2, 5) + '-' + digits.slice(5);
+    return phone;
+  }
+
+  function formatThaiStamp(stamp) {
+    const [datePart, timePart] = stamp.split(' ');
+    return formatThaiDate(datePart) + (timePart ? ' ' + timePart + ' น.' : '');
+  }
+</script>

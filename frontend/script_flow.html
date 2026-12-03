@@ -1,0 +1,1873 @@
+<script>
+  /* ================= เจาะบัญชี + นำเข้ารายการเดินบัญชี (SRS Module 4) ================= */
+  // แตะบัญชีบนผัง -> ผังรวมเงินเข้า-ออกของบัญชีนั้น (ที่มาซ้าย / ปลายทางขวา แบบผังต้นแบบ)
+  //   -> สรุปยอด -> ตารางคู่โอนเข้า/ออก (ติ๊กแล้วกด "เพิ่มลงผัง" ได้บัญชีแถวถัดไป) -> จุดถอนเงินสด -> ตารางธุรกรรมทั้งหมด
+  // นำเข้า: เลือกไฟล์ Excel ดิบ -> วิเคราะห์ในเบราว์เซอร์ (StatementEngine) -> ตรวจผล -> บันทึกเข้าคดี (ไฟล์เก็บใน Drive)
+  const Flow = { hostId: 'caseChart', accountId: '', focus: '', note: '', history: [], data: null, loading: false, pick: new Map(), showAllIn: false, showAllOut: false,
+    tx: null, txKey: '', txLoading: false, txError: '', txFilter: 'all', txSearch: '', txLimit: 100, view: null, rulesDraft: null, tab: 'overview' };
+  const StmtImport = { results: [], busy: false };
+  const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const FLOW_HUB_ROWS = 12;
+  const STMT_CASH_RE = /(^|_)(ATM|ADM|CDM|BRANCH|TELLER|COUNTER|สาขา)(_|$)/i;
+
+  /* ================= เปิด / ปิด ================= */
+  // fromAccountId = เปิดจากหน้ารายละเอียดของบัญชีอื่น (มีปุ่มกลับ) / ไม่ระบุ = เปิดจากผังภาพรวม (เริ่มเส้นทางใหม่)
+  async function openAccountFlow(hostId, accountId, focus, silent, fromAccountId) {
+    const host = document.getElementById('caseFlow');
+    if (!host || !Cases.detail) return;
+    const changed = Flow.accountId !== accountId;
+    if (changed && !silent) {
+      if (fromAccountId) Flow.history.push(fromAccountId);
+      else if (fromAccountId !== false) Flow.history = [];
+    }
+    if (!silent) Flow.note = LEAF_NOTES[focus] || '';
+    Flow.hostId = hostId;
+    Flow.accountId = accountId;
+    if (focus !== undefined) Flow.focus = focus || '';
+    // มาจากกล่องปลายทางบนผัง = เปิดแท็บที่เกี่ยวข้อง
+    if (focus) Flow.tab = ['atm', 'branch', 'manual'].indexOf(focus) !== -1 ? 'cash' : 'flow';
+    MoneyChart.selected[hostId] = accountId;
+    if (changed) {
+      Object.assign(Flow, { data: null, showAllIn: false, showAllOut: false, txFilter: 'all', txSearch: '', txLimit: 100, tab: 'overview' });
+      flowView().mode = 'chart';
+      Flow.pick.clear();
+    }
+    if (MoneyChart.data[hostId]) renderMoneyChart(hostId);
+    if (!silent || !Flow.data) host.replaceChildren(el('div', 'empty-state', 'กำลังโหลดรายละเอียดบัญชี...'));
+    const modalEl = document.getElementById('accountModal');
+    if (!modalEl.classList.contains('show')) bootstrap.Modal.getOrCreateInstance(modalEl).show();
+    if (changed) { host.scrollTop = 0; modalEl.scrollTop = 0; }
+    try {
+      const pre = Cases.detail.accountFlow && Cases.detail.accountFlow.account && Cases.detail.accountFlow.account.accountId === accountId ? Cases.detail.accountFlow : null;
+      if (pre) Cases.detail.accountFlow = null;
+      const result = pre || await callApi('apiGetAccountFlow', Cases.detail.caseData.caseId, accountId);
+      if (Flow.accountId !== accountId) return;
+      if (!result || !result.success) {
+        host.replaceChildren(el('div', 'empty-state', result ? result.message : 'โหลดไม่สำเร็จ'));
+        return;
+      }
+      Flow.data = result;
+      renderAccountFlow();
+      if (Flow.focus) {
+        const target = document.getElementById(Flow.focus === 'unknown' ? 'flowPvOut' : ['atm', 'branch', 'manual'].indexOf(Flow.focus) !== -1 ? 'flowConvert' : 'flowHub');
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        Flow.focus = '';
+      }
+    } catch (error) {
+      host.replaceChildren(el('div', 'empty-state', error && error.message ? error.message : String(error)));
+    }
+  }
+
+  const LEAF_NOTES = {
+    atm: 'คุณแตะกล่อง "ถอนเงินสดตู้ ATM / ADM" — แสดงบัญชีที่ถอนเงินสดออกไป (ดูตาราง "จุดถอนเงินสด" ด้านล่าง)',
+    branch: 'คุณแตะกล่อง "ถอน / โอนที่สาขา" — แสดงบัญชีที่ถอนหรือโอนที่สาขา (ดูตาราง "จุดถอนเงินสด" ด้านล่าง)',
+    unknown: 'คุณแตะกล่อง "ยังไม่ทราบปลายทาง" — แสดงบัญชีต้นทางของเงินก้อนนั้น ปลายทางที่ยังไม่อยู่ในผังอยู่ในตาราง "ปลายทางของเงิน" (กด "แก้ไขเส้นเงินขาออก" เพื่อเลือกเพิ่ม)',
+    back: 'คุณแตะกล่อง "เงินคืนสายลับ" — แสดงบัญชีจ่ายเงินของเว็บที่โอนคืนสายลับ',
+    manual: 'คุณแตะกล่องปลายทางที่บันทึกเอง — แสดงบัญชีต้นทาง แก้ไข/ลบได้ที่ปุ่ม "เพิ่มปลายทาง"'
+  };
+
+  // ปิดหน้าต่างรายละเอียด: บัญชีที่เลือกยังไฮไลท์บนผัง
+  function closeAccountFlow() {
+    Flow.history = [];
+    Object.assign(Flow, { accountId: '', data: null, tx: null, txKey: '', note: '' });
+    Flow.pick.clear();
+    const modalEl = document.getElementById('accountModal');
+    if (modalEl && modalEl.classList.contains('show')) bootstrap.Modal.getInstance(modalEl).hide();
+    const host = document.getElementById('caseFlow');
+    if (host) host.replaceChildren();
+  }
+
+  /* ================= วาดหน้ารายละเอียดบัญชี ================= */
+  function renderAccountFlow() {
+    const host = document.getElementById('caseFlow');
+    const a = Flow.data.account;
+    const st = Flow.data.statement;
+    const chart = MoneyChart.data.caseChart;
+    const node = chart ? chart.nodes.find(n => n.id === a.accountId) : null;
+    const canEdit = !!(chart && chart.canEdit);
+    const parts = [];
+
+    // หัว
+    const head = el('div', 'd-flex flex-wrap align-items-start gap-2 mb-2');
+    const titles = el('div', 'min-w-0 me-auto');
+    titles.append(el('div', 'mf-eyebrow', 'รายละเอียดบัญชี · ' + (a.roles.length ? a.roles.join(', ') : 'บัญชีแถวที่ ' + (a.level || 1))),
+      el('h5', 'fw-bold mb-0 text-break', a.accountName || 'ไม่ทราบชื่อบัญชี'),
+      el('div', 'font-monospace small text-secondary', a.bank + ' ' + a.accountNoText + ' · ' + a.bankLabel + (st ? ' · ' + mfMoney(st.rows) + ' รายการ' : '')));
+    const close = el('button', 'btn-close btn-close-white');
+    close.type = 'button';
+    close.setAttribute('aria-label', 'ปิดรายละเอียดบัญชี');
+    close.addEventListener('click', () => closeAccountFlow());
+    head.append(titles, close);
+    if (Flow.history.length) {
+      const prevId = Flow.history[Flow.history.length - 1];
+      const prev = chart ? chart.nodes.find(n => n.id === prevId) : null;
+      const back = actionButton('btn-sm btn-outline-light mb-2', 'fa-arrow-left', 'กลับไปบัญชีก่อนหน้า: ' + (prev ? (prev.accountName || prev.label) : prevId), () => {
+        Flow.history.pop();
+        openAccountFlow('caseChart', prevId, '', false, false);
+      });
+      parts.push(back);
+    }
+    parts.push(head);
+    if (Flow.note) {
+      const note = el('div', 'app-notice mb-2');
+      note.append(el('i', 'fas fa-circle-info me-2'), document.createTextNode(Flow.note));
+      parts.push(note);
+    }
+
+    // ปุ่มทำต่อ เรียงตามลำดับงาน: 1 สถานะบัญชี (รวมซ่อน) → 2 นำเข้า STM → 3 วิเคราะห์/แก้ไขเส้นเงิน (ขาออก/ขาเข้า) → 4 เพิ่มปลายทาง
+    if (canEdit) {
+      const actions = el('div', 'mf-actions mb-3');
+      const step = n => el('span', 'step-no', n);
+      const select = el('select', 'form-select form-select-sm w-auto');
+      select.setAttribute('aria-label', 'สถานะบัญชีนี้');
+      chart.requestStatuses.forEach(s => { const o = new Option((MF_STATUS[s] || { text: s }).text, s); o.selected = !a.chartHidden && s === a.requestStatus; select.append(o); });
+      const hideOpt = new Option('🚫 ซ่อนจากผัง (ไม่วิเคราะห์ต่อ)', '__hidden');
+      hideOpt.selected = !!a.chartHidden;
+      select.append(hideOpt);
+      select.addEventListener('change', async () => {
+        if (select.value === '__hidden') {
+          const ok = await Swal.fire({ icon: 'question', title: 'ซ่อนบัญชีนี้จากผัง?', text: 'ไม่นำมาวิเคราะห์ต่อ งานขอข้อมูลของบัญชีนี้จะยกเลิกเอง (ข้อมูลยังอยู่ เลือกสถานะอื่นเพื่อนำกลับมา)', showCancelButton: true, confirmButtonText: 'ซ่อน', cancelButtonText: 'ยกเลิก' });
+          if (!ok.isConfirmed) { renderAccountFlow(); return; }
+          const res = await callApi('apiSetAccountChartHidden', a.accountId, true);
+          if (!res || !res.success) return showApiError(res, 'ซ่อนไม่สำเร็จ');
+        } else {
+          const res = await callApi('apiSetAccountRequestStatus', a.accountId, select.value);
+          if (!res || !res.success) return showApiError(res, 'เปลี่ยนสถานะไม่สำเร็จ');
+        }
+        loadCaseDetail();
+      });
+      actions.append(step('1'), el('span', 'small', 'สถานะ'), select);
+      actions.append(step('2'), actionButton('btn-sm ' + (st ? 'btn-outline-light' : 'btn-accent fw-bold'), 'fa-file-import', 'เพิ่มไฟล์ Statement', openStatementImport));
+      const dd = el('div', 'dropdown');
+      const ddBtn = actionButton('btn-sm dropdown-toggle ' + (st ? 'btn-accent fw-bold' : 'btn-outline-light'), 'fa-diagram-project', st ? 'วิเคราะห์ / แก้ไขเส้นเงิน' : 'แก้ไขเส้นเงิน (บันทึกเอง)', () => {});
+      ddBtn.setAttribute('data-bs-toggle', 'dropdown');
+      const menu = el('ul', 'dropdown-menu');
+      [['out', 'fa-arrow-right-from-bracket', 'ขาออก — เงินไปไหน (เรียงยอดมาก→น้อย)'], ['in', 'fa-arrow-right-to-bracket', 'ขาเข้า — เงินมาจากไหน']].forEach(([d, icon, label]) => {
+        const li = el('li');
+        const item = el('button', 'dropdown-item');
+        item.type = 'button';
+        item.append(el('i', 'fas ' + icon + ' me-2'), document.createTextNode(label));
+        item.addEventListener('click', () => openFlowEditor(d));
+        li.append(item);
+        menu.append(li);
+      });
+      dd.append(ddBtn, menu);
+      actions.append(step('3'), dd);
+      actions.append(step('4'), actionButton('btn-sm btn-outline-light', 'fa-plus', 'เพิ่มปลายทาง (บัญชี / ถอนเงินสด / อื่นๆ)', () => openDestForm()));
+      parts.push(actions);
+    }
+
+    if (!st) {
+      const notice = el('div', 'app-notice mb-3');
+      notice.append(el('i', 'fas fa-circle-info me-2'), document.createTextNode(
+        'ยังไม่มี Statement ของบัญชีนี้ — ทำหนังสือขอข้อมูลจากธนาคาร (สถานะ "ขอแล้ว รอผล") เมื่อได้ไฟล์ Excel ให้กด "เพิ่มไฟล์ Statement" ระบบจะวิเคราะห์และวาดเส้นเงินต่อให้เอง · มีแค่หนังสือตอบ (ไม่มีไฟล์) ใช้ "เพิ่มปลายทาง"'));
+      parts.push(notice);
+      if (Cases.detail.canSeeBait) parts.push(renderAccountNetworkBox(a));
+      parts.push(renderKnownEdges(a.accountId));
+      parts.push(renderConvertSection(null, canEdit));
+      host.replaceChildren(wrapFlow(parts));
+      return;
+    }
+
+    // แท็บย่อย: ภาพรวม / คู่โอน-เส้นเงิน / จุดเงินสด / ธุรกรรม / ไฟล์ (เดิมเรียงยาวต่อกันทั้งหมด)
+    const nCash = (st.cash || []).length + ((node && node.otherDest) || []).length;
+    const TABS = [['overview', 'fa-gauge', 'ภาพรวม', ''], ['flow', 'fa-diagram-project', 'คู่โอน / เส้นเงิน', String(st.pvIn.length + st.pvOut.length)],
+      ['cash', 'fa-money-bill-wave', 'จุดเงินสด', nCash ? String(nCash) : ''], ['tx', 'fa-list', 'ธุรกรรม', mfMoney(st.rows)], ['files', 'fa-file-excel', 'ไฟล์', String((st.statements || []).length || '')]];
+    if (!TABS.some(t => t[0] === Flow.tab)) Flow.tab = 'overview';
+    const tabBar = el('div', 'flow-tabs mb-3');
+    tabBar.setAttribute('role', 'tablist');
+    TABS.forEach(([k, icon, label, count]) => {
+      const b = el('button', 'flow-tab' + (Flow.tab === k ? ' is-on' : ''));
+      b.type = 'button';
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', String(Flow.tab === k));
+      b.append(el('i', 'fas ' + icon), document.createTextNode(label));
+      if (count) b.append(el('span', 'flow-count', count));
+      b.addEventListener('click', () => { Flow.tab = k; renderAccountFlow(); });
+      tabBar.append(b);
+    });
+    parts.push(tabBar);
+
+    // แถบสรุป
+    const gsum = el('div', 'mf-gsum mb-3');
+    [['เงินเข้า', mfMoney(st.totalIn) + ' บาท (' + st.countIn + ' ครั้ง)'], ['เงินออก', mfMoney(st.totalOut) + ' บาท (' + st.countOut + ' ครั้ง)'],
+     ['คงเหลือ', mfMoney(st.lastBalance) + ' บาท'], ['ช่วงข้อมูล', st.dateFrom + ' – ' + st.dateTo],
+     ['ถอนเงินสด', mfMoney(st.atmAmount + st.branchAmount) + ' บาท (' + (st.atmCount + st.branchCount) + ' ครั้ง)']].forEach(([k, v]) => {
+      const span = el('span', '', k + ' ');
+      span.append(el('b', '', v));
+      gsum.append(span);
+    });
+    const viewHost = el('div');
+    viewHost.id = 'flowView';
+    if (Flow.tab === 'overview') {
+      parts.push(gsum);
+      if (Cases.detail.canSeeBait) parts.push(renderAccountNetworkBox(a));
+    }
+    if (Flow.tab === 'flow') {
+      // ผังย่อย + ตารางคู่โอน: กรอง/เรียง/ให้คะแนนผู้ร่วมขบวนการได้ (เริ่มต้น = เหมือนผังรวม)
+      renderFlowView(viewHost, a, st, canEdit);
+      parts.push(viewHost);
+      if (canEdit) parts.push(renderPickBar(st));
+    }
+    if (Flow.tab === 'cash') parts.push(renderConvertSection(st, canEdit));
+    if (Flow.tab === 'tx') {
+      const txHead = el('h6', 'fw-bold mb-2', 'ตารางธุรกรรมของบัญชีนี้ (' + mfMoney(st.rows) + ' รายการ)');
+      txHead.id = 'flowTx';
+      parts.push(txHead, renderTxSection(st));
+    }
+    if (Flow.tab === 'files') {
+      parts.push(el('h6', 'fw-bold mb-2', 'ไฟล์ Statement ของบัญชีนี้'));
+      parts.push(renderStatementFiles(st, canEdit));
+    }
+    host.replaceChildren(wrapFlow(parts));
+    const hubZoom = viewHost.querySelector('.mf-zoomwrap');
+    const modalEl = document.getElementById('accountModal');
+    if (hubZoom && hubZoom.mfApply) {
+      if (modalEl.classList.contains('show')) hubZoom.mfApply();
+      else modalEl.addEventListener('shown.bs.modal', () => hubZoom.mfApply(), { once: true });
+    }
+  }
+
+  /* ================= ผังย่อยของบัญชี: ตัวกรอง + คะแนนผู้ร่วมขบวนการ =================
+     มุมมองลัด: ตามผังรวม (ค่าเริ่มต้น: เห็นเหมือนผังใหญ่ ที่เหลือรวมเป็นกล่องเดียว) / ทุกเส้น / ควรขอเพิ่ม
+     + กรองละเอียด (ทิศทาง ตำแหน่ง ลักษณะ ระดับ ยอดขั้นต่ำ ครั้งขั้นต่ำ จำนวนกล่อง) + เรียงตาม ยอดเงิน / คะแนน / ครั้ง
+     + เกณฑ์วิเคราะห์ของคดี (ผู้เล่น / ยอดสูง / ความถี่ / ระดับคะแนน) บันทึกที่คดี ทุกคนในทีมเห็นผลเหมือนกัน */
+  const FLOW_RULES_DEFAULT = { basis: 'both', playerAvgMax: 2000, playerSumMax: 200000, networkSumMin: 500000, shareMin: 10,
+    freqMin: 10, bigAvgMin: 50000, highScore: 70, midScore: 40, requestLevel: 'สูง' };
+  const FLOW_LEVELS = ['สูง', 'กลาง', 'ต่ำ'];
+  const FLOW_ROLES = ['เครือข่าย', 'ผู้เล่น', 'อื่นๆ'];
+  const FLOW_PLACES = [['known', 'อยู่ในผังแล้ว'], ['new', 'ยังไม่อยู่ในผัง'], ['special', 'ถอนเงินสด / ช่องทางพิเศษ']];
+  const FLOW_SORTS = [['sum', 'ยอดเงิน'], ['score', 'คะแนนน่าสงสัย'], ['count', 'จำนวนครั้ง']];
+
+  function flowView() {
+    if (!Flow.view) {
+      Flow.view = { mode: 'chart', dir: 'both', places: new Set(FLOW_PLACES.map(x => x[0])), roles: new Set(FLOW_ROLES), levels: new Set(FLOW_LEVELS),
+        minSum: 0, minCount: 0, sort: 'sum', rows: FLOW_HUB_ROWS, panel: '' };
+    }
+    return Flow.view;
+  }
+
+  function flowRules() {
+    return flowDraft() || (Cases.detail && Cases.detail.caseData.flowRules) || FLOW_RULES_DEFAULT;
+  }
+
+  // เกณฑ์ที่กำลังปรับดู (ยังไม่บันทึก) ผูกกับคดี — เปิดคดีอื่นจะไม่ติดไป
+  function flowDraft() {
+    const d = Flow.rulesDraft;
+    return d && Cases.detail && d.caseId === Cases.detail.caseData.caseId ? d.rules : null;
+  }
+
+  function setFlowDraft(rules) {
+    Flow.rulesDraft = rules ? { caseId: Cases.detail.caseData.caseId, rules: rules } : null;
+  }
+
+  function flowFineCount(v) {
+    return (v.dir !== 'both' ? 1 : 0) + (v.places.size < FLOW_PLACES.length ? 1 : 0) + (v.roles.size < FLOW_ROLES.length ? 1 : 0) +
+      (v.levels.size < FLOW_LEVELS.length ? 1 : 0) + (v.minSum > 0 ? 1 : 0) + (v.minCount > 0 ? 1 : 0);
+  }
+
+  // คะแนนความน่าจะเป็นผู้ร่วมขบวนการ 0–100 + เหตุผล (โปร่งใส ใช้อ้างในรายงานได้)
+  function flowScore(p, rules, roundTrip) {
+    if (p.special) return null;
+    const avg = p.count ? p.sum / p.count : 0;
+    const isPlayer = avg <= rules.playerAvgMax && p.sum <= rules.playerSumMax;
+    const role = isPlayer ? 'ผู้เล่น' : p.sum >= rules.networkSumMin ? 'เครือข่าย' : '';
+    const ratio = (v, min) => (min > 0 ? Math.min(1, v / min) : 1);
+    const parts = [];
+    const reasons = [];
+    if (rules.basis !== 'count') {
+      parts.push([35, ratio(p.sum, rules.networkSumMin)], [15, ratio(p.share * 100, rules.shareMin)], [10, ratio(avg, rules.bigAvgMin)]);
+      if (p.sum >= rules.networkSumMin) reasons.push('ยอดรวม ' + mfMoney(p.sum) + ' ≥ ' + mfMoney(rules.networkSumMin));
+      if (p.share * 100 >= rules.shareMin) reasons.push('สัดส่วน ' + (p.share * 100).toFixed(1) + '% ≥ ' + rules.shareMin + '%');
+      if (avg >= rules.bigAvgMin) reasons.push('เฉลี่ยครั้งละ ' + mfMoney(Math.round(avg)) + ' บาท (โอนครั้งละมาก)');
+    }
+    if (rules.basis !== 'amount') {
+      parts.push([25, ratio(p.count, rules.freqMin)]);
+      if (p.count >= rules.freqMin) reasons.push('โอนถี่ ' + p.count + ' ครั้ง ≥ ' + rules.freqMin);
+    }
+    parts.push([15, roundTrip ? 1 : 0]);
+    if (roundTrip) reasons.push('มีทั้งเงินเข้าและเงินออกกับบัญชีนี้ (เงินวน)');
+    let score = Math.round(100 * parts.reduce((n, [w, x]) => n + w * x, 0) / parts.reduce((n, [w]) => n + w, 0));
+    if (isPlayer) {
+      score = Math.min(score, Math.max(0, rules.midScore - 1));
+      reasons.unshift('ลักษณะผู้เล่น: เฉลี่ยครั้งละ ' + mfMoney(Math.round(avg)) + ' ≤ ' + mfMoney(rules.playerAvgMax) + ' และรวม ≤ ' + mfMoney(rules.playerSumMax));
+    }
+    const level = score >= rules.highScore ? 'สูง' : score >= rules.midScore ? 'กลาง' : 'ต่ำ';
+    return { score, level, role, reasons };
+  }
+
+  function flowShouldRequest(p, rules) {
+    return !!p.ana && !p.special && !p.inChartId && (p.ana.level === 'สูง' || (rules.requestLevel === 'กลาง' && p.ana.level === 'กลาง'));
+  }
+
+  // คู่โอนทั้งหมดของบัญชี + คะแนน (ไม่แก้ข้อมูลเดิม)
+  function flowAnalyze(st) {
+    const rules = flowRules();
+    const key = p => p.bank + '|' + p.acc;
+    const inKeys = new Set(st.pvIn.filter(p => !p.special).map(key));
+    const outKeys = new Set(st.pvOut.filter(p => !p.special).map(key));
+    const mark = (list, direction) => list.map(p => {
+      const ana = flowScore(p, rules, direction === 'in' ? outKeys.has(key(p)) : inKeys.has(key(p)));
+      return Object.assign({}, p, { direction, ana, roleNow: ana ? ana.role : p.role || '' });
+    });
+    return { rules, in: mark(st.pvIn, 'in'), out: mark(st.pvOut, 'out') };
+  }
+
+  function flowPlace(p) {
+    return p.special ? 'special' : p.inChartId ? 'known' : 'new';
+  }
+
+  function flowSort(list, sort) {
+    const by = { sum: p => p.sum, count: p => p.count, score: p => (p.ana ? p.ana.score * 1e12 : -1) + p.sum };
+    return list.slice().sort((x, y) => by[sort](y) - by[sort](x));
+  }
+
+  // รายการที่แสดงในผังย่อยและตาราง ตามมุมมองที่เลือก
+  function flowVisible(ana, direction) {
+    const v = flowView();
+    const list = ana[direction];
+    if (v.mode === 'chart') return flowSort(list, v.sort);
+    if (v.dir !== 'both' && v.dir !== direction) return [];
+    let out = list.filter(p => v.places.has(flowPlace(p)) &&
+      (p.special || v.roles.has(p.roleNow || 'อื่นๆ')) &&
+      (!p.ana || v.levels.has(p.ana.level)) &&
+      p.sum >= (v.minSum || 0) && p.count >= (v.minCount || 0));
+    if (v.mode === 'request') out = out.filter(p => flowShouldRequest(p, ana.rules));
+    return flowSort(out, v.sort);
+  }
+
+  // กล่องในผังย่อย: ตามผังรวม = บัญชีที่อยู่ในผัง + ถอนเงินสด แสดงเดี่ยว ที่เหลือรวมเป็นกล่องเดียว
+  function flowHubLists(ana) {
+    const v = flowView();
+    if (v.mode === 'chart') {
+      const pick = list => {
+        const shown = list.filter(p => (p.inChartId && p.onChart !== false) || p.special);
+        return { shown: flowSort(shown, v.sort).slice(0, 40), rest: list.filter(p => shown.indexOf(p) === -1) };
+      };
+      return { in: pick(ana.in), out: pick(ana.out), restLabel: { in: 'ต้นทางอื่น (ผู้เล่น / ยังไม่อยู่ในผัง) ', out: 'ยังไม่อยู่ในผัง ' } };
+    }
+    const cut = list => ({ shown: v.rows ? list.slice(0, v.rows) : list, rest: v.rows ? list.slice(v.rows) : [] });
+    return { in: cut(flowVisible(ana, 'in')), out: cut(flowVisible(ana, 'out')), restLabel: { in: 'ต้นทางอื่นอีก ', out: 'ปลายทางอื่นอีก ' } };
+  }
+
+  function renderFlowView(host, a, st, canEdit) {
+    const v = flowView();
+    const ana = flowAnalyze(st);
+    const parts = [];
+    const all = ana.in.length + ana.out.length;
+    const nRequest = ana.in.concat(ana.out).filter(p => flowShouldRequest(p, ana.rules)).length;
+    const rerender = () => renderFlowView(host, a, st, canEdit);
+
+    const hubHead = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+    hubHead.id = 'flowHub';
+    hubHead.append(el('h6', 'fw-bold mb-0 me-auto', 'ผังรวมเงินเข้า-ออกของบัญชีนี้'));
+    const dl = format => saveSvgAs(buildHubSvg(a, st, { theme: 'light', prefix: 'hubdl-', canEdit: false, lists: flowHubLists(ana) }), 'ผังบัญชี_' + a.bank + '_' + a.accountNo, format);
+    hubHead.append(actionButton('btn-sm btn-outline-light', 'fa-image', 'ภาพ PNG (แนบรายงาน)', () => dl('png')));
+    hubHead.append(actionButton('btn-sm btn-outline-light', 'fa-vector-square', 'SVG', () => dl('svg')));
+    parts.push(hubHead);
+
+    // แถบตัวกรอง: มุมมองลัด + กรองละเอียด + เกณฑ์วิเคราะห์ + เรียงตาม
+    const bar = el('div', 'flow-filterbar mb-2');
+    const seg = el('div', 'btn-group flex-wrap');
+    seg.setAttribute('role', 'radiogroup');
+    seg.setAttribute('aria-label', 'มุมมองผังย่อย');
+    [['chart', 'fa-sitemap', 'ตามผังรวม', ''], ['all', 'fa-list', 'ทุกเส้น', String(all)], ['request', 'fa-star', 'ควรขอเพิ่ม', String(nRequest)]].forEach(([mode, icon, label, count]) => {
+      const id = 'flowMode-' + mode;
+      const input = Object.assign(el('input', 'btn-check'), { type: 'radio', name: 'flowMode', id: id, checked: v.mode === mode });
+      input.addEventListener('change', () => {
+        v.mode = mode;
+        v.sort = mode === 'request' ? 'score' : mode === 'all' && v.sort === 'score' ? 'sum' : v.sort;
+        rerender();
+      });
+      const lab = el('label', 'btn btn-sm btn-outline-primary');
+      lab.htmlFor = id;
+      lab.append(el('i', 'fas ' + icon + ' me-1'), document.createTextNode(label));
+      if (count) lab.append(el('span', 'flow-count', count));
+      seg.append(input, lab);
+    });
+    bar.append(seg);
+    const fine = flowFineCount(v);
+    const fineBtn = actionButton('btn-sm ' + (v.panel === 'fine' ? 'btn-accent' : 'btn-outline-light'), 'fa-sliders', 'กรองละเอียด' + (fine ? ' (' + fine + ')' : ''), () => {
+      v.panel = v.panel === 'fine' ? '' : 'fine';
+      if (v.panel && v.mode === 'chart') v.mode = 'all';
+      rerender();
+    });
+    fineBtn.setAttribute('aria-expanded', String(v.panel === 'fine'));
+    const rulesBtn = actionButton('btn-sm ' + (v.panel === 'rules' ? 'btn-accent' : 'btn-outline-light'), 'fa-scale-balanced', 'เกณฑ์วิเคราะห์' + (flowDraft() ? ' •' : ''), () => {
+      v.panel = v.panel === 'rules' ? '' : 'rules';
+      rerender();
+    });
+    rulesBtn.setAttribute('aria-expanded', String(v.panel === 'rules'));
+    const sortWrap = el('label', 'd-flex align-items-center gap-1 small ms-auto');
+    sortWrap.append(el('span', 'text-secondary text-nowrap', 'เรียงตาม'));
+    const sortSel = el('select', 'form-select form-select-sm w-auto');
+    FLOW_SORTS.forEach(([k, label]) => { const o = new Option(label, k); o.selected = v.sort === k; sortSel.append(o); });
+    sortSel.addEventListener('change', () => { v.sort = sortSel.value; rerender(); });
+    sortWrap.append(sortSel);
+    const adv = el('div', 'dropdown');
+    const advBtn = actionButton('btn-sm dropdown-toggle ' + (v.panel ? 'btn-accent' : 'btn-outline-light'), 'fa-gear', 'ตั้งค่าขั้นสูง' + (fine ? ' (' + fine + ')' : '') + (flowDraft() ? ' •' : ''), () => {});
+    advBtn.setAttribute('data-bs-toggle', 'dropdown');
+    const advMenu = el('div', 'dropdown-menu p-2');
+    fineBtn.classList.add('w-100', 'mb-1');
+    rulesBtn.classList.add('w-100');
+    advMenu.append(fineBtn, rulesBtn);
+    adv.append(advBtn, advMenu);
+    bar.append(adv, sortWrap);
+    parts.push(bar);
+
+    if (v.panel === 'fine') parts.push(renderFlowFinePanel(rerender));
+    if (v.panel === 'rules') parts.push(renderFlowRulesPanel(ana, canEdit, rerender));
+
+    // ผังย่อย
+    const lists = flowHubLists(ana);
+    const canvas = el('div', 'mf-canvas');
+    const hubSvg = buildHubSvg(a, st, { theme: uiTheme(), prefix: 'hub-', canEdit: canEdit, lists: lists, onAgg: () => {
+      v.mode = 'all';
+      rerender();
+    } });
+    canvas.append(hubSvg);
+    const hubZoom = withZoom(canvas, hubSvg, 'hub:' + a.accountId);
+    parts.push(hubZoom);
+    const shownN = lists.in.shown.length + lists.out.shown.length;
+    const totalN = v.mode === 'chart' ? all : flowVisible(ana, 'in').length + flowVisible(ana, 'out').length;
+    parts.push(el('div', 'small text-secondary mt-2 mb-3', (v.mode === 'chart'
+      ? 'มุมมอง "ตามผังรวม": แสดงบัญชีที่อยู่ในผังใหญ่และจุดถอนเงินสด ส่วนที่เหลือรวมเป็นกล่องเดียว (แตะกล่องรวมเพื่อดูทุกเส้น)'
+      : 'แสดง ' + shownN + ' กล่อง จาก ' + totalN + ' เส้นที่ตรงตัวกรอง' + (lists.in.rest.length + lists.out.rest.length ? ' (ที่เหลือรวมเป็นกล่องเดียว)' : '')) +
+      ' · ความหนาของเส้นแปรตามยอดเงิน · น้ำเงิน = อยู่ในผัง, เทา = ผู้เล่น/ต้นทางอื่น, ชมพูแดง = ถอนเงินสด, อำพันเส้นประ = ยังไม่อยู่ในผัง (แตะเพื่อเลือกเพิ่ม)'));
+
+    parts.push(el('h6', 'fw-bold mb-2', 'สรุปยอดเงินเข้า-ออกของบัญชีนี้'));
+    parts.push(renderFlowSummary(st));
+
+    // ตารางคู่โอน (ตามตัวกรองเดียวกัน; มุมมองตามผังรวม = แสดงทั้งหมด)
+    const outList = flowVisible(ana, 'out');
+    const inList = flowVisible(ana, 'in');
+    const pvOutHead = el('h6', 'fw-bold mt-4 mb-1', 'เงินออกไปที่ไหนบ้าง · ' + outList.length + (outList.length !== ana.out.length ? ' จาก ' + ana.out.length : '') + ' ราย');
+    pvOutHead.id = 'flowPvOut';
+    if (canEdit) pvOutHead.append(actionButton('btn-sm btn-accent fw-bold ms-2', 'fa-pen-to-square', 'แก้ไขเส้นเงินขาออก', () => openFlowEditor('out')));
+    parts.push(pvOutHead, el('div', 'small text-secondary mb-2', 'ติ๊กบัญชีที่ควรขอข้อมูลต่อ แล้วกด "เพิ่มลงผัง" — คะแนนน่าสงสัยคิดจากเกณฑ์วิเคราะห์ของคดี (กด "เกณฑ์วิเคราะห์" เพื่อดู/ปรับ)'));
+    parts.push(renderPvTable(outList, 'out', canEdit));
+    const pvInHead = el('h6', 'fw-bold mt-4 mb-1', 'เงินเข้ามาจากไหนบ้าง · ' + inList.length + (inList.length !== ana.in.length ? ' จาก ' + ana.in.length : '') + ' ราย');
+    pvInHead.id = 'flowPvIn';
+    if (canEdit) pvInHead.append(actionButton('btn-sm btn-accent fw-bold ms-2', 'fa-pen-to-square', 'แก้ไขเส้นเงินขาเข้า', () => openFlowEditor('in')));
+    parts.push(pvInHead);
+    parts.push(el('div', 'small text-secondary mb-2', 'ผู้เล่น = เฉลี่ยครั้งละไม่เกิน ' + mfMoney(ana.rules.playerAvgMax) + ' และรวมไม่เกิน ' + mfMoney(ana.rules.playerSumMax) +
+      ' บาท · เครือข่าย = รวม ' + mfMoney(ana.rules.networkSumMin) + ' บาทขึ้นไป (ตามเกณฑ์ของคดี)'));
+    parts.push(renderPvTable(inList, 'in', canEdit));
+    if (st.truncated) parts.push(el('div', 'small text-warning mt-1', 'แสดง 150 รายการที่ยอดสูงสุดต่อไฟล์ — ดูครบทุกรายการได้ในไฟล์สรุป Excel ใน Drive ของคดี'));
+    host.replaceChildren(...parts);
+    if (host.isConnected && hubZoom.mfApply) hubZoom.mfApply();
+  }
+
+  function flowCheckGroup(title, items, set, rerender) {
+    const box = el('fieldset', 'flow-fgroup');
+    box.append(el('legend', 'small fw-bold', title));
+    items.forEach(([value, label]) => {
+      const lab = el('label', 'form-check small mb-1');
+      const input = Object.assign(el('input', 'form-check-input'), { type: 'checkbox', checked: set.has(value) });
+      input.addEventListener('change', () => { if (input.checked) set.add(value); else set.delete(value); rerender(); });
+      lab.append(input, el('span', 'form-check-label', label));
+      box.append(lab);
+    });
+    return box;
+  }
+
+  function flowNumberField(label, value, onChange, opts) {
+    const lab = el('label', 'flow-num small');
+    lab.append(el('span', 'd-block text-secondary mb-1', label));
+    const input = Object.assign(el('input', 'form-control form-control-sm'), { type: 'number', min: (opts && opts.min) || 0, step: (opts && opts.step) || 1, value: value, inputMode: 'numeric' });
+    input.addEventListener('change', () => onChange(Number(input.value) || 0));
+    lab.append(input);
+    if (opts && opts.unit) lab.append(el('span', 'small text-secondary ms-1', opts.unit));
+    return lab;
+  }
+
+  function renderFlowFinePanel(rerender) {
+    const v = flowView();
+    const panel = el('div', 'flow-panel mb-3');
+    const grid = el('div', 'flow-panel-grid');
+    const dir = el('fieldset', 'flow-fgroup');
+    dir.append(el('legend', 'small fw-bold', 'ทิศทาง'));
+    [['both', 'ทั้งเงินเข้าและออก'], ['in', 'เฉพาะเงินเข้า'], ['out', 'เฉพาะเงินออก']].forEach(([k, label]) => {
+      const lab = el('label', 'form-check small mb-1');
+      const input = Object.assign(el('input', 'form-check-input'), { type: 'radio', name: 'flowDir', checked: v.dir === k });
+      input.addEventListener('change', () => { v.dir = k; rerender(); });
+      lab.append(input, el('span', 'form-check-label', label));
+      dir.append(lab);
+    });
+    grid.append(dir,
+      flowCheckGroup('ตำแหน่ง', FLOW_PLACES, v.places, rerender),
+      flowCheckGroup('ลักษณะ', FLOW_ROLES.map(r => [r, r]), v.roles, rerender),
+      flowCheckGroup('ระดับน่าสงสัย', FLOW_LEVELS.map(l => [l, l]), v.levels, rerender));
+    const nums = el('fieldset', 'flow-fgroup');
+    nums.append(el('legend', 'small fw-bold', 'ขั้นต่ำ'));
+    nums.append(flowNumberField('ยอดรวมตั้งแต่ (บาท)', v.minSum || '', n => { v.minSum = n; rerender(); }, { step: 1000 }),
+      flowNumberField('จำนวนครั้งตั้งแต่', v.minCount || '', n => { v.minCount = n; rerender(); }));
+    const rows = el('label', 'flow-num small');
+    rows.append(el('span', 'd-block text-secondary mb-1', 'จำนวนกล่องในผังต่อฝั่ง'));
+    const sel = el('select', 'form-select form-select-sm');
+    [[12, '12'], [25, '25'], [50, '50'], [0, 'ทั้งหมด']].forEach(([n, label]) => { const o = new Option(label, n); o.selected = v.rows === n; sel.append(o); });
+    sel.addEventListener('change', () => { v.rows = Number(sel.value); rerender(); });
+    rows.append(sel);
+    nums.append(rows);
+    grid.append(nums);
+    panel.append(grid);
+    const foot = el('div', 'd-flex flex-wrap gap-2 mt-2');
+    foot.append(actionButton('btn-sm btn-outline-secondary', 'fa-rotate-left', 'ล้างตัวกรอง', () => {
+      Object.assign(v, { dir: 'both', places: new Set(FLOW_PLACES.map(x => x[0])), roles: new Set(FLOW_ROLES), levels: new Set(FLOW_LEVELS), minSum: 0, minCount: 0, rows: FLOW_HUB_ROWS });
+      rerender();
+    }));
+    panel.append(foot);
+    return panel;
+  }
+
+  function renderFlowRulesPanel(ana, canEdit, rerender) {
+    const saved = (Cases.detail && Cases.detail.caseData.flowRules) || FLOW_RULES_DEFAULT;
+    const r = Object.assign({}, flowRules());
+    const set = (key, value) => {
+      r[key] = value;
+      setFlowDraft(Object.assign({}, r));
+      rerender();
+    };
+    const panel = el('div', 'flow-panel mb-3');
+    panel.append(el('div', 'fw-bold mb-1', 'เกณฑ์วิเคราะห์ผู้ร่วมขบวนการ (ใช้ทั้งคดี ทุกคนในทีมเห็นผลเหมือนกัน)'));
+    panel.append(el('div', 'small text-secondary mb-2', 'ปรับแล้วผังและตารางเปลี่ยนให้ดูทันที — กด "บันทึกเกณฑ์ของคดี" เพื่อใช้ถาวร'));
+
+    const basis = el('div', 'btn-group btn-group-sm flex-wrap mb-3');
+    basis.setAttribute('role', 'radiogroup');
+    basis.setAttribute('aria-label', 'วิเคราะห์จาก');
+    [['amount', 'ยอดเงิน'], ['count', 'จำนวนครั้ง'], ['both', 'ทั้งยอดเงินและจำนวนครั้ง']].forEach(([k, label]) => {
+      const id = 'flowBasis-' + k;
+      const input = Object.assign(el('input', 'btn-check'), { type: 'radio', name: 'flowBasis', id: id, checked: r.basis === k });
+      input.addEventListener('change', () => set('basis', k));
+      const lab = el('label', 'btn btn-outline-primary', label);
+      lab.htmlFor = id;
+      basis.append(input, lab);
+    });
+    const basisRow = el('div', 'mb-1');
+    basisRow.append(el('div', 'small fw-bold mb-1', 'วิเคราะห์จาก'), basis);
+    panel.append(basisRow);
+
+    const grid = el('div', 'flow-panel-grid');
+    const group = (title, hint, fields, off) => {
+      const box = el('fieldset', 'flow-fgroup' + (off ? ' is-off' : ''));
+      box.append(el('legend', 'small fw-bold', title + (off ? ' — ไม่ใช้ในการวิเคราะห์แบบนี้' : '')));
+      if (hint) box.append(el('div', 'small text-secondary mb-1', hint));
+      box.append(...fields);
+      return box;
+    };
+    grid.append(
+      group('ผู้เล่น (คะแนนอยู่ระดับต่ำเสมอ)', 'เข้าทั้งสองข้อ = ผู้เล่น', [
+        flowNumberField('โอนเฉลี่ยไม่เกิน (บาท/ครั้ง)', r.playerAvgMax, n => set('playerAvgMax', n), { step: 100 }),
+        flowNumberField('และยอดรวมไม่เกิน (บาท)', r.playerSumMax, n => set('playerSumMax', n), { step: 10000 })]),
+      group('ยอดเงินสูง / เครือข่าย', '', [
+        flowNumberField('ยอดรวมตั้งแต่ (บาท)', r.networkSumMin, n => set('networkSumMin', n), { step: 10000 }),
+        flowNumberField('สัดส่วนตั้งแต่ (% ของเงินฝั่งนั้น)', r.shareMin, n => set('shareMin', n)),
+        flowNumberField('โอนครั้งละมาก: เฉลี่ยตั้งแต่ (บาท/ครั้ง)', r.bigAvgMin, n => set('bigAvgMin', n), { step: 1000 })], r.basis === 'count'),
+      group('ความถี่', 'นับในช่วงข้อมูลของ Statement นี้', [
+        flowNumberField('โอนถี่: ตั้งแต่ (ครั้ง)', r.freqMin, n => set('freqMin', Math.max(1, n)))], r.basis === 'amount'),
+      group('ระดับคะแนน (0–100)', '', [
+        flowNumberField('สูง ตั้งแต่', r.highScore, n => set('highScore', Math.min(100, Math.max(1, n)))),
+        flowNumberField('กลาง ตั้งแต่', r.midScore, n => set('midScore', Math.min(r.highScore - 1, Math.max(0, n))))])
+    );
+    const req = el('fieldset', 'flow-fgroup');
+    req.append(el('legend', 'small fw-bold', '"ควรขอเพิ่ม" หมายถึง'));
+    [['สูง', 'ระดับสูงเท่านั้น'], ['กลาง', 'ระดับกลางขึ้นไป']].forEach(([k, label]) => {
+      const lab = el('label', 'form-check small mb-1');
+      const input = Object.assign(el('input', 'form-check-input'), { type: 'radio', name: 'flowReq', checked: r.requestLevel === k });
+      input.addEventListener('change', () => set('requestLevel', k));
+      lab.append(input, el('span', 'form-check-label', label));
+      req.append(lab);
+    });
+    grid.append(req);
+    panel.append(grid);
+
+    const scored = ana.in.concat(ana.out).filter(p => p.ana);
+    const count = lv => scored.filter(p => p.ana.level === lv).length;
+    panel.append(el('div', 'small mt-2', 'ผลตามเกณฑ์นี้ (บัญชีนี้): สูง ' + count('สูง') + ' · กลาง ' + count('กลาง') + ' · ต่ำ ' + count('ต่ำ') +
+      ' · ลักษณะผู้เล่น ' + scored.filter(p => p.ana.role === 'ผู้เล่น').length + ' ราย'));
+    panel.append(el('div', 'small text-secondary mt-1', 'วิธีคิดคะแนน: ' + (r.basis === 'count' ? '' : 'ยอดรวมเทียบเกณฑ์เครือข่าย (35) · สัดส่วน (15) · ยอดต่อครั้ง (10) · ') +
+      (r.basis === 'amount' ? '' : 'ความถี่ (25) · ') + 'มีเงินวนเข้า-ออก (15) แล้วเทียบเป็น 0–100 — ถ้าเข้าลักษณะผู้เล่น คะแนนไม่เกินระดับต่ำ'));
+
+    const foot = el('div', 'd-flex flex-wrap gap-2 mt-2');
+    if (canEdit) {
+      foot.append(actionButton('btn-sm btn-accent fw-bold', 'fa-floppy-disk', 'บันทึกเกณฑ์ของคดี', async () => {
+        const res = await callApi('apiSaveFlowRules', Cases.detail.caseData.caseId, r);
+        if (!res || !res.success) return showApiError(res, 'บันทึกไม่สำเร็จ');
+        Cases.detail.caseData.flowRules = res.rules;
+        setFlowDraft(null);
+        Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2200, showConfirmButton: false, title: res.message });
+        rerender();
+      }));
+      foot.append(actionButton('btn-sm btn-outline-secondary', 'fa-rotate-left', 'ค่าเริ่มต้น', () => {
+        setFlowDraft(Object.assign({}, FLOW_RULES_DEFAULT));
+        rerender();
+      }));
+    }
+    if (flowDraft()) {
+      foot.append(actionButton('btn-sm btn-outline-light', 'fa-xmark', 'ยกเลิกที่ปรับ (กลับไปใช้เกณฑ์ที่บันทึกไว้)', () => {
+        setFlowDraft(null);
+        rerender();
+      }));
+      foot.append(el('span', 'small text-warning align-self-center', '• ยังไม่ได้บันทึก'));
+    }
+    if (!canEdit) foot.append(el('span', 'small text-secondary', 'ปรับดูได้ บันทึกได้เฉพาะทีมของคดี'));
+    panel.append(foot);
+    if (JSON.stringify(saved) === JSON.stringify(FLOW_RULES_DEFAULT) && !flowDraft()) panel.append(el('div', 'small text-secondary mt-1', 'คดีนี้ใช้เกณฑ์เริ่มต้น'));
+    return panel;
+  }
+
+  function wrapFlow(parts) {
+    const wrap = el('section', 'mf-flow');
+    wrap.append(...parts);
+    return wrap;
+  }
+
+  // บัญชีที่ยังไม่มี Statement: แสดงเส้นเงินที่รู้แล้ว (จากการล่อซื้อ / Statement ของบัญชีอื่น / บันทึกเอง)
+  function renderKnownEdges(accountId) {
+    const chart = MoneyChart.data.caseChart;
+    const nameOf = id => {
+      if (id === 'INFORMANT') return 'สายลับ (ขอปกปิด)';
+      const n = chart.nodes.find(x => x.id === id);
+      return n ? n.label + (n.accountName ? ' ' + n.accountName : '') : id;
+    };
+    const edges = chart.edges.filter(e => e.from === accountId || e.to === accountId);
+    if (!edges.length) return el('div', 'small text-secondary', 'ยังไม่มีเส้นเงินที่เชื่อมกับบัญชีนี้');
+    const basis = { bait: 'บันทึกล่อซื้อ', statement: 'Statement', manual: 'บันทึกเอง', none: 'ยังไม่มียอด' };
+    return mfTable(['ทิศทาง', 'บัญชีคู่โอน', 'ครั้ง', 'ยอดรวม (บาท)', 'ที่มาของตัวเลข'], edges.map(e => [
+      e.to === accountId ? 'เงินเข้าจาก' : 'เงินออกไป', nameOf(e.to === accountId ? e.from : e.to),
+      { text: e.count ? String(e.count) : '-', cls: 'n' }, { text: e.amount ? mfMoney(e.amount) : '-', cls: 'n' }, basis[e.basis] || '-'
+    ]));
+  }
+
+  function renderFlowSummary(st) {
+    const sum = list => list.reduce((s, p) => s + p.sum, 0);
+    const cnt = list => list.reduce((s, p) => s + p.count, 0);
+    const inChart = st.pvIn.filter(p => p.inChartId);
+    const outChart = st.pvOut.filter(p => p.inChartId);
+    const players = st.pvIn.filter(p => p.role === 'ผู้เล่น');
+    const unknownOut = st.pvOut.filter(p => !p.inChartId && !p.cash);
+    const row = (label, value, cls) => [{ text: label, head: true }, { text: value, cls: cls || '' }];
+    return mfKeyTable([
+      row('เงินเข้าทั้งหมด', mfMoney(st.totalIn) + ' บาท · ' + st.countIn + ' ครั้ง · ' + st.pvIn.length + ' ต้นทาง', 'in-a'),
+      row('— จากบัญชีในผัง', mfMoney(sum(inChart)) + ' บาท · ' + cnt(inChart) + ' ครั้ง · ' + inChart.length + ' บัญชี'),
+      row('— จากผู้เล่น / ต้นทางอื่น', mfMoney(st.totalIn - sum(inChart)) + ' บาท · ลักษณะผู้เล่น ' + players.length + ' ราย (' + mfMoney(sum(players)) + ' บาท)'),
+      row('เงินออกทั้งหมด', mfMoney(st.totalOut) + ' บาท · ' + st.countOut + ' ครั้ง · ' + st.pvOut.length + ' ปลายทาง', 'out-a'),
+      row('— โอนต่อบัญชีในผัง', mfMoney(sum(outChart)) + ' บาท · ' + cnt(outChart) + ' ครั้ง · ' + outChart.length + ' บัญชี'),
+      row('— ถอนเงินสดตู้ ATM / ADM', mfMoney(st.atmAmount) + ' บาท · ' + st.atmCount + ' ครั้ง'),
+      row('— ถอน / โอนที่สาขา', mfMoney(st.branchAmount) + ' บาท · ' + st.branchCount + ' ครั้ง'),
+      row('— โอนต่อบัญชีที่ยังไม่อยู่ในผัง', mfMoney(sum(unknownOut)) + ' บาท · ' + unknownOut.filter(p => !p.special).length + ' บัญชี'),
+      row('คงเหลือ ณ วันสุดท้ายของข้อมูล', mfMoney(st.lastBalance) + ' บาท'),
+      row('ช่วงข้อมูล', st.dateFrom + ' – ' + st.dateTo + ' · ' + mfMoney(st.rows) + ' รายการ · ' + st.statements.length + ' ไฟล์')
+    ]);
+  }
+
+  /* ================= ตารางคู่โอน + เลือกเพิ่มลงผัง ================= */
+  const pickKey = (p, direction) => direction + '|' + p.bank + '|' + p.acc;
+
+  function renderPvTable(list, direction, canEdit) {
+    if (!list.length) return el('div', 'small text-secondary', 'ไม่มีรายการ');
+    const showAll = direction === 'in' ? Flow.showAllIn : Flow.showAllOut;
+    const rows = showAll ? list : list.slice(0, 25);
+    const wrap = el('div', 'mf-tbl');
+    const table = el('table', 'mf-table');
+    const thead = el('thead');
+    const hr = el('tr');
+    ['', 'บัญชีคู่โอน', 'ครั้ง', 'ยอดรวม (บาท)', 'สัดส่วน', 'ลักษณะ', 'น่าสงสัย (เหตุผล)', 'สถานะ'].forEach((h, i) => {
+      const th = el('th', i >= 2 && i <= 4 ? 'text-end' : '', h);
+      hr.append(th);
+    });
+    thead.append(hr);
+    const tbody = el('tbody');
+    rows.forEach(p => {
+      const tr = el('tr');
+      const tdPick = el('td');
+      const key = pickKey(p, direction);
+      if (canEdit && !p.special && !p.inChartId) {
+        const box = el('input', 'form-check-input');
+        box.type = 'checkbox';
+        box.checked = Flow.pick.has(key);
+        box.setAttribute('aria-label', 'เลือก ' + (p.name || p.accountNo) + ' เพื่อเพิ่มลงผัง');
+        box.addEventListener('change', () => { togglePick(p, direction, box.checked); });
+        tdPick.append(box);
+      }
+      const who = el('td', 'name');
+      who.append(el('div', 'fw-semibold', p.special ? specialLabel(p.acc, direction) : (p.name || 'ไม่ทราบชื่อ')));
+      if (!p.special) who.append(el('div', 'acctno', p.bank + ' ' + p.accountNo));
+      const role = el('td');
+      const roleNow = p.roleNow !== undefined ? p.roleNow : p.role;
+      if (roleNow) role.append(el('span', 'mf-tag ' + (roleNow === 'เครือข่าย' ? 'tg-a' : roleNow === 'ผู้เล่น' ? 'tg-m' : 'tg-n'), roleNow));
+      const score = el('td', 'flow-score');
+      if (p.ana) {
+        const lv = p.ana.level;
+        const head = el('div', 'd-flex align-items-center gap-2');
+        const meter = el('span', 'flow-meter');
+        meter.setAttribute('aria-hidden', 'true');
+        const fill = el('span', 'flow-meter-fill lv-' + (lv === 'สูง' ? 'h' : lv === 'กลาง' ? 'm' : 'l'));
+        fill.style.width = p.ana.score + '%';
+        meter.append(fill);
+        head.append(el('b', '', String(p.ana.score)), meter, el('span', 'mf-tag ' + (lv === 'สูง' ? 'tg-a' : lv === 'กลาง' ? 'tg-n' : 'tg-m'), lv));
+        score.append(head);
+        if (p.ana.reasons.length) score.append(el('div', 'flow-reasons', p.ana.reasons.join(' · ')));
+        score.title = 'คะแนน ' + p.ana.score + '/100 (' + lv + ')' + (p.ana.reasons.length ? '\n' + p.ana.reasons.join('\n') : '');
+      }
+      const status = el('td');
+      if (p.inChartId) {
+        const link = el('button', 'btn btn-link btn-sm p-0 link-accent', '✓ อยู่ในผัง — เปิดดู');
+        link.type = 'button';
+        link.addEventListener('click', () => openAccountFlow('caseChart', p.inChartId, '', false, Flow.accountId));
+        status.append(link);
+      } else if (p.cash) status.append(el('span', 'mf-tag tg-r', 'ถอนเงินสด'));
+      else if (p.ana && flowShouldRequest(p, flowRules())) status.append(el('span', 'mf-tag tg-a', '★ ควรขอเพิ่ม'));
+      else if (!p.ana && p.priority) status.append(el('span', 'mf-tag ' + (p.priority === 'สูง' ? 'tg-a' : p.priority === 'กลาง' ? 'tg-n' : 'tg-m'), 'ควรขอข้อมูล: ' + p.priority));
+      tr.append(tdPick, who, el('td', 'n', String(p.count)), el('td', 'n ' + (direction === 'in' ? 'in-a' : 'out-a'), mfMoney(p.sum)),
+        el('td', 'n', (p.share * 100).toFixed(1) + '%'), role, score, status);
+      tbody.append(tr);
+    });
+    table.append(thead, tbody);
+    wrap.append(table);
+    const box = el('div');
+    box.append(wrap);
+    if (list.length > 25) {
+      box.append(actionButton('btn-sm btn-link link-accent px-0 mt-1', showAll ? 'fa-chevron-up' : 'fa-chevron-down',
+        showAll ? 'แสดงเฉพาะ 25 อันดับแรก' : 'แสดงทั้งหมด ' + list.length + ' ราย', () => {
+          if (direction === 'in') Flow.showAllIn = !showAll; else Flow.showAllOut = !showAll;
+          renderAccountFlow();
+        }));
+    }
+    return box;
+  }
+
+  function togglePick(p, direction, on) {
+    const key = pickKey(p, direction);
+    if (on) Flow.pick.set(key, { bank: p.bank, accountNo: p.acc, accountName: p.name, direction: direction, count: p.count, sum: p.sum, priority: p.ana ? p.ana.level : p.priority });
+    else Flow.pick.delete(key);
+    renderAccountFlow();
+  }
+
+  function renderPickBar(st) {
+    const bar = el('div', 'mf-pickbar mt-3' + (Flow.pick.size ? ' is-sticky' : ''));
+    const n = Flow.pick.size;
+    bar.append(el('span', 'small me-auto', n ? 'เลือกแล้ว ' + n + ' บัญชี — จะเพิ่มเป็นบัญชีแถวถัดไปพร้อมงานขอข้อมูล' : 'ยังไม่ได้เลือกบัญชี'));
+    const rules = flowRules();
+    bar.append(actionButton('btn-sm btn-outline-light', 'fa-wand-magic-sparkles', 'ติ๊กบัญชีที่ควรขอเพิ่ม (' + (rules.requestLevel === 'กลาง' ? 'กลางขึ้นไป' : 'สูง') + ')', () => {
+      const ana = flowAnalyze(st);
+      ana.out.concat(ana.in).forEach(p => {
+        if (flowShouldRequest(p, ana.rules)) {
+          Flow.pick.set(pickKey(p, p.direction), { bank: p.bank, accountNo: p.acc, accountName: p.name, direction: p.direction, count: p.count, sum: p.sum, priority: p.ana.level });
+        }
+      });
+      if (!Flow.pick.size) Swal.fire({ toast: true, position: 'top', icon: 'info', timer: 2500, showConfirmButton: false, title: 'ไม่มีบัญชีที่ควรขอเพิ่มตามเกณฑ์ที่ยังไม่อยู่ในผัง' });
+      renderAccountFlow();
+    }));
+    if (n) {
+      bar.append(actionButton('btn-sm btn-outline-secondary', 'fa-xmark', 'ล้าง', () => { Flow.pick.clear(); renderAccountFlow(); }));
+      bar.append(actionButton('btn-sm btn-accent fw-bold', 'fa-diagram-project', 'เพิ่มลงผัง (' + n + ')', addPickedAccounts));
+    }
+    return bar;
+  }
+
+  async function addPickedAccounts() {
+    const items = [...Flow.pick.values()];
+    showLoader(true);
+    try {
+      const result = await callApi('apiAddFlowAccounts', Cases.detail.caseData.caseId, Flow.accountId, items);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'เพิ่มบัญชีไม่สำเร็จ');
+      Flow.pick.clear();
+      Swal.fire({ icon: 'success', title: result.message, timer: 2200, showConfirmButton: false });
+      loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= จุดที่เงินเปลี่ยนสภาพ + สั่งการฝ่ายสืบสวน ================= */
+  // ถอนเงินสด ATM/สาขา (จาก Statement) และปลายทางที่บันทึกเอง (ถอนเงินสด คริปโต ทอง อื่นๆ) — เลือกแล้วสั่งการเก็บข้อมูล งานไปรอในด่าน 5 บุคคล/สถานที่
+  const ConvertPick = new Set();
+
+  function convertPoints(st) {
+    const a = Flow.data.account;
+    const node = MoneyChart.data.caseChart ? MoneyChart.data.caseChart.nodes.find(n => n.id === a.accountId) : null;
+    const points = (st ? st.cash : []).map(c => ({
+      key: convertKey(c.kind, c.machine, c.place), kind: c.kind, kindLabel: c.kind === 'BRANCH' ? 'ถอน/โอนที่สาขา' : 'ถอนเงินสดตู้ ' + c.kind,
+      label: c.machine ? 'เครื่อง ' + c.machine : '', machine: c.machine, place: c.place, count: c.count, sum: c.sum, first: c.first, last: c.last, source: 'Statement'
+    }));
+    ((node && node.otherDest) || []).forEach(d => points.push({
+      key: convertKey('M', d.type, d.label + '|' + (d.place || '')), kind: d.type, kindLabel: (OTHER_DEST_ICON[d.type] || '') + (OTHER_DEST_LABEL[d.type] || 'อื่นๆ'),
+      label: d.label, place: d.place, count: d.count, sum: d.amount, first: '', last: '', source: 'บันทึกเอง'
+    }));
+    return points.sort((x, y) => y.sum - x.sum);
+  }
+
+  function renderConvertSection(st, canEdit) {
+    const a = Flow.data.account;
+    const box = el('div');
+    const head = el('h6', 'fw-bold mt-4 mb-1', 'จุดที่เงินเปลี่ยนสภาพ (ถอนเงินสด / คริปโต / ทอง / อื่นๆ)');
+    head.id = 'flowConvert';
+    box.append(head, el('div', 'small text-secondary mb-2', 'เส้นเงินในบัญชีขาดที่จุดเหล่านี้ — ติ๊กแล้วกด "สั่งการฝ่ายสืบสวนเก็บข้อมูล" ระบบสร้างงานรอในด่าน 5 บุคคล/สถานที่ (ขั้นพิสูจน์ทราบบุคคล) พร้อมรายละเอียดและสิ่งที่ต้องเก็บ เพื่อนำไปทำรายงานสืบสวนต่อ · ปลายทางที่ไม่มีใน Statement เพิ่มได้ที่ปุ่ม ④ เพิ่มปลายทาง'));
+    const points = convertPoints(st);
+    if (!points.length) {
+      box.append(el('div', 'small text-secondary', 'ยังไม่พบจุดเปลี่ยนสภาพเงินของบัญชีนี้'));
+      return box;
+    }
+    const tasks = (Cases.detail && Cases.detail.tasks) || [];
+    const taskOf = p => tasks.find(t => t.playbookCode === 'CNV:' + a.accountId + ':' + p.key);
+    const wrap = el('div', 'mf-tbl');
+    const table = el('table', 'mf-table');
+    const thead = el('thead');
+    const hr = el('tr');
+    ['', 'ประเภท', 'รายละเอียด / สถานที่', 'ครั้ง', 'ยอดรวม (บาท)', 'ช่วงวันที่', 'สั่งการ'].forEach((h, i) => hr.append(el('th', i === 3 || i === 4 ? 'text-end' : '', h)));
+    thead.append(hr);
+    const tbody = el('tbody');
+    points.forEach(p => {
+      const tr = el('tr');
+      const tdPick = el('td');
+      const task = taskOf(p);
+      if (!task && canEdit) {
+        const cb = el('input', 'form-check-input');
+        cb.type = 'checkbox';
+        cb.checked = ConvertPick.has(p.key);
+        cb.setAttribute('aria-label', 'เลือก ' + p.kindLabel + ' ' + (p.place || p.label || ''));
+        cb.addEventListener('change', () => { if (cb.checked) ConvertPick.add(p.key); else ConvertPick.delete(p.key); updateConvertBar(); });
+        tdPick.append(cb);
+      }
+      const detail = el('td', 'name');
+      detail.append(el('div', '', [p.label, p.place].filter(Boolean).join(' · ') || '-'));
+      if (p.source === 'บันทึกเอง') detail.append(el('div', 'acctno', 'บันทึกเอง'));
+      const status = el('td');
+      if (task) {
+        status.append(el('span', 'mf-tag ' + (task.status === 'เสร็จสิ้น' ? 'tg-b' : 'tg-a'), '📋 ' + task.status));
+        status.append(el('div', 'acctno', task.assigneeName || 'ยังไม่มอบหมาย'));
+      } else status.append(el('span', 'small text-secondary', 'ยังไม่สั่งการ'));
+      tr.append(tdPick, el('td', '', p.kindLabel), detail, el('td', 'n', String(p.count || '-')), el('td', 'n out-a', mfMoney(p.sum)),
+        el('td', 'd', p.first ? p.first + (p.last && p.last !== p.first ? ' – ' + p.last : '') : '-'), status);
+      tbody.append(tr);
+    });
+    table.append(thead, tbody);
+    wrap.append(table);
+    box.append(wrap);
+    if (canEdit && points.some(p => !taskOf(p))) {
+      const bar = el('div', 'mf-pickbar mt-2');
+      bar.id = 'convertBar';
+      box.append(bar);
+      Flow.convertPoints = points;
+      setTimeout(updateConvertBar, 0);
+    }
+    return box;
+  }
+
+  function updateConvertBar() {
+    const bar = document.getElementById('convertBar');
+    if (!bar) return;
+    const n = ConvertPick.size;
+    const open = Flow.convertPoints || [];
+    bar.replaceChildren(el('span', 'small me-auto', n ? 'เลือกแล้ว ' + n + ' จุด' : 'ติ๊กจุดที่ต้องการให้ฝ่ายสืบสวนลงไปเก็บข้อมูล'),
+      actionButton('btn-sm btn-outline-light', 'fa-check-double', 'เลือกทั้งหมดที่ยังไม่สั่งการ', () => {
+        const tasks = Cases.detail.tasks || [];
+        open.forEach(p => { if (!tasks.some(t => t.playbookCode === 'CNV:' + Flow.data.account.accountId + ':' + p.key)) ConvertPick.add(p.key); });
+        renderAccountFlow();
+        const target = document.getElementById('flowConvert');
+        if (target) target.scrollIntoView({ block: 'start' });
+      }));
+    if (n) bar.append(actionButton('btn-sm btn-accent fw-bold', 'fa-person-walking-arrow-right', 'สั่งการฝ่ายสืบสวนเก็บข้อมูล (' + n + ')', dispatchConvertTasks));
+  }
+
+  async function dispatchConvertTasks() {
+    const items = (Flow.convertPoints || []).filter(p => ConvertPick.has(p.key)).map(p => ({
+      key: p.key, kind: p.kind, label: p.label, machine: p.machine || '', place: p.place || '', count: p.count, sum: p.sum, first: p.first, last: p.last
+    }));
+    if (!items.length) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiCreateConversionTasks', Cases.detail.caseData.caseId, Flow.accountId, items);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'สั่งการไม่สำเร็จ');
+      ConvertPick.clear();
+      Swal.fire({ icon: 'success', title: res.message });
+      loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function renderCashTable(cash) {
+    return mfTable(['ช่องทาง', 'เครื่อง', 'สาขา / ที่ตั้ง', 'ครั้ง', 'ยอดรวม (บาท)', 'ครั้งแรก – ล่าสุด'], cash.map(c => [
+      { tag: c.kind === 'BRANCH' ? 'สาขา' : c.kind, tagCls: 'tg-r' }, { text: c.machine || '-', cls: 'd' }, c.place || '-',
+      { text: String(c.count), cls: 'n' }, { text: mfMoney(c.sum), cls: 'n out-a' }, { text: c.first + (c.last && c.last !== c.first ? ' – ' + c.last : ''), cls: 'd' }
+    ]));
+  }
+
+  // ตารางทั่วไป: cell = ข้อความ หรือ { text, cls } หรือ { tag, tagCls }
+  function mfTable(headers, rows) {
+    const wrap = el('div', 'mf-tbl');
+    const table = el('table', 'mf-table');
+    const thead = el('thead');
+    const hr = el('tr');
+    headers.forEach(h => hr.append(el('th', '', h)));
+    thead.append(hr);
+    const tbody = el('tbody');
+    rows.forEach(r => {
+      const tr = el('tr');
+      r.forEach(cell => {
+        if (cell && cell.tag) {
+          const td = el('td');
+          td.append(el('span', 'mf-tag ' + (cell.tagCls || ''), cell.tag));
+          tr.append(td);
+        } else if (cell && typeof cell === 'object') tr.append(el('td', cell.cls || '', cell.text));
+        else tr.append(el('td', '', cell));
+      });
+      tbody.append(tr);
+    });
+    table.append(thead, tbody);
+    wrap.append(table);
+    return wrap;
+  }
+
+  function mfKeyTable(rows) {
+    const wrap = el('div', 'mf-tbl');
+    const table = el('table', 'mf-table mf-keytable');
+    const tbody = el('tbody');
+    rows.forEach(r => {
+      const tr = el('tr');
+      tr.append(el('th', '', r[0].text), el('td', 'n-left ' + (r[1].cls || ''), r[1].text));
+      tbody.append(tr);
+    });
+    table.append(tbody);
+    wrap.append(table);
+    return wrap;
+  }
+
+  /* ================= ผังรวมของบัญชี (hub) ================= */
+  function specialLabel(acc, direction) {
+    const text = String(acc || '');
+    const machine = /(^|_)(ATM|ADM|CDM)(_|$)/i.exec(text);
+    const branch = /(^|_)(BRANCH|TELLER|COUNTER|สาขา)(_|$)/i.test(text);
+    const first = text.split('_').filter(Boolean)[0] || '';
+    if (direction === 'in') {
+      if (machine) return 'ฝากเงินสดผ่านตู้ ' + machine[2].toUpperCase();
+      if (branch) return 'ฝาก / โอนเข้าที่สาขา (ไม่ระบุต้นทาง)';
+      return (first ? first + ' · ' : '') + 'ไม่ระบุบัญชีต้นทาง';
+    }
+    if (machine) return 'ถอนเงินสดตู้ ' + machine[2].toUpperCase();
+    if (branch) return 'ถอน / โอนที่สาขา (ไม่ระบุปลายทาง)';
+    return (first ? first + ' · ' : '') + 'ไม่ระบุบัญชีปลายทาง';
+  }
+
+  function buildHubSvg(a, st, opts) {
+    const theme = MF_THEMES[opts.theme || 'dark'];
+    const W = 1560, LX = 20, CW = 340, BUSL = 500, HX = 590, HW = 380, BUSR = 1060, RX = 1200, TOP = 52, GAP = 16, LINE = 19;
+    // opts.lists = { in/out: { shown, rest }, restLabel } จากตัวกรองของผังย่อย (ไม่ส่ง = 12 อันดับแรกตามยอดเงิน)
+    const lists = opts.lists || {
+      in: { shown: st.pvIn.slice(0, FLOW_HUB_ROWS), rest: st.pvIn.slice(FLOW_HUB_ROWS) },
+      out: { shown: st.pvOut.slice(0, FLOW_HUB_ROWS), rest: st.pvOut.slice(FLOW_HUB_ROWS) },
+      restLabel: { in: 'ต้นทางอื่นอีก ', out: 'ปลายทางอื่นอีก ' }
+    };
+    const toItems = (pair, direction) => {
+      const items = pair.shown.map(p => ({
+        p: p, kind: direction === 'out' && p.cash ? 'cash' : p.inChartId ? 'known' : direction === 'in' ? 'other' : 'unk',
+        h: p.special ? 62 : 81
+      }));
+      const rest = pair.rest;
+      if (rest.length) {
+        items.push({ agg: true, kind: direction === 'in' ? 'other' : 'unk', h: 62, label: lists.restLabel[direction] + rest.length + ' ราย',
+          p: { count: rest.reduce((s, p) => s + p.count, 0), sum: rest.reduce((s, p) => s + p.sum, 0), share: rest.reduce((s, p) => s + p.share, 0), n: rest.length } });
+      }
+      return items;
+    };
+    const srcs = toItems(lists.in, 'in');
+    const dsts = toItems(lists.out, 'out');
+    const colH = items => items.reduce((s, i) => s + i.h, 0) + Math.max(0, items.length - 1) * GAP;
+    const hubLines = [
+      { text: a.bank + ' ' + a.accountNoText + ' · ' + a.bankLabel, cls: 'tm' },
+      { text: 'ช่วงข้อมูล ' + st.dateFrom + ' – ' + st.dateTo + ' · ' + mfMoney(st.rows) + ' รายการ', cls: 'ts' },
+      { text: 'เงินเข้า ' + mfMoney(st.totalIn) + ' บาท (' + st.countIn + ' ครั้ง)', cls: 'tm c-blue' },
+      { text: 'เงินออก ' + mfMoney(st.totalOut) + ' บาท (' + st.countOut + ' ครั้ง)', cls: 'tm c-ink' },
+      { text: 'คงเหลือ ' + mfMoney(st.lastBalance) + ' บาท', cls: 'ts' }
+    ];
+    if (st.atmCount + st.branchCount) hubLines.push({ text: 'ถอนเงินสด ' + mfMoney(st.atmAmount + st.branchAmount) + ' บาท (' + (st.atmCount + st.branchCount) + ' ครั้ง)', cls: 'ts c-red' });
+    const hubH = 16 + (hubLines.length + 1) * LINE + 8;
+    const maxH = Math.max(colH(srcs), colH(dsts), hubH);
+    const H = TOP + maxH + 24;
+    const stack = (items, x) => {
+      let y = TOP + (maxH - colH(items)) / 2;
+      items.forEach(i => { i.x = x; i.y = y; i.cy = y + i.h / 2; y += i.h + GAP; });
+    };
+    stack(srcs, LX);
+    stack(dsts, RX);
+    const hubY = TOP + (maxH - hubH) / 2;
+    const hubCy = hubY + hubH / 2;
+    const maxAmount = Math.max(1, ...srcs.concat(dsts).map(i => i.p.sum));
+    const width = amount => (1.4 + 4.6 * Math.sqrt(Math.max(0, amount) / maxAmount)).toFixed(1);
+
+    const svg = svgEl('svg', { class: 'mf', viewBox: '0 0 ' + W + ' ' + H, width: W, height: H, role: 'img',
+      'aria-label': 'ผังรวมเงินเข้าออกของบัญชี ' + a.bank + ' ' + a.accountNoText + ' ที่มาของเงิน ' + st.pvIn.length + ' ราย ปลายทาง ' + st.pvOut.length + ' ราย' });
+    svg.append(svgEl('style', {}, mfStyle(theme)));
+    mfDefs(svg, opts.prefix);
+    svg.append(svgEl('rect', { class: 'bg', x: 0, y: 0, width: W, height: H }));
+    svg.append(svgEl('text', { class: 'rg', x: LX, y: 30 }, 'ที่มาของเงิน · เรียงตามยอดเงิน'));
+    svg.append(svgEl('text', { class: 'rg', x: HX, y: 30 }, 'บัญชี'));
+    svg.append(svgEl('text', { class: 'rg', x: RX, y: 30 }, 'ปลายทางของเงิน · เรียงตามยอดเงิน'));
+    const links = svgEl('g');
+    const cards = svgEl('g');
+    svg.append(links, cards);
+    const lbl = (x, y, i) => {
+      const color = i.kind === 'cash' ? 'c-red' : i.kind === 'unk' ? 'c-amber' : i.kind === 'known' ? 'c-blue' : 'c-ink2';
+      links.append(svgEl('text', { class: 'lb ' + color, x: x, y: y - 8, 'text-anchor': 'middle' }, mfMoney(i.p.sum)));
+      links.append(svgEl('text', { class: 'lbs', x: x, y: y + 15, 'text-anchor': 'middle' }, i.p.count + ' ครั้ง · ' + (i.p.share * 100).toFixed(1) + '%'));
+    };
+    const bus = (x, ys) => {
+      const lo = Math.min(...ys), hi = Math.max(...ys);
+      if (hi > lo) links.append(svgEl('path', { class: 'lk bus', d: 'M' + x + ',' + lo + ' V' + hi }));
+    };
+    if (srcs.length) {
+      bus(BUSL, srcs.map(i => i.cy).concat(hubCy));
+      srcs.forEach(i => {
+        const path = svgEl('path', { class: 'lk ' + i.kind, d: 'M' + (LX + CW) + ',' + i.cy + ' H' + BUSL });
+        path.style.strokeWidth = width(i.p.sum);
+        links.append(path, svgEl('circle', { class: 'jn', cx: BUSL, cy: i.cy, r: 3.2 }));
+        lbl((LX + CW + BUSL) / 2, i.cy, i);
+      });
+      const trunk = svgEl('path', { class: 'lk known', d: 'M' + BUSL + ',' + hubCy + ' H' + (HX - 2), 'marker-end': mfArrow(opts.prefix, 'known') });
+      trunk.style.strokeWidth = '3';
+      links.append(trunk);
+    }
+    if (dsts.length) {
+      links.append(svgEl('path', { class: 'lk bus', d: 'M' + (HX + HW) + ',' + hubCy + ' H' + BUSR }));
+      bus(BUSR, dsts.map(i => i.cy).concat(hubCy));
+      dsts.forEach(i => {
+        const path = svgEl('path', { class: 'lk ' + i.kind, d: 'M' + BUSR + ',' + i.cy + ' H' + (RX - 2), 'marker-end': mfArrow(opts.prefix, i.kind) });
+        path.style.strokeWidth = width(i.p.sum);
+        links.append(path, svgEl('circle', { class: 'jn', cx: BUSR, cy: i.cy, r: 3.2 }));
+        lbl((BUSR + RX) / 2, i.cy, i);
+      });
+    }
+
+    // กล่องบัญชีกลาง
+    const hub = svgEl('g');
+    hub.append(svgEl('rect', { class: 'nd hub', x: HX, y: hubY, width: HW, height: hubH, rx: 6 }));
+    hub.append(mfIcon(mfIsCompany(a.accountName) ? 'company' : 'person', HX + 12, hubY + 12, 'ink'));
+    hub.append(svgEl('text', { class: 'tt', x: HX + 40, y: hubY + 27 }, mfFit(a.accountName || 'ไม่ทราบชื่อบัญชี', HW - 52, '600 13px ' + MF_FONT)));
+    hubLines.forEach((ln, k) => hub.append(svgEl('text', { class: ln.cls, x: HX + 14, y: hubY + 27 + (k + 1) * LINE },
+      mfFit(ln.text, HW - 28, (ln.cls.indexOf('tm') === 0 ? '11.5px ' + MF_MONO : '11.5px ' + MF_FONT)))));
+    cards.append(hub);
+
+    const card = (i, direction) => {
+      const p = i.p;
+      const picked = !i.agg && !p.special && Flow.pick.has(pickKey(p, direction));
+      const cls = 'nd ' + (picked ? 'pick' : i.kind === 'cash' ? 'cash' : i.kind === 'unk' ? 'unk' : i.kind === 'known' ? 'known' : '');
+      const clickable = !i.agg && !p.special && (p.inChartId || opts.canEdit);
+      const g = svgEl('g', { class: clickable ? 'hit' : '' });
+      const icon = i.agg ? 'question' : p.special ? (STMT_CASH_RE.test(p.acc) ? (/ATM|ADM|CDM/i.test(p.acc) ? 'atm' : 'cash') : 'question')
+        : mfIsCompany(p.name) ? 'company' : 'person';
+      const iconCls = i.kind === 'cash' ? 'red' : i.kind === 'unk' ? 'amber' : i.kind === 'known' ? 'blue' : '';
+      const title = i.agg ? i.label
+        : p.special ? specialLabel(p.acc, direction) : (p.name || 'ไม่ทราบชื่อบัญชี');
+      g.append(svgEl('title', {}, title + (p.special || i.agg ? '' : ' · ' + p.bank + ' ' + p.accountNo) + ' · ' + p.count + ' ครั้ง · ' + mfMoney(p.sum) + ' บาท' +
+        (p.inChartId ? ' — แตะเพื่อเปิดบัญชีนี้' : clickable ? ' — แตะเพื่อเลือกเพิ่มลงผัง' : '')));
+      g.append(svgEl('rect', { class: cls, x: i.x, y: i.y, width: CW, height: i.h, rx: 5 }));
+      g.append(mfIcon(icon, i.x + 12, i.y + 11, iconCls));
+      g.append(svgEl('text', { class: 'tt', x: i.x + 40, y: i.y + 26 }, mfFit(title, CW - 52, '600 13px ' + MF_FONT)));
+      let lineY = i.y + 26 + LINE;
+      if (!i.agg && !p.special) {
+        g.append(svgEl('text', { class: 'tm', x: i.x + 14, y: lineY }, p.bank + ' ' + p.accountNo));
+        lineY += LINE;
+      }
+      const roleNow = p.roleNow !== undefined ? p.roleNow : p.role;
+      const left = i.agg ? 'รวม ' + p.count + ' ครั้ง' + (opts.onAgg ? ' · แตะเพื่อดูทุกเส้น' : '') : [p.count + ' ครั้ง', roleNow].filter(Boolean).join(' · ');
+      const level = p.ana ? p.ana.level : p.priority;
+      const right = i.agg ? '' : p.inChartId ? '✓ อยู่ในผัง' : picked ? '✓ เลือกแล้ว' : p.ana ? 'น่าสงสัย ' + p.ana.score + ' · ' + level : level ? 'ควรขอข้อมูล: ' + level : '';
+      const rightCls = p.inChartId ? 'c-blue' : picked || level === 'สูง' ? 'c-amber' : 'c-muted';
+      g.append(svgEl('text', { class: 'ts', x: i.x + 14, y: lineY }, left));
+      if (right) g.append(svgEl('text', { class: 'ts ' + rightCls, x: i.x + CW - 12, y: lineY, 'text-anchor': 'end' }, right));
+      if (opts.prefix === 'hub-' && !i.agg) {
+        g.setAttribute('class', 'hit');
+        g.addEventListener('click', () => showCounterparty(p, direction, picked, opts.canEdit));
+      } else if (opts.prefix === 'hub-' && i.agg && opts.onAgg) {
+        g.setAttribute('class', 'hit');
+        g.addEventListener('click', () => opts.onAgg(direction));
+      }
+      cards.append(g);
+    };
+    srcs.forEach(i => card(i, 'in'));
+    dsts.forEach(i => card(i, 'out'));
+    return svg;
+  }
+
+  // รายละเอียดคู่โอน (แตะกล่องในผังของบัญชี): เลือกเองว่าจะเปิดบัญชีนั้น / เลือกเพิ่มลงผัง
+  async function showCounterparty(p, direction, picked, canEdit) {
+    const a = Flow.data.account;
+    const title = p.special ? specialLabel(p.acc, direction) : (p.name || 'ไม่ทราบชื่อบัญชี');
+    const rows = [
+      [direction === 'out' ? 'ทิศทาง' : 'ทิศทาง', direction === 'out' ? 'รับเงินจาก ' + (a.accountName || a.accountNoText) : 'โอนเงินให้ ' + (a.accountName || a.accountNoText)],
+      ['บัญชี', p.special ? 'ไม่ระบุบัญชีคู่โอน' : p.bank + ' ' + p.accountNo],
+      ['จำนวนครั้ง', p.count + ' ครั้ง'], ['ยอดรวม', mfMoney(p.sum) + ' บาท (' + (p.share * 100).toFixed(1) + '%)'],
+      ['ลักษณะ', p.role || '-'], ['สถานะ', p.inChartId ? (p.onChart === false ? 'อยู่ในคดี แต่ตัดเส้นออก/ซ่อนอยู่' : 'อยู่บนผังแล้ว') : p.special ? '-' : 'ยังไม่อยู่ในผัง' + (p.priority ? ' · ควรขอข้อมูล: ' + p.priority : '')]
+    ];
+    const html = '<table class="table table-sm table-dark text-start small mb-0">' + rows.map(r => '<tr><th class="text-secondary fw-normal" style="width:110px">' + escapeHtml(r[0]) + '</th><td>' + escapeHtml(r[1]) + '</td></tr>').join('') + '</table>';
+    const canPick = canEdit && !p.special && !p.inChartId;
+    const res = await Swal.fire({
+      title: escapeHtml(title), html: html, showCloseButton: true,
+      showConfirmButton: !!p.inChartId || canPick,
+      confirmButtonText: p.inChartId ? 'เปิดรายละเอียดบัญชีนี้' : (picked ? 'ยกเลิกการเลือก' : 'เลือกเพิ่มลงผัง'),
+      showCancelButton: true, cancelButtonText: 'ปิด'
+    });
+    if (!res.isConfirmed) return;
+    if (p.inChartId) openAccountFlow('caseChart', p.inChartId, '', false, Flow.accountId);
+    else togglePick(p, direction, !picked);
+  }
+
+  /* ================= ตารางธุรกรรม (อ่านจากไฟล์ที่วิเคราะห์แล้วใน Drive) ================= */
+  function renderTxSection(st) {
+    const box = el('div');
+    const files = st.statements.filter(s => s.cleansedFileId);
+    const key = Flow.accountId + '|' + files.map(f => f.cleansedFileId).join(',');
+    if (!files.length) {
+      box.append(el('div', 'small text-secondary', 'ไม่มีไฟล์รายการของบัญชีนี้ (ข้อมูลตัวอย่าง หรือบันทึกเฉพาะสรุป)'));
+      return box;
+    }
+    if (Flow.txKey !== key || !Flow.tx) {
+      if (Flow.txLoading) {
+        box.append(el('div', 'small text-secondary', 'กำลังโหลดไฟล์รายการจาก Drive...'));
+        return box;
+      }
+      if (Flow.txError) box.append(el('div', 'small text-danger mb-2', Flow.txError));
+      box.append(actionButton('btn-sm btn-outline-light', 'fa-table-list', 'แสดงตารางธุรกรรมทั้งหมด (' + mfMoney(st.rows) + ' รายการ)', () => loadFlowTransactions(files, key)));
+      return box;
+    }
+    if (Flow.txError) box.append(el('div', 'small text-warning mb-2', Flow.txError));
+    const tools = el('div', 'd-flex flex-wrap gap-2 align-items-center mb-2');
+    [['all', 'ทั้งหมด'], ['in', 'เงินเข้า'], ['out', 'เงินออก'], ['cash', 'ถอนเงินสด']].forEach(([k, label]) => {
+      const b = actionButton('btn-sm ' + (Flow.txFilter === k ? 'btn-accent' : 'btn-outline-light'), k === 'cash' ? 'fa-money-bill' : k === 'in' ? 'fa-arrow-down' : k === 'out' ? 'fa-arrow-up' : 'fa-list', label, () => {
+        Flow.txFilter = k;
+        Flow.txLimit = 100;
+        renderAccountFlow();
+      });
+      b.setAttribute('aria-pressed', String(Flow.txFilter === k));
+      tools.append(b);
+    });
+    const search = el('input', 'form-control form-control-sm w-auto flex-grow-1');
+    search.type = 'search';
+    search.placeholder = 'ค้นหา ชื่อ เลขบัญชี วันที่ ช่องทาง ยอดเงิน';
+    search.setAttribute('aria-label', 'ค้นหาในตารางธุรกรรม');
+    search.value = Flow.txSearch;
+    search.addEventListener('change', () => { Flow.txSearch = search.value.trim(); Flow.txLimit = 100; renderAccountFlow(); document.querySelector('#flowTx + div input[type=search]')?.focus(); });
+    tools.append(search);
+    box.append(tools);
+
+    const q = Flow.txSearch.toLowerCase();
+    const rows = Flow.tx.filter(t => {
+      if (Flow.txFilter === 'in' && !(t.dep > 0)) return false;
+      if (Flow.txFilter === 'out' && !(t.wd > 0)) return false;
+      if (Flow.txFilter === 'cash' && !t.cash) return false;
+      return !q || t.search.indexOf(q) !== -1;
+    });
+    if (!Flow.txError && Flow.txFilter === 'all' && !q) {
+      const allIn = Flow.tx.reduce((s, t) => s + t.dep, 0), allOut = Flow.tx.reduce((s, t) => s + t.wd, 0);
+      const same = Math.abs(allIn - st.totalIn) < 0.01 && Math.abs(allOut - st.totalOut) < 0.01 && Flow.tx.length === st.rows;
+      box.append(el('div', 'small mb-1 ' + (same ? 'text-success' : 'text-danger'), same
+        ? '✓ รายการในไฟล์ที่เก็บใน Drive รวมกันตรงกับสรุปของระบบทุกสตางค์ (' + mfMoney(Flow.tx.length) + ' รายการ)'
+        : '✕ รายการในไฟล์ไม่ตรงกับสรุป: ไฟล์ ' + Flow.tx.length + ' รายการ เข้า ' + mfMoney(allIn) + ' ออก ' + mfMoney(allOut) + ' / สรุป ' + st.rows + ' รายการ เข้า ' + mfMoney(st.totalIn) + ' ออก ' + mfMoney(st.totalOut)));
+    }
+    const sumIn = rows.reduce((s, t) => s + t.dep, 0);
+    const sumOut = rows.reduce((s, t) => s + t.wd, 0);
+    box.append(el('div', 'small text-secondary mb-1', mfMoney(rows.length) + ' รายการ · เข้า ' + mfMoney(sumIn) + ' · ออก ' + mfMoney(sumOut) + ' บาท'));
+    const shown = rows.slice(0, Flow.txLimit);
+    const party = (side, t) => {
+      const p = t[side];
+      if (!p.acc) return { text: '-' };
+      if (/_/.test(p.acc) && !/^\d+$/.test(p.acc)) return { text: specialLabel(p.acc, side === 'from' ? 'in' : 'out') };
+      return { text: p.name || 'ไม่ทราบชื่อ', sub: p.bank + ' ' + formatAccountDisplay(p.bank, p.acc) };
+    };
+    const wrap = el('div', 'mf-tbl mf-tbl-tall');
+    const table = el('table', 'mf-table');
+    const thead = el('thead');
+    const hr = el('tr');
+    ['วันที่', 'เวลา', 'ที่มาของเงิน', 'ปลายทางของเงิน', 'ช่องทาง / ที่ทำรายการ', 'เงินเข้า', 'เงินออก', 'คงเหลือ'].forEach((h, i) => hr.append(el('th', i >= 5 ? 'text-end' : '', h)));
+    thead.append(hr);
+    const tbody = el('tbody');
+    shown.forEach(t => {
+      const tr = el('tr');
+      const cell = (info, isSelf) => {
+        const td = el('td', 'name');
+        if (isSelf) { td.append(el('span', 'text-secondary', 'บัญชีนี้')); return td; }
+        td.append(el('div', '', info.text));
+        if (info.sub) td.append(el('div', 'acctno', info.sub));
+        return td;
+      };
+      const isIn = t.dep > 0;
+      tr.append(el('td', 'd', t.date), el('td', 'd', t.time),
+        cell(party('from', t), !isIn), cell(party('to', t), isIn),
+        el('td', '', [t.channel, t.type, t.machine, t.place].filter(Boolean).join(' · ')),
+        el('td', 'n in-a', t.dep ? mfMoney(t.dep) : ''), el('td', 'n out-a', t.wd ? mfMoney(t.wd) : ''),
+        el('td', 'n bal', t.bal === '' ? '' : mfMoney(t.bal)));
+      tbody.append(tr);
+    });
+    table.append(thead, tbody);
+    wrap.append(table);
+    box.append(wrap);
+    if (rows.length > shown.length) {
+      box.append(actionButton('btn-sm btn-link link-accent px-0 mt-1', 'fa-chevron-down', 'แสดงเพิ่มอีก ' + Math.min(500, rows.length - shown.length) + ' รายการ', () => {
+        Flow.txLimit += 500;
+        renderAccountFlow();
+      }));
+    }
+    return box;
+  }
+
+  async function loadFlowTransactions(files, key) {
+    if (typeof XLSX === 'undefined') {
+      Swal.fire({ icon: 'error', title: 'โหลดตัวอ่านไฟล์ Excel ไม่สำเร็จ', text: 'ตรวจการเชื่อมต่ออินเทอร์เน็ตแล้วรีเฟรช' });
+      return;
+    }
+    Object.assign(Flow, { txLoading: true, txError: '' });
+    renderAccountFlow();
+    try {
+      const rows = [];
+      const skipped = [];
+      for (const f of files) {
+        const res = await callApi('apiGetAttachment', f.cleansedFileId);
+        if (!res || !res.success) throw new Error(res ? res.message : 'เปิดไฟล์ไม่สำเร็จ');
+        const wb = XLSX.read(res.base64, { type: 'base64' });
+        const ws = wb.Sheets.EDIT;
+        if (!ws) { skipped.push(f.statementId); continue; }
+        XLSX.utils.sheet_to_json(ws, { defval: '' }).forEach(r => rows.push(toFlowTx(r)));
+      }
+      rows.sort((x, y) => x.key - y.key || String(x.time).localeCompare(String(y.time)));
+      Object.assign(Flow, { tx: rows, txKey: key, txLoading: false,
+        txError: skipped.length ? 'ไฟล์ ' + skipped.join(', ') + ' มีรายการมากเกินเก็บในไฟล์ที่วิเคราะห์แล้ว — ดูรายการทั้งหมดจากไฟล์ดิบ (ปุ่ม "ไฟล์ดิบ" ด้านล่าง)' : '' });
+    } catch (error) {
+      Object.assign(Flow, { txLoading: false, txError: 'โหลดตารางธุรกรรมไม่สำเร็จ: ' + (error && error.message ? error.message : error) });
+    }
+    if (Flow.data) renderAccountFlow();
+  }
+
+  function toFlowTx(r) {
+    const s = v => (v === null || v === undefined ? '' : String(v)).trim();
+    const m = s(r.txdate).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    let time = r.txtime;
+    if (typeof time === 'number' && time < 1) {
+      const total = Math.round(time * 86400);
+      const pad = n => String(n).padStart(2, '0');
+      time = pad(Math.floor(total / 3600)) + ':' + pad(Math.floor(total / 60) % 60) + ':' + pad(total % 60);
+    }
+    const t = {
+      date: s(r.txdate), time: s(time), key: m ? Number(m[3]) * 10000 + Number(m[2]) * 100 + Number(m[1]) : 0,
+      dep: Number(r.deposit) || 0, wd: Number(r.withdrawal) || 0, bal: s(r.sumbalance) === '' ? '' : Number(r.sumbalance),
+      from: { acc: s(r.fromaccountno), name: s(r.fromaccountname), bank: s(r.frombankcode) },
+      to: { acc: s(r.toaccountno), name: s(r.toaccountname), bank: s(r.tobankcode) },
+      channel: s(r.txchannel), type: s(r.txtype), place: s(r.branchcode), machine: s(r.machinecode)
+    };
+    t.cash = t.wd > 0 && (STMT_CASH_RE.test(t.to.acc) || (typeof StatementEngine !== 'undefined' && !!StatementEngine.classifyChannel(t.channel, t.machine)));
+    t.search = [t.date, t.time, t.from.acc, t.from.name, t.to.acc, t.to.name, t.channel, t.type, t.place, t.machine, t.dep, t.wd].join(' ').toLowerCase();
+    return t;
+  }
+
+  /* ================= ไฟล์ Statement ของบัญชี ================= */
+  function renderStatementFiles(st, canEdit) {
+    const list = el('div', 'file-list');
+    st.statements.forEach(s => {
+      const row = el('div', 'file-row');
+      const info = el('div', 'min-w-0 flex-grow-1');
+      info.append(el('div', 'small fw-semibold', s.statementId + ' · ' + s.dateFrom + ' – ' + s.dateTo + ' · ' + mfMoney(s.rows) + ' รายการ'),
+        el('div', 'small text-secondary', 'นำเข้าเมื่อ ' + s.createdAt),
+        el('div', 'small ' + (/^ผ่าน/.test(s.check || '') ? 'text-success' : 'text-warning'), 'ตรวจตัวเลข: ' + (s.check || 'ไม่มีผลตรวจ (นำเข้าก่อนมีระบบตรวจ)')));
+      const actions = el('div', 'd-flex flex-wrap gap-1 flex-shrink-0');
+      if (s.rawFileId) actions.append(actionButton('btn-sm btn-outline-light', 'fa-file-excel', 'ไฟล์ดิบ', () => downloadAttachment(s.rawFileId)));
+      if (s.cleansedFileId) actions.append(actionButton('btn-sm btn-outline-light', 'fa-file-circle-check', 'ไฟล์ที่วิเคราะห์แล้ว', () => downloadAttachment(s.cleansedFileId)));
+      if (canEdit) {
+        actions.append(actionButton('btn-sm btn-outline-danger', 'fa-trash', 'ลบผลวิเคราะห์', async () => {
+          const ok = await Swal.fire({ icon: 'warning', title: 'ลบผลวิเคราะห์ ' + s.statementId + '?', text: 'ยอดบนผังจะคำนวณใหม่ (ไฟล์จริงใน Drive ยังอยู่)',
+            showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก' });
+          if (!ok.isConfirmed) return;
+          showLoader(true);
+          const res = await callApi('apiDeleteStatement', s.statementId);
+          showLoader(false);
+          if (!res || !res.success) return showApiError(res, 'ลบไม่สำเร็จ');
+          Object.assign(Flow, { tx: null, txKey: '' });
+          loadCaseDetail();
+        }));
+      }
+      row.append(el('i', 'fas fa-file-excel fa-lg text-success'), info, actions);
+      list.append(row);
+    });
+    return list;
+  }
+
+  async function downloadAttachment(attachmentId) {
+    showLoader(true);
+    try {
+      const res = await callApi('apiGetAttachment', attachmentId);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'เปิดไฟล์ไม่สำเร็จ');
+      downloadBase64(res.base64, res.mimeType, res.fileName);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= เพิ่มปลายทางของเงิน: บัญชีธนาคาร / ถอนเงินสด / อื่นๆ ================= */
+  const Dest = { type: 'bank' };
+
+  function openDestForm() {
+    Dest.type = 'bank';
+    renderDestForm();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('destModal')).show();
+  }
+
+  function renderDestForm() {
+    const a = Flow.data.account;
+    const chart = MoneyChart.data.caseChart;
+    document.getElementById('destTitle').textContent = 'เพิ่มปลายทางของเงินจาก ' + (a.accountName || a.accountNoText);
+    const body = [];
+    const types = el('div', 'btn-group w-100 mb-3');
+    [['bank', 'fa-building-columns', 'บัญชี'], ['cash', 'fa-money-bill', 'ถอนเงินสด'], ['crypto', 'fa-bitcoin-sign', 'คริปโต'], ['gold', 'fa-coins', 'ทองคำ'], ['other', 'fa-circle-question', 'อื่นๆ']].forEach(([t, icon, label]) => {
+      const b = actionButton('btn-sm ' + (Dest.type === t ? 'btn-accent' : 'btn-outline-light'), icon, label, () => { Dest.type = t; renderDestForm(); });
+      b.setAttribute('aria-pressed', String(Dest.type === t));
+      types.append(b);
+    });
+    body.push(types);
+    const field = (id, label, type, attrs) => {
+      const box = el('div', 'mb-2');
+      const lab = el('label', 'form-label small mb-1', label);
+      lab.htmlFor = id;
+      const input = type === 'select' ? el('select', 'form-select') : type === 'textarea' ? el('textarea', 'form-control') : el('input', 'form-control');
+      input.id = id;
+      if (type !== 'select' && type !== 'textarea') input.type = type || 'text';
+      Object.assign(input, attrs || {});
+      box.append(lab, input);
+      body.push(box);
+      return input;
+    };
+    if (Dest.type === 'bank') {
+      body.push(el('div', 'small text-secondary mb-2', 'บัญชีที่รับเงินต่อจากบัญชีนี้ (จากหนังสือตอบธนาคาร) — เป็นบัญชีแถวถัดไปบนผังพร้อมงานขอข้อมูล'));
+      const bank = field('dBank', 'ธนาคาร *', 'select');
+      bank.append(new Option('— ธนาคาร —', ''));
+      chart.banks.forEach(b => bank.append(new Option(b.abbr + ' — ' + b.name, b.abbr)));
+      field('dNo', 'เลขบัญชี *', 'text', { inputMode: 'numeric', maxLength: 24 }).classList.add('font-monospace');
+      field('dName', 'ชื่อบัญชี', 'text', { maxLength: 150 });
+      const role = field('dRole', 'บทบาท', 'select');
+      chart.roles.forEach(r => { const o = new Option(r, r); o.selected = r === 'บัญชีม้า'; role.append(o); });
+    } else {
+      const hint = {
+        cash: 'ถอนเงินสดตามหนังสือตอบ/ข้อมูลอื่น (กรณีไม่มีไฟล์ Statement) — แสดงเป็นกล่องถอนเงินสดต่อจากบัญชีนี้',
+        crypto: 'โอนเข้าศูนย์ซื้อขายสินทรัพย์ดิจิทัลเพื่อแลกคริปโต — ระบุศูนย์ซื้อขาย / wallet ที่ทราบ',
+        gold: 'นำเงินไปซื้อทองคำ — ระบุร้านทอง / สาขา',
+        other: 'ปลายทางที่ไม่ใช่บัญชีธนาคาร เช่น ซื้อทรัพย์สิน ชำระสินค้า'
+      }[Dest.type];
+      body.push(el('div', 'small text-secondary mb-2', hint + ' · สั่งการฝ่ายสืบสวนเก็บข้อมูลจุดนี้ได้ในหน้าต่างบัญชี (ส่วน "จุดที่เงินเปลี่ยนสภาพ")'));
+      const preset = { cash: ['รายการ', 'ถอนเงินสด', 'เช่น ถอนเงินสดที่สาขา / ตู้ ATM'], crypto: ['ศูนย์ซื้อขาย / เหรียญ *', '', 'เช่น Bitkub แลก USDT'], gold: ['ร้านทอง *', '', 'เช่น ร้านทองตัวอย่าง เยาวราช'], other: ['ปลายทางคืออะไร *', '', 'เช่น ซื้อรถยนต์ / ชำระสินค้า'] }[Dest.type];
+      field('dLabel', preset[0], 'text', { value: preset[1], placeholder: preset[2], maxLength: 80 });
+      field('dPlace', Dest.type === 'crypto' ? 'Wallet / บัญชีศูนย์ซื้อขาย (ถ้าทราบ)' : 'สถานที่ (สาขา / ตู้ / ที่ตั้ง)', 'text', { maxLength: 150 });
+    }
+    const row = el('div', 'row g-2');
+    const half = (id, label, attrs) => {
+      const col = el('div', 'col-6');
+      const lab = el('label', 'form-label small mb-1', label);
+      lab.htmlFor = id;
+      const input = el('input', 'form-control');
+      input.id = id;
+      Object.assign(input, attrs);
+      col.append(lab, input);
+      row.append(col);
+    };
+    half('dCount', 'จำนวนครั้ง', { type: 'number', min: 0, inputMode: 'numeric' });
+    half('dAmount', 'ยอดรวม (บาท)', { type: 'text', inputMode: 'decimal' });
+    body.push(row);
+    if (Dest.type !== 'bank') field('dNote', 'หมายเหตุ / ที่มา', 'textarea', { rows: 2, placeholder: 'เช่น ตามหนังสือตอบ ธ.กรุงไทย ลงวันที่ ...' });
+
+    // ปลายทางอื่นที่บันทึกไว้แล้ว (ลบได้)
+    const node = chart.nodes.find(n => n.id === a.accountId);
+    const saved = (node && node.otherDest) || [];
+    if (saved.length && Dest.type !== 'bank') {
+      body.push(el('div', 'small fw-bold mt-3 mb-1', 'ปลายทางที่บันทึกไว้แล้ว'));
+      saved.forEach((d, i) => {
+        const line = el('div', 'd-flex align-items-center gap-2 small py-1 border-bottom border-secondary-subtle');
+        line.append(el('span', 'flex-grow-1', (OTHER_DEST_ICON[d.type] || '❔ ') + d.label + ' · ' + (d.count ? d.count + ' ครั้ง · ' : '') + mfMoney(d.amount) + ' บาท' + (d.place ? ' · ' + d.place : '')),
+          actionButton('btn-sm btn-outline-danger', 'fa-trash', 'ลบ', async () => {
+            const ok = await Swal.fire({ icon: 'warning', title: 'ยืนยันการลบปลายทางนี้?', text: d.label + ' · ' + mfMoney(d.amount) + ' บาท',
+              showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b', focusCancel: true });
+            if (!ok.isConfirmed) return;
+            const list = saved.filter((_, k) => k !== i);
+            const res = await callApi('apiSaveOtherDestinations', Cases.detail.caseData.caseId, a.accountId, list);
+            if (!res || !res.success) return showApiError(res, 'ลบไม่สำเร็จ');
+            bootstrap.Modal.getInstance(document.getElementById('destModal')).hide();
+            loadCaseDetail();
+          }));
+        body.push(line);
+      });
+    }
+    document.getElementById('destBody').replaceChildren(...body);
+  }
+
+  async function saveDestForm() {
+    const a = Flow.data.account;
+    const val = id => (document.getElementById(id) || { value: '' }).value.trim();
+    const modal = document.getElementById('destModal');
+    let res;
+    showLoader(true);
+    try {
+      if (Dest.type === 'bank') {
+        if (!val('dBank') || !val('dNo')) { showLoader(false); return Swal.fire({ icon: 'warning', title: 'กรุณาเลือกธนาคารและใส่เลขบัญชี' }); }
+        res = await callApi('apiSaveChartAccount', Cases.detail.caseData.caseId, {
+          bank: val('dBank'), accountNo: val('dNo'), accountName: val('dName'), role: val('dRole'), linkedFrom: [a.accountId],
+          flowCount: val('dCount'), flowAmount: val('dAmount'), note: 'รับเงินจาก ' + a.bank + ' ' + a.accountNoText
+        });
+      } else {
+        if (Dest.type !== 'cash' && !val('dLabel')) { showLoader(false); return Swal.fire({ icon: 'warning', title: 'กรุณาระบุรายละเอียดปลายทาง' }); }
+        const node = MoneyChart.data.caseChart.nodes.find(n => n.id === a.accountId);
+        const list = ((node && node.otherDest) || []).concat([{ type: Dest.type, label: val('dLabel'), place: val('dPlace'), count: val('dCount'), amount: val('dAmount'), note: val('dNote') }]);
+        res = await callApi('apiSaveOtherDestinations', Cases.detail.caseData.caseId, a.accountId, list);
+      }
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'บันทึกไม่สำเร็จ');
+      bootstrap.Modal.getInstance(modal).hide();
+      Swal.fire({ icon: 'success', title: res.message, timer: 1800, showConfirmButton: false });
+      loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // หน้าต่างซ้อนกันได้ (รายละเอียดบัญชีอยู่ล่าง หน้าต่างย่อยอยู่บน)
+  document.addEventListener('show.bs.modal', event => {
+    if (event.target.classList.contains('is-inline')) return;
+    const open = document.querySelectorAll('.modal.show:not(.is-inline)').length;
+    event.target.style.zIndex = String(1055 + open * 20);
+    setTimeout(() => {
+      const backdrops = document.querySelectorAll('.modal-backdrop');
+      const last = backdrops[backdrops.length - 1];
+      if (last) last.style.zIndex = String(1050 + open * 20);
+    }, 0);
+  });
+  // ปิดหน้าต่างบนแล้ว: คืนโฟกัส + ตัวกันโฟกัสหลุดให้หน้าต่างที่ยังเปิดอยู่ (ไม่งั้น Esc/Tab ใช้กับหน้าต่างล่างไม่ได้)
+  document.addEventListener('hidden.bs.modal', () => {
+    const open = [...document.querySelectorAll('.modal.show:not(.is-inline)')];
+    if (!open.length) return;
+    document.body.classList.add('modal-open');
+    const top = open.reduce((a, b) => (Number(b.style.zIndex) || 0) >= (Number(a.style.zIndex) || 0) ? b : a);
+    const inst = bootstrap.Modal.getInstance(top);
+    try { if (inst && inst._focustrap) inst._focustrap.activate(); } catch (e) {}
+    if (!top.contains(document.activeElement)) top.focus({ preventScroll: true });
+  });
+
+  /* ================= ตัวแก้เส้นเงิน: ขาออก (หลัก) / ขาเข้า เรียงยอดมาก→น้อย ================= */
+  // ติ๊ก = อยู่บนผัง (บัญชีใหม่กลายเป็นแถวถัดไปพร้อมงานขอข้อมูล) / เอาติ๊กออก = ตัดเส้นออก (บัญชีที่ไม่เหลือเส้นเชื่อมถูกซ่อน ข้อมูลยังอยู่)
+  const FlowEdit = { dir: 'out', rows: [], state: new Map(), threshold: 100000, total: 0 };
+
+  function openFlowEditor(direction) {
+    if (!Flow.data) return;
+    FlowEdit.dir = direction === 'in' ? 'in' : 'out';
+    buildFlowEditRows();
+    renderFlowEditor();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('flowEditModal')).show();
+  }
+
+  function buildFlowEditRows() {
+    const dir = FlowEdit.dir;
+    const st = Flow.data.statement;
+    const pv = st ? (dir === 'out' ? st.pvOut : st.pvIn) : [];
+    const rows = pv.map(p => ({
+      key: 'pv|' + p.bank + '|' + p.acc, special: !!p.special, cash: !!p.cash,
+      name: p.special ? specialLabel(p.acc, dir) : (p.name || 'ไม่ทราบชื่อบัญชี'), bank: p.bank, acc: String(p.acc), accountNo: p.accountNo,
+      count: p.count, sum: p.sum, role: p.role, priority: p.priority, accountId: p.inChartId, onChart: !!p.onChart, manual: false
+    }));
+    ((dir === 'out' ? Flow.data.manualOut : Flow.data.manualIn) || []).forEach(m => rows.push({
+      key: 'm|' + m.accountId, special: false, cash: false, name: m.name || 'ไม่ทราบชื่อบัญชี', bank: m.bank, acc: String(m.accountNo).replace(/\D/g, ''),
+      accountNo: m.accountNo, count: m.count, sum: Number(m.sum) || 0, role: '', priority: '', accountId: m.accountId, onChart: !!m.onChart, manual: true
+    }));
+    rows.sort((x, y) => y.sum - x.sum);
+    const total = rows.reduce((s, r) => s + r.sum, 0);
+    let cum = 0;
+    rows.forEach((r, i) => { cum += r.sum; r.rank = i + 1; r.share = total ? r.sum / total : 0; r.cum = total ? cum / total : 0; });
+    FlowEdit.rows = rows;
+    FlowEdit.total = total;
+    FlowEdit.state = new Map(rows.filter(r => !r.special).map(r => [r.key, r.onChart]));
+  }
+
+  const flowEditable = r => !r.special && !!r.bank && /^\d{6,20}$/.test(r.acc);
+
+  function renderFlowEditor() {
+    const a = Flow.data.account;
+    const dir = FlowEdit.dir;
+    document.getElementById('flowEditTitle').textContent = (dir === 'out' ? 'เส้นเงินขาออก — ' : 'เส้นเงินขาเข้า — ') + (a.accountName || 'ไม่ทราบชื่อ') + ' · ' + a.bank + ' ' + a.accountNoText;
+    const body = document.getElementById('flowEditBody');
+    const parts = [];
+
+    const switcher = el('div', 'btn-group mb-2');
+    [['out', 'fa-arrow-right-from-bracket', 'ขาออก (เงินไปไหน)'], ['in', 'fa-arrow-right-to-bracket', 'ขาเข้า (เงินมาจากไหน)']].forEach(([d, icon, label]) => {
+      const b = actionButton('btn-sm ' + (dir === d ? 'btn-accent' : 'btn-outline-light'), icon, label, () => { if (d !== dir) { FlowEdit.dir = d; buildFlowEditRows(); renderFlowEditor(); } });
+      b.setAttribute('aria-pressed', String(dir === d));
+      switcher.append(b);
+    });
+    parts.push(switcher);
+    parts.push(el('div', 'small text-secondary mb-2', dir === 'out'
+      ? 'ติ๊ก = แสดงบนผังเป็นบัญชีแถวถัดไป (บัญชีใหม่ได้งานขอข้อมูลอัตโนมัติ) · เอาติ๊กออก = ตัดเส้นนั้นออกจากผัง (บัญชีที่ไม่เหลือเส้นเชื่อมจะถูกซ่อน งานขอข้อมูลยกเลิกเอง ข้อมูลยังอยู่) · คอลัมน์ "สะสม" บอกว่าบัญชีอันดับต้นๆ ครอบคลุมเงินออกกี่ %'
+      : 'ติ๊ก = แสดงต้นทางนี้บนผัง · เอาติ๊กออก = ตัดเส้นออก — ส่วนใหญ่เป็นผู้เล่น ไม่ต้องเพิ่ม ยกเว้นยอดสูง/เครือข่าย'));
+    if (!Flow.data.statement) {
+      parts.push(el('div', 'app-notice mb-2', 'บัญชีนี้ยังไม่มี Statement — แสดงเฉพาะเส้นที่บันทึกเอง นำเข้า Statement แล้วจะเห็นปลายทางทั้งหมดเรียงตามยอดเงิน'));
+    }
+
+    // เลือกด่วน
+    const quick = el('div', 'd-flex flex-wrap gap-2 align-items-center mb-2');
+    const thr = el('input', 'form-control form-control-sm');
+    thr.type = 'number';
+    thr.min = '0';
+    thr.step = '10000';
+    thr.style.width = '140px';
+    thr.value = FlowEdit.threshold;
+    thr.setAttribute('aria-label', 'ยอดขั้นต่ำที่จะเลือก');
+    quick.append(el('span', 'small', 'เลือกทุกบัญชีที่ยอดตั้งแต่'), thr, el('span', 'small', 'บาท'),
+      actionButton('btn-sm btn-outline-light', 'fa-check-double', 'เลือก', () => {
+        FlowEdit.threshold = Number(thr.value) || 0;
+        FlowEdit.rows.forEach(r => { if (flowEditable(r) && r.sum >= FlowEdit.threshold) FlowEdit.state.set(r.key, true); });
+        renderFlowEditor();
+      }),
+      actionButton('btn-sm btn-outline-light', 'fa-wand-magic-sparkles', 'เลือกตามที่ระบบแนะนำ (สูง)', () => {
+        FlowEdit.rows.forEach(r => { if (flowEditable(r) && r.priority === 'สูง') FlowEdit.state.set(r.key, true); });
+        renderFlowEditor();
+      }),
+      actionButton('btn-sm btn-outline-secondary', 'fa-rotate-left', 'คืนค่าเดิม', () => { buildFlowEditRows(); renderFlowEditor(); }));
+    parts.push(quick);
+    const summary = el('div', 'mf-gsum mb-2');
+    summary.id = 'flowEditSummary';
+    parts.push(summary);
+
+    // ตาราง
+    const wrap = el('div', 'mf-tbl mf-tbl-tall');
+    const table = el('table', 'mf-table');
+    const thead = el('thead');
+    const hr = el('tr');
+    ['บนผัง', '#', dir === 'out' ? 'บัญชีปลายทาง' : 'บัญชีต้นทาง', 'ครั้ง', 'ยอดรวม (บาท)', 'สัดส่วน', 'สะสม', 'ลักษณะ', 'สถานะ'].forEach((h, i) => hr.append(el('th', i >= 3 && i <= 6 ? 'text-end' : '', h)));
+    thead.append(hr);
+    const tbody = el('tbody');
+    FlowEdit.rows.forEach(r => {
+      const tr = el('tr', r.special ? 'opacity-50' : (!!FlowEdit.state.get(r.key) !== r.onChart && flowEditable(r) ? 'is-changed' : ''));
+      const tdSw = el('td');
+      if (flowEditable(r)) {
+        const sw = el('div', 'form-check form-switch m-0');
+        const input = el('input', 'form-check-input');
+        input.type = 'checkbox';
+        input.role = 'switch';
+        input.checked = !!FlowEdit.state.get(r.key);
+        input.setAttribute('aria-label', (r.name || r.accountNo) + ' อยู่บนผัง');
+        input.addEventListener('change', () => { FlowEdit.state.set(r.key, input.checked); tr.classList.toggle('is-changed', input.checked !== r.onChart); updateFlowEditSummary(); });
+        sw.append(input);
+        tdSw.append(sw);
+      } else tdSw.append(el('span', 'small text-secondary', r.special ? '—' : 'ไม่ทราบธนาคาร'));
+      const who = el('td', 'name');
+      who.append(el('div', 'fw-semibold', r.name));
+      if (!r.special) who.append(el('div', 'acctno', r.bank + ' ' + r.accountNo));
+      const role = el('td');
+      if (r.role) role.append(el('span', 'mf-tag ' + (r.role === 'เครือข่าย' ? 'tg-a' : r.role === 'ผู้เล่น' ? 'tg-m' : 'tg-n'), r.role));
+      const status = el('td');
+      if (r.cash) status.append(el('span', 'mf-tag tg-r', 'ถอนเงินสด'));
+      else if (r.special) status.append(el('span', 'mf-tag tg-m', 'ไม่ระบุบัญชี'));
+      else if (r.onChart) status.append(el('span', 'mf-tag tg-b', 'อยู่บนผัง'));
+      else if (r.accountId) status.append(el('span', 'mf-tag tg-n', 'ตัดออกแล้ว/ซ่อน'));
+      else if (r.priority) status.append(el('span', 'mf-tag ' + (r.priority === 'สูง' ? 'tg-a' : r.priority === 'กลาง' ? 'tg-n' : 'tg-m'), 'ควรขอข้อมูล: ' + r.priority));
+      if (r.manual) status.append(el('span', 'mf-tag tg-m ms-1', 'บันทึกเอง'));
+      tr.append(tdSw, el('td', 'n', String(r.rank)), who, el('td', 'n', String(r.count || '-')),
+        el('td', 'n ' + (dir === 'out' ? 'out-a' : 'in-a'), mfMoney(r.sum)), el('td', 'n', (r.share * 100).toFixed(1) + '%'),
+        el('td', 'n bal', (r.cum * 100).toFixed(1) + '%'), role, status);
+      tbody.append(tr);
+    });
+    if (!FlowEdit.rows.length) {
+      const tr = el('tr');
+      const td = el('td', 'text-secondary', 'ยังไม่มีเส้นเงิน' + (dir === 'out' ? 'ขาออก' : 'ขาเข้า') + ' — นำเข้า Statement หรือกด "เพิ่มปลายทางเอง"');
+      td.colSpan = 9;
+      tr.append(td);
+      tbody.append(tr);
+    }
+    table.append(thead, tbody);
+    wrap.append(table);
+    parts.push(wrap);
+    body.replaceChildren(...parts);
+    updateFlowEditSummary();
+  }
+
+  function flowEditChanges() {
+    const add = [], remove = [];
+    FlowEdit.rows.forEach(r => {
+      if (!flowEditable(r)) return;
+      const on = !!FlowEdit.state.get(r.key);
+      if (on && !r.onChart) add.push({ bank: r.bank, accountNo: r.acc, accountName: r.manual ? '' : r.name, count: r.count, sum: r.sum });
+      if (!on && r.onChart && r.accountId) remove.push(r.accountId);
+    });
+    return { add: add, remove: remove };
+  }
+
+  function updateFlowEditSummary() {
+    const box = document.getElementById('flowEditSummary');
+    if (!box) return;
+    const onRows = FlowEdit.rows.filter(r => FlowEdit.state.get(r.key));
+    const cash = FlowEdit.rows.filter(r => r.cash).reduce((s, r) => s + r.sum, 0);
+    const onSum = onRows.reduce((s, r) => s + r.sum, 0);
+    const pct = n => FlowEdit.total ? (n / FlowEdit.total * 100).toFixed(1) + '%' : '-';
+    const pieces = [[FlowEdit.dir === 'out' ? 'เงินออกทั้งหมด' : 'เงินเข้าทั้งหมด', mfMoney(FlowEdit.total) + ' บาท'],
+      ['บนผัง ' + onRows.length + ' บัญชี', mfMoney(onSum) + ' (' + pct(onSum) + ')']];
+    if (FlowEdit.dir === 'out') pieces.push(['ถอนเงินสด', mfMoney(cash) + ' (' + pct(cash) + ')'], ['ยังไม่ตามต่อ', mfMoney(Math.max(0, FlowEdit.total - onSum - cash)) + ' (' + pct(Math.max(0, FlowEdit.total - onSum - cash)) + ')']);
+    box.replaceChildren(...pieces.map(([k, v]) => { const span = el('span', '', k + ' '); span.append(el('b', '', v)); return span; }));
+    const ch = flowEditChanges();
+    const n = ch.add.length + ch.remove.length;
+    document.getElementById('flowEditChanges').textContent = n ? 'จะเพิ่ม/ต่อเส้น ' + ch.add.length + ' · ตัดออก ' + ch.remove.length : 'ยังไม่มีการเปลี่ยนแปลง';
+    document.getElementById('flowEditSave').disabled = !n;
+  }
+
+  async function saveFlowEditor() {
+    const ch = flowEditChanges();
+    if (!ch.add.length && !ch.remove.length) return;
+    if (ch.remove.length) {
+      const ok = await Swal.fire({ icon: 'question', title: 'ตัดเส้นเงินออก ' + ch.remove.length + ' เส้น?', text: 'บัญชีที่ไม่เหลือเส้นเชื่อมจะถูกซ่อนจากผัง (ข้อมูลยังอยู่ กด "แสดงที่ซ่อนไว้" ได้)',
+        showCancelButton: true, confirmButtonText: 'บันทึก', cancelButtonText: 'กลับไปแก้', target: document.getElementById('flowEditModal') });
+      if (!ok.isConfirmed) return;
+    }
+    showLoader(true);
+    try {
+      const result = await callApi('apiSetFlowLinks', Cases.detail.caseData.caseId, Flow.accountId, FlowEdit.dir, ch);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'บันทึกเส้นเงินไม่สำเร็จ');
+      bootstrap.Modal.getInstance(document.getElementById('flowEditModal')).hide();
+      Swal.fire({ icon: 'success', title: result.message, timer: 2400, showConfirmButton: false });
+      loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= นำเข้ารายการเดินบัญชี (Excel ดิบ) ================= */
+  function openStatementImport() {
+    if (typeof XLSX === 'undefined' || typeof StatementEngine === 'undefined') {
+      Swal.fire({ icon: 'error', title: 'โหลดตัวอ่านไฟล์ Excel ไม่สำเร็จ', text: 'ตรวจการเชื่อมต่ออินเทอร์เน็ตแล้วรีเฟรชหน้า' });
+      return;
+    }
+    StmtImport.results = [];
+    StmtImport.existing = null;
+    document.getElementById('stmtFiles').value = '';
+    document.getElementById('stmtStatus').replaceChildren();
+    document.getElementById('stmtRematchCount').textContent = '(กำลังตรวจไฟล์เดิม...)';
+    renderImportResults();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('stmtImportModal')).show();
+    callApi('apiListStatementFiles', Cases.detail.caseData.caseId).then(res => {
+      StmtImport.existing = res && res.success && Array.isArray(res.files) ? res.files : [];
+      const n = StmtImport.existing.length;
+      document.getElementById('stmtRematchRow').classList.toggle('d-none', !n);
+      document.getElementById('stmtRematchCount').textContent = '(มีอยู่ ' + n + ' ไฟล์)';
+    });
+  }
+
+  // ผลวิเคราะห์ของไฟล์เดิมเปลี่ยนไหม (เทียบคู่โอน 150 อันดับแรก + ยอดรวม กับที่เก็บไว้)
+  function statementChanged(r, stored) {
+    const compact = list => list.slice(0, 150).map(p => [String(p.acc).slice(0, 120), String(p.bank || '').slice(0, 16), p.count, Math.round(p.sum * 100) / 100].join('|')).join('\n');
+    const storedText = list => list.map(p => [p[0], p[1], p[2], Math.round(p[3] * 100) / 100].join('|')).join('\n');
+    return compact(r.pvIn) !== storedText(stored.pvIn) || compact(r.pvOut) !== storedText(stored.pvOut) ||
+      Math.abs(r.detail.totalIn - stored.totalIn) > 0.005 || Math.abs(r.detail.totalOut - stored.totalOut) > 0.005 || r.rows !== stored.rows;
+  }
+
+  async function analyzeStatementFiles(fileList) {
+    const files = [...fileList];
+    if (!files.length) return;
+    const status = document.getElementById('stmtStatus');
+    const tooBig = files.filter(f => f.size > 25 * 1024 * 1024);
+    const ok = files.filter(f => f.size <= 25 * 1024 * 1024);
+    status.replaceChildren(el('span', 'text-secondary', 'กำลังอ่านและวิเคราะห์ ' + ok.length + ' ไฟล์ในเครื่องนี้... (ไฟล์ใหญ่อาจใช้เวลาสักครู่)'));
+    StmtImport.busy = true;
+    renderImportResults();
+    await new Promise(r => setTimeout(r, 40));
+    try {
+      const inputs = [];
+      // ไฟล์เดิมของคดีมาก่อน (ลำดับเดียวกับการประมวลผลทั้งโฟลเดอร์ของโปรแกรมเดิม)
+      const existing = document.getElementById('stmtRematch').checked ? (StmtImport.existing || []) : [];
+      for (let i = 0; i < existing.length; i++) {
+        status.replaceChildren(el('span', 'text-secondary', 'กำลังโหลดไฟล์ดิบเดิมจาก Drive ' + (i + 1) + '/' + existing.length + ': ' + existing[i].fileName));
+        const res = await callApi('apiGetAttachment', existing[i].rawFileId);
+        if (!res || !res.success) throw new Error('โหลดไฟล์เดิม ' + existing[i].fileName + ' ไม่สำเร็จ: ' + (res ? res.message : ''));
+        inputs.push({ name: existing[i].fileName, existing: existing[i], workbook: XLSX.read(res.base64, { type: 'base64', cellDates: false }) });
+      }
+      status.replaceChildren(el('span', 'text-secondary', 'กำลังอ่านและวิเคราะห์ ' + ok.length + ' ไฟล์ใหม่' + (existing.length ? ' ร่วมกับไฟล์เดิม ' + existing.length + ' ไฟล์' : '') + '... (ไฟล์ใหญ่อาจใช้เวลาสักครู่)'));
+      await new Promise(r => setTimeout(r, 30));
+      for (const f of ok) {
+        const buffer = await f.arrayBuffer();
+        inputs.push({ name: f.name, file: f, workbook: XLSX.read(buffer, { type: 'array', cellDates: false }) });
+      }
+      const results = await StatementEngine.analyzeFiles(inputs, {
+        lookupBranches: async keys => {
+          if (!keys.length) return {};
+          const res = await callApi('apiLookupBranches', keys);
+          return res && res.success ? res.branches : {};
+        }
+      });
+      const accounts = Cases.detail ? Cases.detail.accounts : [];
+      const keyOf = (bank, no) => String(bank || '').toUpperCase().replace('KBANK', 'KBNK') + '|' + String(no || '').replace(/\D/g, '').replace(/^0+/, '');
+      const known = new Set(accounts.map(a => keyOf(a.bank, a.accountNo)));
+      StmtImport.results = results.map((r, i) => {
+        const ex = inputs[i].existing;
+        if (ex) {
+          // ไฟล์เดิม: อัปเดตเฉพาะเมื่อผลเปลี่ยน (เช่น ได้ชื่อ/บัญชีคู่โอนเพิ่มจากการจับคู่กับไฟล์ใหม่)
+          const changed = !r.error && !r.duplicateOf && !!r.detail && r.fingerprint === ex.fingerprint && statementChanged(r, ex);
+          return Object.assign(r, { existing: ex, inCase: true, update: changed, selected: changed && !!(r.check && r.check.ok) });
+        }
+        return Object.assign(r, {
+          file: inputs[i].file,
+          inCase: !!(r.detail && known.has(keyOf(r.detail.bank, r.detail.accountNo))),
+          selected: !r.error && !r.duplicateOf && r.rows > 0 && !!(r.check && r.check.ok)
+        });
+      }).concat(tooBig.map(f => ({ name: f.name, error: 'ไฟล์ใหญ่เกิน 25 MB — แยกไฟล์ตามช่วงเวลาแล้วนำเข้าทีละส่วน' })));
+      const fresh = StmtImport.results.filter(r => !r.existing);
+      const good = fresh.filter(r => r.selected).length;
+      const upd = StmtImport.results.filter(r => r.existing && r.update).length;
+      status.replaceChildren(el('span', good || upd ? 'text-success' : 'text-warning', 'วิเคราะห์เสร็จ: ไฟล์ใหม่พร้อมบันทึก ' + good + ' ไฟล์' +
+        (fresh.length > good ? ' · ข้าม ' + (fresh.length - good) + ' ไฟล์ (ดูเหตุผลด้านล่าง)' : '') +
+        (existing.length ? ' · ไฟล์เดิม ' + existing.length + ' ไฟล์: ผลเปลี่ยน ' + upd + ' ไฟล์ (จะอัปเดต)' : '')));
+    } catch (error) {
+      status.replaceChildren(el('span', 'text-danger', 'อ่านไฟล์ไม่สำเร็จ: ' + (error && error.message ? error.message : error)));
+    }
+    StmtImport.busy = false;
+    renderImportResults();
+  }
+
+  function renderImportResults() {
+    const box = document.getElementById('stmtResults');
+    const save = document.getElementById('stmtSaveBtn');
+    const selected = StmtImport.results.filter(r => r.selected);
+    const nNew = selected.filter(r => !r.existing).length, nUpd = selected.filter(r => r.existing).length;
+    save.disabled = StmtImport.busy || !selected.length;
+    save.replaceChildren(el('i', 'fas fa-floppy-disk me-1'), document.createTextNode('บันทึกเข้าคดี' +
+      (selected.length ? ' (' + [nNew ? 'ใหม่ ' + nNew : '', nUpd ? 'อัปเดตไฟล์เดิม ' + nUpd : ''].filter(Boolean).join(' · ') + ')' : '')));
+    // ไฟล์เดิมที่ผลไม่เปลี่ยน: รวมเป็นบรรทัดเดียว
+    const unchanged = StmtImport.results.filter(r => r.existing && !r.update);
+    const shown = StmtImport.results.filter(r => !(r.existing && !r.update));
+    const extra = unchanged.length ? [el('div', 'small text-secondary', '✓ ไฟล์เดิม ' + unchanged.length + ' ไฟล์ วิเคราะห์ร่วมแล้วผลเหมือนเดิม (ไม่ต้องอัปเดต)')] : [];
+    box.replaceChildren(...extra, ...shown.map(r => {
+      const card = el('div', 'stmt-result' + (r.error || r.duplicateOf ? ' is-skip' : ''));
+      if (r.error || r.duplicateOf) {
+        card.append(el('div', 'small fw-semibold text-break', r.name),
+          el('div', 'small text-warning', r.error || 'ข้อมูลซ้ำกับไฟล์ ' + r.duplicateOf + ' (ข้าม ไม่นับซ้ำ)'));
+        return card;
+      }
+      const d = r.detail;
+      const top = el('label', 'd-flex gap-2 align-items-start');
+      const box2 = el('input', 'form-check-input mt-1');
+      box2.type = 'checkbox';
+      box2.checked = r.selected;
+      box2.disabled = !d;
+      box2.addEventListener('change', () => { r.selected = box2.checked; renderImportResults(); });
+      const info = el('div', 'min-w-0');
+      if (!d) {
+        info.append(el('div', 'small fw-semibold text-break', r.name), el('div', 'small text-warning', 'ไม่มีรายการธุรกรรมในไฟล์'));
+        top.append(box2, info);
+        card.append(top);
+        return card;
+      }
+      info.append(el('div', 'fw-semibold text-break', d.bank + ' ' + formatAccountDisplay(d.bank, d.accountNo) + ' · ' + (d.accountName || 'ไม่ทราบชื่อ')),
+        el('div', 'small text-secondary text-break', r.name),
+        el('div', 'small', d.start + ' – ' + d.end + ' (' + d.duration + ') · ' + mfMoney(r.rows) + ' รายการ'),
+        el('div', 'small font-monospace', 'เข้า ' + mfMoney(d.totalIn) + ' (' + d.countIn + ') · ออก ' + mfMoney(d.totalOut) + ' (' + d.countOut + ') · คงเหลือ ' + mfMoney(d.lastBalance)),
+        el('div', 'small text-secondary', 'คู่โอนเข้า ' + r.pvIn.length + ' ราย · ออก ' + r.pvOut.length + ' ราย' +
+          (d.atmCount + d.branchCount ? ' · ถอนเงินสด ' + (d.atmCount + d.branchCount) + ' ครั้ง ' + mfMoney(d.atmAmount + d.branchAmount) + ' บาท' : '')));
+      const tag = el('span', 'mf-tag ' + (r.existing ? 'tg-a' : r.inCase ? 'tg-b' : 'tg-n'), r.existing ? 'ไฟล์เดิม · จะอัปเดต' : r.inCase ? 'บัญชีในคดีนี้' : 'บัญชีใหม่ (ระบบเพิ่มให้)');
+      tag.title = r.existing ? 'ไฟล์ที่นำเข้าไว้แล้ว ได้ชื่อ/คู่โอนเพิ่มจากการจับคู่กับไฟล์ใหม่ ระบบจะอัปเดตผลวิเคราะห์ให้' : '';
+      info.append(tag);
+      if (r.events && r.events.length) { const ev = recChip('fa-location-dot', String(r.events.length), 'รายการที่มีพิกัด / IP / เบอร์ / ตู้ / สาขา ' + r.events.length + ' รายการ (ใช้วิเคราะห์บุคคลและสถานที่)'); ev.classList.add('ms-1'); info.append(ev); }
+      if (r.check) {
+        const failed = r.check.items.filter(i => !i.ok);
+        const ck = el('div', 'small mt-1 ' + (failed.length ? 'text-danger' : 'text-success'), failed.length
+          ? '✕ ตัวเลขไม่ตรงไฟล์ดิบ: ' + failed.map(i => i.label + ' (' + i.text + ')').join(' · ') + ' — ตรวจไฟล์ก่อนบันทึก'
+          : '✓ ตัวเลขตรงไฟล์ดิบ');
+        if (!failed.length) ck.title = 'จำนวนรายการ ยอดเข้า ยอดออก ตรงกับไฟล์ดิบทุกสตางค์ · ผลรวมคู่โอนตรง · เลขบัญชีเจ้าของตรงทุกแถว';
+        info.append(ck);
+      }
+      top.append(box2, info);
+      card.append(top);
+      return card;
+    }));
+  }
+
+  async function saveStatementImports() {
+    const list = StmtImport.results.filter(r => r.selected && r.detail);
+    if (!list.length) return;
+    const status = document.getElementById('stmtStatus');
+    const caseId = Cases.detail.caseData.caseId;
+    StmtImport.busy = true;
+    renderImportResults();
+    const done = [];
+    const failed = [];
+    for (let i = 0; i < list.length; i++) {
+      const r = list[i];
+      status.replaceChildren(el('span', 'text-secondary', 'กำลังบันทึก ' + (i + 1) + '/' + list.length + ': ' + r.name + ' (อัปโหลดไฟล์ดิบและไฟล์ที่วิเคราะห์แล้วเข้า Drive)'));
+      try {
+        if (r.existing) {
+          const up = await callApi('apiUpdateStatementAnalysis', r.existing.statementId, {
+            cleansed: { fileName: r.outputName, mimeType: XLSX_MIME, base64: compactCleansedBase64(r.buildWorkbook()) },
+            summary: { fingerprint: r.fingerprint, rows: r.rows, detail: r.detail, pvIn: r.pvIn.slice(0, 150), pvOut: r.pvOut.slice(0, 150), cashPoints: r.cashPoints.slice(0, 60), geoPoints: (r.geoPoints || []).slice(0, 300), ipPoints: (r.ipPoints || []).slice(0, 100), check: r.check, suspects: StatementEngine.compactSuspects(r.suspects).list, suspectCount: StatementEngine.compactSuspects(r.suspects).count },
+            events: statementEventsPayload(r)
+          });
+          if (up && up.success) { done.push({ accountId: r.existing.accountId, message: 'อัปเดตผลวิเคราะห์ไฟล์เดิม ' + r.name + (up.linked ? ' (ต่อเส้นเพิ่ม ' + up.linked + ' เส้น)' : '') }); r.selected = false; }
+          else failed.push(r.name + ': ' + (up ? up.message : 'ไม่สำเร็จ'));
+          continue;
+        }
+        const payload = {
+          raw: { fileName: r.file.name, mimeType: r.file.type || XLSX_MIME, base64: await readFileBase64(r.file) },
+          cleansed: { fileName: r.outputName, mimeType: XLSX_MIME, base64: compactCleansedBase64(r.buildWorkbook()) },
+          summary: { fingerprint: r.fingerprint, rows: r.rows, detail: r.detail, pvIn: r.pvIn.slice(0, 150), pvOut: r.pvOut.slice(0, 150), cashPoints: r.cashPoints.slice(0, 60), geoPoints: (r.geoPoints || []).slice(0, 300), ipPoints: (r.ipPoints || []).slice(0, 100), check: r.check, suspects: StatementEngine.compactSuspects(r.suspects).list, suspectCount: StatementEngine.compactSuspects(r.suspects).count },
+          events: statementEventsPayload(r)
+        };
+        const res = await callApi('apiSaveStatement', caseId, payload);
+        if (res && res.success) { done.push(res); r.selected = false; }
+        else failed.push(r.name + ': ' + (res ? res.message : 'ไม่สำเร็จ'));
+      } catch (error) {
+        failed.push(r.name + ': ' + (error && error.message ? error.message : error));
+      }
+    }
+    StmtImport.busy = false;
+    renderImportResults();
+    if (done.length) {
+      bootstrap.Modal.getInstance(document.getElementById('stmtImportModal')).hide();
+      Flow.accountId = done[0].accountId;
+      MoneyChart.selected.caseChart = done[0].accountId;
+      Object.assign(Flow, { tx: null, txKey: '' });
+      Cases.tab = 'accounts';
+      Cases.stage = 'ST04';
+      await loadCaseDetail();
+    }
+    Swal.fire({
+      icon: failed.length ? (done.length ? 'warning' : 'error') : 'success',
+      title: done.length ? 'นำเข้าแล้ว ' + done.length + ' ไฟล์' : 'นำเข้าไม่สำเร็จ',
+      html: done.map(d => '✓ ' + escapeHtml(d.message)).concat(failed.map(f => '✕ ' + escapeHtml(f))).join('<br>') +
+        (done.length ? '<br><br>ขั้นต่อไป: ดูตาราง "ปลายทางของเงิน" ของบัญชีที่นำเข้า แล้วติ๊กบัญชีที่ควรขอข้อมูลต่อ กด "เพิ่มลงผัง"' : '')
+    });
+  }
+
+  // ไฟล์ที่วิเคราะห์แล้วต้องไม่เกินขนาดที่ส่งเข้า Drive ได้: ตัดแผ่น Worksheet (ไฟล์ดิบเก็บแยกอยู่แล้ว) ก่อน
+  // ถ้ายังใหญ่ (เช่น Statement เกือบแสนรายการ) เก็บเฉพาะแผ่นสรุป ตารางธุรกรรมให้ดูจากไฟล์ดิบ
+  const CLEANSED_MAX_B64 = 26 * 1024 * 1024;
+  function compactCleansedBase64(wb) {
+    const write = names => {
+      const out = XLSX.utils.book_new();
+      names.forEach(n => XLSX.utils.book_append_sheet(out, wb.Sheets[n], n));
+      return XLSX.write(out, { bookType: 'xlsx', type: 'base64', compression: true, bookSST: true });
+    };
+    let b64 = write(wb.SheetNames);
+    if (b64.length <= CLEANSED_MAX_B64) return b64;
+    b64 = write(wb.SheetNames.filter(n => n !== 'Worksheet'));
+    if (b64.length <= CLEANSED_MAX_B64) return b64;
+    return write(wb.SheetNames.filter(n => n !== 'Worksheet' && n !== 'EDIT'));
+  }
+
+  function escapeHtml(text) {
+    return String(text).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('stmtFiles').addEventListener('change', event => analyzeStatementFiles(event.target.files));
+    document.getElementById('stmtSaveBtn').addEventListener('click', saveStatementImports);
+    document.getElementById('flowEditSave').addEventListener('click', saveFlowEditor);
+    document.getElementById('destSave').addEventListener('click', saveDestForm);
+    // ปิดหน้าต่างรายละเอียดบัญชี (ปุ่ม Esc / คลิกนอกกรอบ) = เลิกดูบัญชีนี้ แต่ยังไฮไลท์บนผัง
+    document.getElementById('accountModal').addEventListener('hidden.bs.modal', event => {
+      if (event.target.id !== 'accountModal' || !Flow.accountId) return;
+      Flow.history = [];
+      Object.assign(Flow, { accountId: '', data: null, tx: null, txKey: '', note: '' });
+      Flow.pick.clear();
+    });
+  });
+</script>

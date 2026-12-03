@@ -1,0 +1,174 @@
+<script>
+  /* ================= สคริปต์การสนทนาระหว่างสอบปากคำ (รอบ 60) =================
+     แท็บ "สคริปต์การสนทนา" ในแผงซ้าย: ลำดับการคุยกับผู้ให้ถ้อยคำให้เป็นธรรมชาติ ต่อเนื่องกับคดี และไม่ลืมช่องใดในแบบฟอร์ม
+     1) เปิดการสนทนา (เด็ก = ภาษาเป็นมิตร + ผู้ร่วมฟัง · ผู้ต้องหา = แจ้งข้อกล่าวหา/สิทธิ) 2) ข้อมูลส่วนตัว (ผูกช่องในแบบฟอร์ม ✓ เมื่อกรอก)
+     3) ให้เล่าเหตุการณ์ 4) ประเด็นที่ต้องถาม (ข้อที่ใส่ไว้ · คำถามจากพฤติการณ์ · แนวคำถามที่ยังไม่ได้ถาม) 5) ปิดท้าย
+     กดบรรทัดใด = ไปที่ช่องนั้นในแบบฟอร์ม · "ให้ AI เรียบเรียงบทพูด" ใช้ข้อมูลคดีปรับคำพูดให้เป็นธรรมชาติ (ไม่บันทึกลงคำให้การ) */
+  const IvScript = { ai: null, aiFor: '' };
+
+  function ivParticle() { try { return localStorage.getItem('iv_particle') || 'ครับ'; } catch (e) { return 'ครับ'; } }
+  function ivFocusField(bind) {
+    if (bind === 'date') bind = 'date.day';
+    const n = document.querySelector('.iv-paper [data-bind="' + bind + '"]');
+    if (!n) return;
+    n.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    setTimeout(() => n.focus({ preventScroll: true }), 250);
+  }
+  function ivFilled(bind) {
+    const D = Iv.rec.data;
+    const parts = bind.split('.');
+    let v = D;
+    if (parts[0] === 'inv') v = ivInvestigators(D)[Number(parts[1])] || {}, parts.splice(0, 2);
+    parts.forEach(k => { v = v == null ? '' : v[k]; });
+    return !!String(v == null ? '' : v).replace(/^\s*ข้าฯ\s*$/, '').trim();
+  }
+
+  // รายการสคริปต์ตามสถานะคำให้การปัจจุบัน
+  function ivScriptItems() {
+    const R = Iv.rec;
+    const D = R.data;
+    const P = D.person || {};
+    const p = ivParticle();
+    const kind = R.kind;
+    const child = ivIsChild();
+    const nick = child ? 'หนู' : 'คุณ';
+    const officer = (ivInvestigators(D)[0] || {}).name || 'เจ้าหน้าที่';
+    const att = (D.attendees || []).filter(a => a.name || a.role);
+    const phases = [];
+    // 0) ตรวจหัวแบบฟอร์ม (ผู้สอบกรอกเอง)
+    phases.push({ key: 'head', title: 'ก่อนเริ่ม — หัวแบบฟอร์ม (กรอกเอง)', items: [
+      { label: 'สถานีตำรวจ / เขต / จังหวัด', binds: ['station', 'khet', 'province'] },
+      { label: 'วัน เดือน ปี ที่สอบ', binds: ['date'] },
+      { label: 'คดีระหว่าง ผู้กล่าวหา / ผู้ต้องหา', binds: ['accuser', 'suspect'] },
+      { label: 'ต่อหน้า (ผู้สอบ ชื่อ + ตำแหน่ง)', binds: ['inv.0.name', 'inv.0.pos'] },
+      { label: 'สอบสวนที่', binds: ['at'] }] });
+    // 1) เปิดการสนทนา
+    const open = [];
+    if (child) {
+      open.push({ say: 'สวัสดี' + p + ' ' + nick + 'ชื่ออะไร' + p + ' วันนี้' + (att.length ? 'มี' + att.map(a => a.role || 'ผู้ใหญ่').join(' ') + 'อยู่ด้วยนะ' : 'จะมีผู้ใหญ่ที่หนูไว้ใจอยู่ด้วยนะ') + ' หนูไม่ต้องกลัว ถ้าไม่เข้าใจคำถามบอกได้เลย ถ้าเหนื่อยขอพักได้ทุกเมื่อ' });
+      open.push({ say: 'ก่อนเริ่ม ขอแจ้งสิทธิตามกฎหมาย และถามเรื่องผู้ที่' + nick + 'อยากให้อยู่ด้วย (ข้อแรก ๆ ในคำให้การ)', binds: D.qa.map((r, i) => /^child/.test(r.sys || '') ? 'qa.' + i + '.a' : '').filter(Boolean) });
+    } else {
+      open.push({ say: 'สวัสดี' + p + ' ผม/ดิฉัน ' + officer + ' ขอบคุณที่มาให้ข้อมูลวันนี้' + p + ' จะขอสอบถามเรื่อง' + (ivTopicIds(R).map(ivShort).join(' ') || 'ในคดีนี้') + ' ใช้เวลาไม่นาน ถ้าจำไม่ได้ตอบว่าจำไม่ได้ได้เลย' + p });
+    }
+    if (kind === 'suspect') {
+      open.push({ say: 'ขอแจ้งให้ทราบก่อนว่า ' + nick + 'ถูกกล่าวหาว่า ... (อ่านข้อเท็จจริงที่กล่าวหา) และขอแจ้งข้อหา ...', binds: ['facts', 'charge'] });
+      open.push({ say: nick + 'มีสิทธิจะให้การหรือไม่ก็ได้ ถ้าให้การ ถ้อยคำอาจใช้เป็นพยานหลักฐานในการพิจารณาคดีได้ และมีสิทธิให้ทนายความหรือผู้ที่ไว้วางใจเข้าฟังได้' + p + ' ต้องการทนายความหรือผู้ที่ไว้วางใจไหม' + p });
+    } else {
+      open.push({ say: 'ก่อนให้ถ้อยคำ ขอให้สาบานตนว่าจะให้ถ้อยคำตามความสัตย์จริง (พยาน/ผู้กล่าวหา)', binds: ['relation'] });
+    }
+    phases.push({ key: 'open', title: '1. เปิดการสนทนา', items: open });
+    // 2) ข้อมูลส่วนตัว (ช่องในแบบฟอร์ม)
+    const me = [
+      { say: 'ขอทราบชื่อและนามสกุลเต็ม' + p, binds: ['person.name'] },
+      { say: 'ปีนี้อายุเท่าไร' + p, binds: ['person.age'] },
+      { say: 'เชื้อชาติ สัญชาติ และนับถือศาสนาอะไร' + p, binds: ['person.race', 'person.nationality', 'person.religion'] },
+      { say: child ? 'ตอนนี้หนูเรียนอยู่ที่ไหน ชั้นอะไร' + p : 'ตอนนี้ทำงานอะไร ที่ไหน' + p + (/(ร\.ต|พ\.ต|ด\.ต|จ\.ส\.ต|ส\.ต)/.test(P.name || '') ? ' (รับราชการ สังกัด ตำแหน่ง)' : ''), binds: ['person.occupation'] },
+      { say: 'ตอนนี้พักอาศัยอยู่ที่ไหน' + p + ' บ้านเลขที่ หมู่ ตำบล อำเภอ จังหวัด', binds: ['person.houseNo', 'person.moo', 'person.tambon', 'person.amphoe', 'person.changwat'] },
+      { say: 'ผู้ใหญ่บ้านกับกำนันที่นั่นชื่ออะไร' + p + ' (ถ้าทราบ)', binds: ['person.headman', 'person.kamnan'], optional: true },
+      { say: (child ? 'คุณพ่อคุณแม่ของหนู' : 'บิดามารดา') + 'ชื่ออะไร' + p, binds: ['person.father', 'person.mother'] }];
+    if (kind === 'suspect') me.push({ say: 'ขอเบอร์โทรศัพท์และเลขบัตรประชาชนด้วย' + p, binds: ['person.phone', 'person.idNo'] }, { say: 'เกิดที่ไหน' + p + ' ตำบล อำเภอ จังหวัด', binds: ['person.birthTambon', 'person.birthAmphoe', 'person.birthChangwat'], optional: true });
+    else me.push({ say: 'เกี่ยวข้องเป็นอะไรกับ' + (D.accuser || 'ผู้กล่าวหา') + ' หรือ ' + (D.suspect || 'ผู้ต้องหา') + ' ไหม' + p, binds: ['relation'] });
+    phases.push({ key: 'me', title: '2. ข้อมูลผู้ให้ถ้อยคำ (ช่องในแบบฟอร์ม)', items: me });
+    // 3) ให้เล่าเหตุการณ์
+    phases.push({ key: 'story', title: '3. ให้เล่าเรื่องด้วยคำพูดของตัวเอง', items: [
+      { say: (child ? 'ช่วยเล่าให้ฟังหน่อยได้ไหม' + p + ' ว่าเกิดอะไรขึ้น ค่อย ๆ เล่าตั้งแต่ต้นนะ' : 'ช่วยเล่าเหตุการณ์ที่เกิดขึ้นตั้งแต่ต้นให้ฟังหน่อย' + p + ' เริ่มจากรู้จักเรื่องนี้ได้อย่างไร') + (D.brief ? ' (เรื่องเดิม: ' + String(D.brief).slice(0, 120) + (String(D.brief).length > 120 ? '…' : '') + ')' : ''), binds: ['intro'] }] });
+    // 4) ประเด็นที่ต้องถาม
+    const qs = [];
+    D.qa.forEach((r, i) => { if (!/^child/.test(r.sys || '') && (r.q || '').trim()) qs.push({ say: r.q, binds: ['qa.' + i + '.a'], qi: i }); });
+    (D.tailored || []).forEach(t => { if (!ivInQa(t.q)) qs.push({ say: t.q, add: t, why: t.why }); });
+    const g = ivGroups().find(x => x.role === ivRoleOf(kind) && x.label.indexOf('★') !== 0);
+    if (g) g.qs.slice(0, 12).forEach(q => { if (!ivInQa(q.q) && !qs.some(x => ivSimilarQ(x.say, q.q))) qs.push({ say: ivCleanQ(q.q), add: { q: q.q, a: q.a || '' }, why: q.hint ? String(q.hint).slice(0, 80) : '' }); });
+    phases.push({ key: 'qs', title: '4. ประเด็นที่ต้องถาม (เรียงตามลำดับ)', items: qs });
+    // 5) ปิดท้าย
+    phases.push({ key: 'close', title: '5. ปิดท้าย', items: [
+      { say: ivTx('@lastQ') + ' (คำถามสุดท้ายของทุกคน)' },
+      { say: 'มีอะไรจะเล่าเพิ่มเติม หรือมีเอกสาร หลักฐาน พยานคนอื่นที่ทราบเรื่องนี้ไหม' + p },
+      { say: 'ขออ่านบันทึกให้ฟังทั้งหมด ถ้าถูกต้องให้ลงชื่อทุกแผ่น' + (att.length ? ' — ผู้ร่วมฟังทุกคนลงชื่อด้วย' : '') },
+      { say: 'ขอบคุณมาก' + p + (child ? ' หนูเก่งมากนะ' : '') + ' ถ้านึกอะไรเพิ่มได้ติดต่อเจ้าหน้าที่ได้ตลอด' }] });
+    // บทพูดที่ AI เรียบเรียง (ถ้ามี)
+    const ai = IvScript.ai && IvScript.aiFor === (R.id || 'new') + ':' + kind ? IvScript.ai : null;
+    if (ai) {
+      if (ai.opening) phases[1].items.unshift({ say: ai.opening, ai: true });
+      phases[4].items.forEach(it => { const m = (ai.lines || []).find(x => ivSimilarQ(x.q, it.say)); if (m && m.say) it.natural = m.say; });
+      if (ai.closing) phases[5].items.push({ say: ai.closing, ai: true });
+    }
+    return phases;
+  }
+
+  function ivScriptPanel() {
+    const box = el('div', 'iv-script');
+    const head = el('div', 'iv-script-h');
+    const pt = el('select', 'form-select form-select-sm w-auto');
+    pt.setAttribute('aria-label', 'คำลงท้าย');
+    ['ครับ', 'ค่ะ'].forEach(v => { const o = el('option', '', v); o.value = v; pt.append(o); });
+    pt.value = ivParticle();
+    pt.addEventListener('change', () => { try { localStorage.setItem('iv_particle', pt.value); } catch (e) { /* ไม่มี storage */ } ivRenderWork(); });
+    head.append(el('span', 'small text-secondary', 'บทพูดตามลำดับ · ✓ = กรอกแล้ว · กดบรรทัดเพื่อไปที่ช่อง'), pt,
+      actionButton('btn-sm btn-outline-warning', 'fa-wand-magic-sparkles', 'ให้ AI เรียบเรียงบทพูด', ivScriptAi));
+    box.append(head);
+    // ความต่อเนื่องของคดี: คำให้การอื่นในคดี/บริษัทเดียวกัน
+    const R = Iv.rec;
+    const others = (Iv.list || []).filter(t => t.id !== R.id && ((R.caseId && t.caseId === R.caseId) || (R.companyId && t.companyId === R.companyId)));
+    if (others.length || R.data.brief) {
+      const ctx = el('details', 'iv-script-ctx');
+      ctx.append(el('summary', '', 'ความต่อเนื่องของคดี' + (others.length ? ' · คำให้การอื่น ' + others.length + ' ปาก' : '')));
+      if (R.data.brief) ctx.append(el('div', 'small', R.data.brief));
+      others.slice(0, 8).forEach(t => ctx.append(el('div', 'small text-secondary', '• ' + IV_KIND[t.kind] + ' ' + (t.personName || '') + ' (' + t.qa + ' ข้อ)')));
+      box.append(ctx);
+    }
+    let done = 0;
+    let total = 0;
+    ivScriptItems().forEach(ph => {
+      const sec = el('div', 'iv-script-sec');
+      sec.append(el('div', 'iv-script-t', ph.title));
+      if (!ph.items.length) sec.append(el('div', 'small text-secondary', ph.key === 'qs' ? 'ยังไม่มีประเด็น — เลือกฐานความผิด หรือใส่คำถามจากแนวคำถาม' : '-'));
+      ph.items.forEach(it => {
+        const binds = it.binds || [];
+        const ok = binds.length ? binds.every(ivFilled) : false;
+        if (binds.length && !it.optional) { total++; if (ok) done++; }
+        const row = el('div', 'iv-script-i' + (ok ? ' is-ok' : binds.length && !it.optional ? ' is-todo' : '') + (it.ai ? ' is-ai' : ''));
+        const ic = el('i', 'fas ' + (ok ? 'fa-circle-check' : binds.length ? 'fa-circle' : it.add ? 'fa-circle-plus' : 'fa-comment'));
+        const txt = el('div', 'iv-script-say');
+        txt.append(document.createTextNode(it.natural || it.say || it.label));
+        if (it.label && it.say) txt.append(el('div', 'iv-script-sub', it.label));
+        if (it.natural) txt.append(el('div', 'iv-script-sub', 'ข้อคำถาม: ' + it.say));
+        if (it.why) txt.append(el('div', 'iv-script-sub', it.why));
+        row.append(ic, txt);
+        if (it.add) {
+          const b = el('button', 'iv-mini', '+ ใส่ในคำให้การ');
+          b.type = 'button';
+          b.addEventListener('click', e => { e.stopPropagation(); ivPutQuestion(it.add.q, it.add.a || ''); ivMarkDirty(); ivRenderWork(); });
+          row.append(b);
+        }
+        if (binds.length) {
+          row.tabIndex = 0;
+          row.setAttribute('role', 'button');
+          const first = binds.find(b => !ivFilled(b)) || binds[0];
+          row.addEventListener('click', () => ivFocusField(first));
+          row.addEventListener('keydown', e => { if (e.key === 'Enter') ivFocusField(first); });
+        }
+        sec.append(row);
+      });
+      box.append(sec);
+    });
+    box.insertBefore(el('div', 'iv-script-prog' + (done === total ? ' is-done' : ''), 'กรอกแล้ว ' + done + '/' + total + ' ช่องสำคัญ' + (done < total ? ' — ยังเหลือ ' + (total - done) + ' (สีส้ม)' : ' — ครบ')), box.children[1] || null);
+    return box;
+  }
+
+  // AI เรียบเรียงบทพูดให้เป็นธรรมชาติ ตามข้อมูลคดี/เหตุการณ์/ฐานะ (ไม่บันทึกลงคำให้การ)
+  async function ivScriptAi() {
+    const R = Iv.rec;
+    const qs = ivScriptItems().find(p => p.key === 'qs').items.map(it => it.say).slice(0, 40);
+    showLoader(true);
+    try {
+      const res = await callApi('apiInterviewScript', { kind: R.kind, child: ivIsChild(), particle: ivParticle(), brief: R.data.brief || '', caseId: R.caseId || '', companyId: R.companyId || '',
+        attendees: (R.data.attendees || []).map(a => a.role).filter(Boolean), questions: qs, name: (R.data.person || {}).name || '' });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'AI เรียบเรียงไม่สำเร็จ');
+      IvScript.ai = res;
+      IvScript.aiFor = (R.id || 'new') + ':' + R.kind;
+      Iv.tab = 'script';
+      ivRenderWork();
+    } catch (error) { showError(error); }
+  }
+</script>

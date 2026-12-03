@@ -1,0 +1,234 @@
+<script>
+  /* ================= ส่งออกให้ i2 Analyst's Notebook — รูปแบบเดียวกับโปรแกรม KPLUS Analysis (กก.4 บก.ปอศ.) =================
+     .anb เป็นไฟล์ไบนารีเฉพาะของ i2 (สร้างได้เฉพาะโปรแกรม i2 ในเครื่อง) จึงส่งออก:
+     1) .anx = Chart XML ที่ i2 เปิดได้ทันที (ดับเบิลคลิก แล้ว Save As เป็น .anb)
+        Entity: EntityId/Identity เป็นอักษรอังกฤษล้วน (i2 บางรุ่นไม่รับอักษรไทย) · EntityType/Type/IconFileIdentifier = Account / Location / IP Address / Telephone / Person
+        คุณลักษณะ (AttributeCollection) ภาษาไทย ให้กรอง/เรียงใน i2 ได้ · บัญชีใช้ "เลขบัญชี" เป็นตัวระบุ บัญชีเดียว = โหนดเดียว
+     2) ชุดไฟล์สำรอง .zip = chart.xml + entities.csv + links.csv + chart.graphml + อ่านก่อนนำเข้า i2.txt
+     ผังเส้นเงิน (ผังใหญ่) ใช้รูปแบบเดียวกัน: เส้น "โอนเงิน" มีหัวลูกศร + จำนวนครั้ง/ยอดเงิน */
+  const I2_TYPE = { 'บัญชี': 'Account', 'สถานที่': 'Location', 'IP': 'IP Address', 'เบอร์โทร': 'Telephone', 'บุคคล': 'Person' };
+  const I2_PREFIX = { 'บัญชี': 'ACC', 'สถานที่': 'LOC', 'IP': 'IP', 'เบอร์โทร': 'TEL', 'บุคคล': 'PER' };
+
+  function xmlEsc(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+  }
+
+  // รวมผังหลายชนิดเป็นผังเดียว: Entity ซ้ำเก็บตัวที่มีจำนวนรายการมากกว่า · เส้นซ้ำ (ต้นทาง, ปลายทาง) เก็บเส้นแรก
+  function i2Merge(charts) {
+    const ents = new Map(), lnks = new Map();
+    Object.values(charts).forEach(([entities, links]) => {
+      entities.forEach(e => { const prev = ents.get(e.id); if (!prev || e.count > prev.count) ents.set(e.id, e); });
+      links.forEach(l => { const k = l.source + '\u0001' + l.target; if (!lnks.has(k)) lnks.set(k, l); });
+    });
+    return { ents, lnks };
+  }
+
+  function i2IdMap(ents) {
+    const map = new Map(), used = new Set();
+    ents.forEach((e, k) => {
+      const tail = String(e.label).replace(/[^0-9A-Za-z._-]+/g, '_').replace(/^_+|_+$/g, '') || 'X';
+      const pre = I2_PREFIX[e.type] || 'ENT';
+      let cand = pre + '_' + tail, n = 2;
+      while (used.has(cand)) cand = pre + '_' + tail + '_' + (n++);
+      used.add(cand);
+      map.set(k, cand);
+    });
+    return map;
+  }
+
+  const i2Stamp = t => (t ? String(t).slice(0, 16) : '');
+  const i2Label = e => (e.type === 'บัญชี' ? (e.bank ? e.bank + ' ' : '') + e.label + (e.holder ? '\n' + e.holder : '') : String(e.label));
+
+  // .anx (เหมือน build_i2_anx)
+  function kplusI2Anx(charts, caseName, opts) {
+    const o = opts || {};
+    const { ents, lnks } = i2Merge(charts);
+    const idmap = i2IdMap(ents);
+    const attrs = pairs => {
+      const out = ['        <AttributeCollection>'];
+      pairs.forEach(([name, val]) => { if (val === null || val === undefined || val === '') return; out.push('          <Attribute AttributeClass="' + xmlEsc(name) + '" Value="' + xmlEsc(val) + '"/>'); });
+      out.push('        </AttributeCollection>');
+      return out;
+    };
+    const out = ['<?xml version="1.0" encoding="utf-8"?>', '<Chart Name="' + xmlEsc(caseName) + '" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">', '  <ChartItemCollection>'];
+    ents.forEach((e, k) => {
+      const t = I2_TYPE[e.type] || 'Account';
+      out.push('    <ChartItem Label="' + xmlEsc(i2Label(e)) + '">', '      <End>',
+        '        <Entity EntityId="' + xmlEsc(idmap.get(k)) + '" Identity="' + xmlEsc(idmap.get(k)) + '" EntityType="' + xmlEsc(t) + '" Type="' + xmlEsc(t) + '">',
+        '          <Icon>', '            <IconStyle IconFileIdentifier="' + xmlEsc(t) + '"/>', '          </Icon>');
+      const base = [['ประเภท', e.type], ['ธนาคาร', e.bank || ''], ['ชื่อผู้ถือบัญชี', e.holder || ''], ['จำนวนรายการ', e.count], ['จำนวนเส้นเชื่อม', e.degree],
+        ['สถานะข้อมูล', e.type !== 'บัญชี' ? '' : e.has_statement ? 'มีรายการเดินบัญชีแล้ว' : 'ยังไม่ได้ขอข้อมูล']].concat(e.attrs || []);
+      attrs(base).forEach(line => out.push('    ' + line));
+      out.push('        </Entity>', '      </End>', '    </ChartItem>');
+    });
+    let i = 0;
+    lnks.forEach(l => {
+      i++;
+      const type = l.linkType || 'เชื่อมโยง';
+      out.push('    <ChartItem Label="' + xmlEsc(l.label) + '">',
+        '      <Link LinkId="L' + i + '" End1Id="' + xmlEsc(idmap.get(l.source)) + '" End2Id="' + xmlEsc(idmap.get(l.target)) + '" ArrowStyle="' + (l.arrow || 'ArrowOnNone') + '" LinkType="' + xmlEsc(type) + '" Type="' + xmlEsc(type) + '">');
+      out.push(...attrs([['จำนวนครั้ง', l.count], ['ยอดเงินรวม', Number(l.amount || 0).toFixed(2)], ['ครั้งแรก', i2Stamp(l.first)], ['ครั้งสุดท้าย', i2Stamp(l.last)]].concat(l.attrs || [])));
+      out.push('      </Link>', '    </ChartItem>');
+    });
+    out.push('  </ChartItemCollection>', '</Chart>');
+    return { xml: out.join('\n'), entities: ents.size, links: lnks.size, name: o.name };
+  }
+
+  // chart.xml ของชุดสำรอง (เหมือน build_i2_xml)
+  function kplusI2Xml(charts, caseName) {
+    const { ents, lnks } = i2Merge(charts);
+    const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const out = ['<?xml version="1.0" encoding="UTF-8"?>', '<Chart Name="' + esc(caseName) + '">', '  <ChartItemCollection>'];
+    ents.forEach(e => {
+      const t = I2_TYPE[e.type] || 'Account';
+      out.push('    <ChartItem Label="' + esc(e.label) + '">',
+        '      <End><Entity EntityId="' + esc(e.id) + '" Identity="' + esc(e.label) + '" Type="' + esc(t) + '" LabelFormat="' + esc(e.label) + '">',
+        '        <AttributeCollection>', '          <Attribute AttributeClass="ประเภท" Value="' + esc(e.type) + '"/>');
+      if (e.holder) out.push('          <Attribute AttributeClass="ชื่อผู้ถือบัญชี" Value="' + esc(e.holder) + '"/>');
+      out.push('          <Attribute AttributeClass="จำนวนรายการ" Value="' + e.count + '"/>', '          <Attribute AttributeClass="จำนวนเส้นเชื่อม" Value="' + e.degree + '"/>');
+      if (e.type === 'บัญชี') out.push('          <Attribute AttributeClass="สถานะข้อมูล" Value="' + (e.has_statement ? 'มีสเตตเมนต์แล้ว' : 'ยังไม่ได้ขอข้อมูล') + '"/>');
+      out.push('        </AttributeCollection>', '      </Entity></End>', '    </ChartItem>');
+    });
+    let i = 0;
+    lnks.forEach(l => {
+      i++;
+      out.push('    <ChartItem Label="' + esc(l.label) + '">', '      <Link LinkId="L' + i + '" End1Id="' + esc(l.source) + '" End2Id="' + esc(l.target) + '" Direction="Both" Type="' + esc(l.linkType || 'เชื่อมโยง') + '">',
+        '        <AttributeCollection>', '          <Attribute AttributeClass="จำนวนครั้ง" Value="' + l.count + '"/>', '          <Attribute AttributeClass="ยอดเงินรวม" Value="' + Number(l.amount || 0).toFixed(2) + '"/>');
+      if (l.first) out.push('          <Attribute AttributeClass="ครั้งแรก" Value="' + esc(i2Stamp(l.first)) + '"/>', '          <Attribute AttributeClass="ครั้งสุดท้าย" Value="' + esc(i2Stamp(l.last)) + '"/>');
+      out.push('        </AttributeCollection>', '      </Link>', '    </ChartItem>');
+    });
+    out.push('  </ChartItemCollection>', '</Chart>');
+    return out.join('\n');
+  }
+
+  function kplusGraphml(charts) {
+    const { ents, lnks } = i2Merge(charts);
+    const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const out = ["<?xml version='1.0' encoding='utf-8'?>",
+      '<graphml xmlns="http://graphml.graphdrawing.org/xmlns" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://graphml.graphdrawing.org/xmlns http://graphml.graphdrawing.org/xmlns/1.0/graphml.xsd">',
+      '  <key id="d8" for="edge" attr.name="amount" attr.type="double" />', '  <key id="d7" for="edge" attr.name="count" attr.type="long" />', '  <key id="d6" for="edge" attr.name="label" attr.type="string" />',
+      '  <key id="d5" for="node" attr.name="degree" attr.type="long" />', '  <key id="d4" for="node" attr.name="count" attr.type="long" />', '  <key id="d3" for="node" attr.name="holder" attr.type="string" />',
+      '  <key id="d2" for="node" attr.name="bank" attr.type="string" />', '  <key id="d1" for="node" attr.name="type" attr.type="string" />', '  <key id="d0" for="node" attr.name="label" attr.type="string" />',
+      '  <graph edgedefault="undirected">'];
+    ents.forEach(e => out.push('    <node id="' + esc(e.id) + '">', '      <data key="d0">' + esc(e.label) + '</data>', '      <data key="d1">' + esc(e.type) + '</data>', '      <data key="d2">' + esc(e.bank || '') + '</data>',
+      '      <data key="d3">' + esc(e.holder || '') + '</data>', '      <data key="d4">' + e.count + '</data>', '      <data key="d5">' + e.degree + '</data>', '    </node>'));
+    lnks.forEach(l => out.push('    <edge source="' + esc(l.source) + '" target="' + esc(l.target) + '">', '      <data key="d6">' + esc(l.label) + '</data>', '      <data key="d7">' + l.count + '</data>',
+      '      <data key="d8">' + Number(l.amount || 0) + '</data>', '    </edge>'));
+    out.push('  </graph>', '</graphml>');
+    return out.join('\n');
+  }
+
+  // ชุดไฟล์สำรอง (เหมือน build_i2_bundle)
+  function kplusI2Bundle(charts, caseName) {
+    const { ents, lnks } = i2Merge(charts);
+    const cell = v => { const s = String(v === null || v === undefined ? '' : v); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+    const csv = rows => '﻿' + rows.map(r => r.map(cell).join(',')).join('\r\n') + '\r\n';
+    const entRows = [['Entity ID', 'Entity Type', 'ประเภท', 'Label', 'ธนาคาร', 'ชื่อผู้ถือบัญชี', 'จำนวนรายการ', 'จำนวนเส้นเชื่อม', 'สถานะข้อมูล']];
+    ents.forEach(e => entRows.push([e.id, I2_TYPE[e.type] || 'Unknown', e.type, e.label, e.bank || '', e.holder || '', e.count, e.degree, e.type !== 'บัญชี' ? '' : e.has_statement ? 'มีสเตตเมนต์แล้ว' : 'ยังไม่ได้ขอข้อมูล']));
+    const lnkRows = [['Link ID', 'From Entity ID', 'To Entity ID', 'Link Type', 'Label', 'จำนวนครั้ง', 'ยอดเงินรวม', 'ครั้งแรก', 'ครั้งสุดท้าย']];
+    let i = 0;
+    lnks.forEach(l => { i++; lnkRows.push(['L' + i, l.source, l.target, l.linkType || 'เชื่อมโยง', l.label, l.count, Math.round(Number(l.amount || 0) * 100) / 100, i2Stamp(l.first), i2Stamp(l.last)]); });
+    const readme = "ชุดไฟล์ผังความเชื่อมโยงสำหรับ i2 Analyst's Notebook\n=================================================\n\n" +
+      'จำนวน Entity : ' + (entRows.length - 1).toLocaleString('en-US') + '\n' + 'จำนวน Link   : ' + (lnkRows.length - 1).toLocaleString('en-US') + '\n\n' +
+      'ไฟล์ในชุดนี้\n  1. chart.xml       - นำเข้า i2 ได้โดยตรง (File > Open / Import)\n  2. entities.csv    - รายการ Entity สำหรับ Import Specification\n' +
+      '  3. links.csv       - รายการ Link สำหรับ Import Specification\n  4. chart.graphml   - เปิดด้วย yEd หรือ Gephi ได้ทันที\n\n' +
+      'หมายเหตุเรื่องไฟล์ .anb\n  .anb เป็นไฟล์ไบนารีเฉพาะของ i2 ซึ่งโปรแกรมภายนอกสร้างขึ้นเองไม่ได้\n  ให้เปิด chart.xml หรือ นำเข้า CSV ใน i2 แล้วสั่ง Save As เป็น .anb อีกครั้ง\n\n' +
+      "การจัด Entity\n  บัญชีใช้ 'เลขบัญชี' เป็นตัวระบุ Entity เพียงอย่างเดียว\n  บัญชีเดียวกันจึงเป็นโหนดเดียว และเห็นเส้นเชื่อมไปยังหลายสถานที่\n  หลาย IP และหลายเบอร์โทรพร้อมกันในผังเดียว\n  ชื่อผู้ถือบัญชีเก็บเป็นคุณลักษณะ (Attribute) ประกอบ\n";
+    return makeZip([['chart.xml', kplusI2Xml(charts, caseName)], ['entities.csv', csv(entRows)], ['links.csv', csv(lnkRows)], ['chart.graphml', kplusGraphml(charts)], ['อ่านก่อนนำเข้า i2.txt', readme]]);
+  }
+
+  // .zip แบบไม่บีบอัด (ชื่อไฟล์ UTF-8) — เปิดได้ทุกโปรแกรม
+  function makeZip(files) {
+    const enc = new TextEncoder();
+    const crcTable = makeZip.table || (makeZip.table = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })());
+    const crc32 = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = crcTable[(c ^ b[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+    const now = new Date();
+    const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+    const dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+    const chunks = [], central = [];
+    let offset = 0;
+    files.forEach(([name, text]) => {
+      const nameB = enc.encode(name), data = typeof text === 'string' ? enc.encode(text) : text, crc = crc32(data);
+      const h = new DataView(new ArrayBuffer(30));
+      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
+      h.setUint16(10, dosTime, true); h.setUint16(12, dosDate, true); h.setUint32(14, crc, true); h.setUint32(18, data.length, true); h.setUint32(22, data.length, true);
+      h.setUint16(26, nameB.length, true); h.setUint16(28, 0, true);
+      chunks.push(new Uint8Array(h.buffer), nameB, data);
+      const c = new DataView(new ArrayBuffer(46));
+      c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(10, 0, true);
+      c.setUint16(12, dosTime, true); c.setUint16(14, dosDate, true); c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true);
+      c.setUint16(28, nameB.length, true); c.setUint32(42, offset, true);
+      central.push(new Uint8Array(c.buffer), nameB);
+      offset += 30 + nameB.length + data.length;
+    });
+    const size = central.reduce((n, b) => n + b.length, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true); end.setUint32(12, size, true); end.setUint32(16, offset, true);
+    return new Blob(chunks.concat(central, [new Uint8Array(end.buffer)]), { type: 'application/zip' });
+  }
+
+  /* ================= ผังเส้นเงิน -> i2 (ใช้เฉพาะบัญชีที่แสดงบนผังตามตัวกรองปัจจุบัน) ================= */
+  function i2ChartItems(hostId) {
+    const data = MoneyChart.data[hostId];
+    const f = chartFilter(hostId);
+    const shown = data.nodes.filter(n => n.kind === 'informant' || ((f.showHidden || !n.hidden) && chartMatch(f, n)));
+    const ids = new Set(shown.map(n => n.id));
+    const money = v => Number(v || 0).toLocaleString('th-TH', { maximumFractionDigits: 2 });
+    const entities = [];
+    const links = [];
+    const deg = {};
+    const bump = id => { deg[id] = (deg[id] || 0) + 1; };
+    shown.forEach(n => {
+      const st = n.stats;
+      if (n.kind === 'informant') {
+        entities.push({ id: n.id, type: 'บุคคล', label: n.label, holder: '', bank: '', count: 0, degree: 0, has_statement: true, attrs: [['บทบาท', 'สายลับ']] });
+      } else {
+        entities.push({ id: n.id, type: 'บัญชี', label: n.accountNo || n.label, holder: n.accountName || '', bank: n.bank || '', count: st ? st.rows || 0 : 0, degree: 0, has_statement: !!st,
+          attrs: [['บทบาท', (n.roles || []).join(', ')], ['แถว', n.level ? String(n.level) : ''], ['สถานะการขอข้อมูล', n.requestStatus || ''],
+            ['ช่วงข้อมูล', st ? (st.dateFrom || '') + ' – ' + (st.dateTo || '') : ''], ['ยอดเข้า', st ? Number(st.totalIn || 0).toFixed(2) : ''], ['ยอดออก', st ? Number(st.totalOut || 0).toFixed(2) : '']] });
+      }
+      // ถอนเงินสด ATM/สาขา (รวมต่อบัญชี) และปลายทางอื่นที่บันทึกเอง (คริปโต ทอง ฯลฯ)
+      if (st && (st.atmAmount + st.branchAmount) > 0) {
+        const cid = 'CASH-' + n.id;
+        entities.push({ id: cid, type: 'สถานที่', label: 'ถอนเงินสด ATM/สาขา ' + (n.accountNo || ''), holder: '', bank: '', count: st.atmCount + st.branchCount, degree: 1, has_statement: true,
+          attrs: [['รายละเอียด', 'ATM ' + st.atmCount + ' ครั้ง ' + money(st.atmAmount) + ' · สาขา ' + st.branchCount + ' ครั้ง ' + money(st.branchAmount)]] });
+        links.push({ source: n.id, target: cid, count: st.atmCount + st.branchCount, amount: st.atmAmount + st.branchAmount, label: (st.atmCount + st.branchCount) + ' ครั้ง · ' + money(st.atmAmount + st.branchAmount) + ' บาท', linkType: 'ถอนเงินสด', arrow: 'ArrowOnHead', attrs: [['ที่มา', 'statement']] });
+        bump(n.id);
+      }
+      (n.otherDest || []).forEach((d, i) => {
+        const did = 'DEST-' + n.id + '-' + i;
+        entities.push({ id: did, type: 'สถานที่', label: d.label || 'ปลายทางอื่น', holder: '', bank: '', count: Number(d.count) || 0, degree: 1, has_statement: true, attrs: [['รายละเอียด', [d.place, d.note].filter(Boolean).join(' | ')]] });
+        links.push({ source: n.id, target: did, count: Number(d.count) || 0, amount: Number(d.amount) || 0, label: (Number(d.count) ? d.count + ' ครั้ง · ' : '') + money(d.amount) + ' บาท', linkType: d.type || 'ปลายทางอื่น', arrow: 'ArrowOnHead', attrs: [['ที่มา', 'บันทึกเอง']] });
+        bump(n.id);
+      });
+    });
+    data.edges.forEach(e => {
+      if (!ids.has(e.from) || !ids.has(e.to)) return;
+      links.push({ source: e.from, target: e.to, count: e.count || 0, amount: e.amount || 0, label: (e.count ? e.count + ' ครั้ง · ' : '') + money(e.amount) + ' บาท', linkType: 'โอนเงิน', arrow: 'ArrowOnHead',
+        attrs: [['ประเภทเส้น', e.kind || ''], ['ที่มา', e.evidence || e.basis || '']] });
+      bump(e.from); bump(e.to);
+    });
+    entities.forEach(e => { if (deg[e.id]) e.degree = deg[e.id]; });
+    return { data, entities, links, money };
+  }
+
+  function exportChartI2(hostId, format) {
+    if (!MoneyChart.data[hostId]) return;
+    const { data, entities, links } = i2ChartItems(hostId);
+    const base = ('ผังเส้นทางเงิน_' + data.caseName).replace(/[\\/:*?"<>|]/g, '_');
+    const byId = {};
+    entities.forEach(e => { byId[e.id] = e; });
+    if (format === 'csv') {
+      const cell = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+      const head = ['จาก', 'จาก_ธนาคาร', 'จาก_เลขบัญชี', 'จาก_ชื่อ', 'ถึง', 'ถึง_ธนาคาร', 'ถึง_เลขบัญชี', 'ถึง_ชื่อ', 'ประเภท', 'จำนวนครั้ง', 'ยอดเงิน'];
+      const rows = links.map(l => {
+        const a = byId[l.source] || {}, b = byId[l.target] || {};
+        return [i2Label(a).replace('\n', ' '), a.bank, a.type === 'บัญชี' ? a.label : '', a.holder, i2Label(b).replace('\n', ' '), b.bank, b.type === 'บัญชี' ? b.label : '', b.holder, l.linkType, l.count, l.amount].map(cell).join(',');
+      });
+      downloadBlob(new Blob(['﻿' + [head.map(cell).join(',')].concat(rows).join('\r\n')], { type: 'text/csv;charset=utf-8' }), base + '_i2.csv');
+      return;
+    }
+    const out = kplusI2Anx({ money: [entities, links] }, data.caseName || 'ผังเส้นทางเงิน');
+    downloadBlob(new Blob([out.xml], { type: 'application/xml' }), base + '.anx');
+  }
+</script>

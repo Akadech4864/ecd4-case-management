@@ -1,0 +1,1659 @@
+<script>
+  /* ================= โครงหน้าจอ 3 คอลัมน์ (SRS: โครงหน้าจอใหม่ เวอร์ชันคอมพิวเตอร์) =================
+     ซ้าย = เมนู (หน้าแรก / คดีที่เปิด: ภาพรวม + 8 ขั้นตอนใหญ่ + ออกรายงาน + เอกสาร)
+     กลาง = งาน (ทุกการกรอกอยู่ที่นี่) · ขวา = คำแนะนำ/คู่มือ (มีค่าเริ่มต้นทุกหน้า ชี้กล่องในผังแล้วเปลี่ยนตาม)
+     + ผังภารกิจของคดี (ด่าน = ขั้นตอนใหญ่ · ภารกิจ = งานย่อย) + ตารางกรอง/เรียงได้ทุกคอลัมน์ + ลายน้ำชื่อผู้ใช้ */
+  const Shell = { guideBase: null, hovering: false, collapsed: new Set(), tables: {}, wizardStep: 1, wmTimer: null };
+
+  const STAGE_INFO = {
+    ST01: { icon: 'fa-globe', short: 'ตรวจเว็บ/โดเมน',
+      purpose: 'ตรวจว่าเว็บเปิดเล่นพนันจริง เก็บภาพหน้าเว็บและโฆษณา ตรวจการจดโดเมน (WHOIS) และหาช่องทางติดต่อแอดมิน (LINE) เพื่อใช้ทำ Phishing',
+      output: ['ภาพหน้าเว็บ + ข้อความโฆษณา', 'ผล WHOIS (ผู้รับจด วันที่จด)', 'LINE ID / ช่องทางติดต่อแอดมิน'] },
+    ST02: { icon: 'fa-user-secret', short: 'ล่อเล่น',
+      purpose: 'ลง ปจว. แล้วให้สายลับสมัคร ฝาก เล่น และถอนเงิน เพื่อยืนยันความผิดและได้บัญชีรับ/จ่ายเงินของเว็บ',
+      output: ['บันทึก ปจว.', 'หลักฐานสมัคร/ฝาก/เล่น/ถอน', 'บัญชีรับเงิน/จ่ายเงินของเว็บ'] },
+    ST10: { icon: 'fa-crosshairs', short: 'Phishing / IP',
+      purpose: 'ทำ Phishing ให้แอดมินกดลิงก์เพื่อให้ได้ IP ตรวจหาผู้ให้บริการ (ISP) ออกหนังสือขอข้อมูลผู้ใช้บริการ และระบุที่อยู่ใช้งาน',
+      output: ['IP แอดมิน + วันเวลา', 'ผู้ให้บริการ (ISP) / เน็ตบ้านหรือมือถือ', 'หนังสือขอข้อมูล ISP', 'ที่อยู่ใช้งานอินเทอร์เน็ต'] },
+    ST04: { icon: 'fa-money-bill-transfer', short: 'เส้นทางการเงิน',
+      purpose: 'ไล่เงินจากบัญชีรับ/จ่ายของเว็บ ขอ Statement วิเคราะห์หาบัญชีแถวถัดไป จนถึงผู้รับผลประโยชน์และจุดถอนเงินสด',
+      output: ['Statement ของบัญชีที่เกี่ยวข้อง', 'ผังเส้นทางการเงิน', 'ข้อมูลนิติบุคคล (ถ้ามี)', 'รายงานเส้นทางการเงิน'] },
+    // ด่าน 5 + 6 (บุคคล/นิติบุคคล + สืบสถานที่) แสดงรวมเป็นด่านเดียว — ข้อมูลหลังบ้านยังเป็น ST05 / ST06 (STAGE_MERGE)
+    ST05: { icon: 'fa-users-viewfinder', short: 'บุคคล/สถานที่', title: 'บุคคล / นิติบุคคล / สถานที่',
+      purpose: 'ระบุตัวเจ้าของบัญชี ผู้กดเงิน นิติบุคคล/กรรมการ แล้วสืบที่พัก/จุดกดเงิน ทำ Casing ภาพสถานที่ แผนที่สังเขป — ข้อมูลทั้งหมดเชื่อมกันในหน้านี้ (แผนที่ + ผังเชื่อมโยง)',
+      output: ['ทะเบียนราษฎร / ประวัติ', 'ภาพผู้กดเงิน (กล้องหน้าตู้)', 'ที่อยู่/ที่พักผู้ต้องหา + ภาพสถานที่ + แผนที่สังเขป', 'รายงานสรุปเสนอขอหมายจับ / หมายจับ'] },
+    ST06: { icon: 'fa-map-location-dot', short: 'สืบสถานที่',
+      purpose: 'หาที่พักของผู้ต้องหา ทำ Casing ถ่ายภาพสถานที่ และทำแผนที่สังเขป',
+      output: ['ที่อยู่/ที่พักผู้ต้องหา', 'ภาพสถานที่', 'แผนที่สังเขป'] },
+    ST07: { icon: 'fa-file-signature', short: 'ขอหมายค้น',
+      purpose: 'ร่างรายงานสืบสวนเพื่อขอหมายค้น และยื่นคำร้องขอหมายค้นต่อศาล',
+      output: ['รายงานสืบสวนเพื่อขอหมายค้น', 'คำร้องขอหมายค้น / หมายค้น'] },
+    ST08: { icon: 'fa-handcuffs', short: 'ตรวจค้น / จับกุม',
+      purpose: 'วางแผนและปฏิบัติการตรวจค้น/จับกุมตามหมาย',
+      output: ['แผนปฏิบัติการ', 'บันทึกการตรวจค้น / จับกุม', 'ภาพถ่ายประกอบการตรวจค้น'] },
+    ST09: { icon: 'fa-flag-checkered', short: 'ขยายผล / ปิดคดี',
+      purpose: 'ส่งมอบพยานหลักฐานให้พนักงานสอบสวน ขยายผลไปยังเครือข่าย และปิดคดี',
+      output: ['บันทึกส่งมอบพยานหลักฐาน', 'ผลการขยายผล'] }
+  };
+  // คดีนอมินี (รอบ 54): ไม่มีด่านเว็บ/ล่อเล่น/Phishing/เส้นเงินเว็บ · คำอธิบายด่านตามงานคดีนอมินี
+  const STAGE_INFO_BASE = Object.assign({}, STAGE_INFO);
+  const NOM_HIDDEN_STAGES = ['ST01', 'ST02', 'ST10', 'ST04'];
+  const NOM_STAGE_INFO = {
+    ST05: { short: 'นิติบุคคล/บุคคล', title: 'นิติบุคคล / บุคคล / สถานที่ (คดีนอมินี)',
+      purpose: 'ตรวจสอบนิติบุคคลตามแผนผังการสืบสวน (หน้าบริษัท) ขอข้อมูลหน่วยงาน สอบปากคำพยาน ทำรายงานการสืบสวน ตรวจทะเบียนราษฎรผู้ถือหุ้น/คนต่างด้าว/กรรมการ แล้วออกหมายเรียกหรือขอหมายจับ (ป.วิ.อาญา ม.66 (2))',
+      output: ['ผลตรวจครบทุกหัวข้อ + องค์ประกอบ ม.36/37/41', 'พยานเอกสารจากหน่วยงาน + สรุปผลตอบกลับ', 'คำให้การพยาน', 'รายงานการสืบสวน', 'หมายเรียก / หมายจับ'] },
+    ST06: { purpose: 'ระบุสำนักงาน สถานประกอบการจริง ที่เก็บเอกสาร และที่พักผู้ต้องหา ทำ Casing ภาพสถานที่ แผนที่สังเขป',
+      output: ['สถานที่เป้าหมาย', 'ภาพสถานที่', 'แผนที่สังเขป', 'รายงานพิสูจน์สถานที่'] },
+    ST07: { purpose: 'ร่างรายงานสืบสวนเพื่อขอหมายค้นสถานประกอบการ/สำนักงาน (สมุดทะเบียนผู้ถือหุ้น บัญชี สัญญา ใบโอนหุ้นที่ลงนามล่วงหน้า ตราประทับ คอมพิวเตอร์) และยื่นคำร้องต่อศาล' },
+    ST08: { purpose: 'ตรวจค้นสำนักงาน/สถานประกอบการตามหมาย ยึดเอกสารของนิติบุคคล และจับกุม/แจ้งข้อกล่าวหาตามหมาย' },
+    ST09: { purpose: 'ขยายผลไปยังนิติบุคคลเครือข่าย (บุคคล/ที่อยู่/ผู้ถือหุ้นร่วม) ส่งมอบพยานหลักฐานให้พนักงานสอบสวน แจ้งกรมพัฒนาธุรกิจการค้า และปิดคดี',
+      output: ['นิติบุคคลเครือข่ายที่เพิ่มเข้าตรวจสอบ', 'บันทึกส่งมอบพยานหลักฐาน'] }
+  };
+  // รอบ 65: คดีอาญาทั่วไป — ด่านรับแจ้ง/ร้องทุกข์ → พยานหลักฐาน → ขอข้อมูลหน่วยงาน → เส้นเงิน → ผู้ต้องหา/สถานที่ → หมายค้น → จับกุม/แจ้งข้อหา → สรุปสำนวน (gencase.js)
+  const GEN_STAGE_INFO = {
+    ST01: { icon: 'fa-user-pen', short: 'รับแจ้ง/ร้องทุกข์', title: 'รับแจ้ง / ร้องทุกข์',
+      purpose: 'จุดตั้งต้นของคดี: สอบปากคำผู้เสียหาย/ผู้กล่าวหาที่มาแจ้ง (เมนูสอบปากคำ · ถอดเสียงสด) ลงบันทึกประจำวันรับแจ้ง และรับมอบเอกสาร/หลักฐานจากผู้แจ้ง',
+      output: ['คำให้การผู้กล่าวหา/ผู้เสียหาย (ผูกกับคดี)', 'บันทึกประจำวันรับแจ้ง (เลข ปจว.)', 'เอกสาร/หลักฐานจากผู้แจ้ง'] },
+    ST02: { icon: 'fa-box-archive', short: 'พยานหลักฐาน', title: 'รวบรวมพยานหลักฐาน',
+      purpose: 'รวบรวมพยานแวดล้อม: ภาพกล้องวงจรปิด ภาพหน้าจอ/บัญชีโซเชียลของผู้ต้องหา ประวัติการสนทนา เอกสารที่เกี่ยวข้อง และสอบปากคำพยาน/ผู้รู้เห็น',
+      output: ['พยานเอกสาร/ภาพ (ระบุแหล่งที่มา วันเวลา)', 'คำให้การพยาน'] },
+    ST10: { icon: 'fa-envelope-open-text', short: 'ขอข้อมูลหน่วยงาน', title: 'ขอข้อมูลหน่วยงาน (ธนาคาร · โทรศัพท์ · กล้อง)',
+      purpose: 'ออกหนังสือขอข้อมูลบัญชีธนาคารที่รับเงิน ผู้ใช้หมายเลขโทรศัพท์/อินเทอร์เน็ต และภาพกล้องวงจรปิด (งานที่ไม่เกี่ยวกับคดีให้ยกเลิก)',
+      output: ['หนังสือขอข้อมูลบัญชี', 'หนังสือขอข้อมูลโทรศัพท์/ISP', 'หนังสือขอภาพกล้องวงจรปิด', 'ข้อมูลที่ได้รับตอบกลับ'] },
+    ST04: { purpose: 'วิเคราะห์ Statement ของบัญชีที่ผู้เสียหายโอนเงินเข้า หาบัญชีถัดไป ผู้รับผลประโยชน์ และจุดถอนเงินสด' },
+    ST05: { icon: 'fa-users-viewfinder', short: 'ผู้ต้องหา/สถานที่', title: 'ผู้ต้องหา / สถานที่ / หมายเรียก-หมายจับ',
+      purpose: 'พิสูจน์ทราบตัวผู้ต้องหาและผู้เกี่ยวข้อง สืบที่พัก/จุดเกิดเหตุ ทำรายงานการสืบสวน แล้วออกหมายเรียกหรือขอหมายจับ (ป.วิ.อาญา ม.66)',
+      output: ['ข้อมูลผู้ต้องหา (ทะเบียนราษฎร/ประวัติ)', 'สถานที่ + ภาพ + แผนที่สังเขป', 'รายงานการสืบสวน', 'หมายเรียก / หมายจับ'] },
+    ST07: { purpose: 'ร่างรายงานสืบสวนเพื่อขอหมายค้นสถานที่ที่เกี่ยวข้อง (ถ้าจำเป็น) และยื่นคำร้องต่อศาล' },
+    ST08: { icon: 'fa-handcuffs', short: 'จับกุม/แจ้งข้อหา', title: 'จับกุม / ตรวจค้น / แจ้งข้อกล่าวหา',
+      purpose: 'จับกุม/ตรวจค้นตามหมาย บันทึกการจับกุม แจ้งข้อกล่าวหาและสิทธิ และสอบปากคำผู้ต้องหา',
+      output: ['บันทึกการจับกุม / ตรวจค้น', 'คำให้การผู้ต้องหา'] },
+    ST09: { icon: 'fa-flag-checkered', short: 'สรุปสำนวน', title: 'สรุปสำนวน / ส่งพนักงานอัยการ',
+      purpose: 'รวบรวมคำให้การ พยานเอกสาร บันทึกการจับกุม ทำความเห็นทางคดี ส่งสำนวนให้พนักงานอัยการ แจ้งผลผู้เสียหาย และปิดคดี',
+      output: ['สำนวนการสอบสวน + ความเห็น', 'หนังสือส่งสำนวน'] }
+  };
+  function isGeneralCase() {
+    const c = Cases.detail && Cases.detail.caseData;
+    return !!c && (c.category ? c.category === 'general' : !!c.caseType && c.caseType !== 'พนันออนไลน์' && String(c.caseType).indexOf('นอมินี') !== 0);
+  }
+  function isNomineeCase() {
+    return !!(Cases.detail && Cases.detail.caseData && String(Cases.detail.caseData.caseType || '').indexOf('นอมินี') === 0);
+  }
+  // เรียกทุกครั้งที่โหลดคดี: ใช้คำอธิบายด่านตามประเภทคดี
+  function applyCaseStageInfo() {
+    const ovr = isNomineeCase() ? NOM_STAGE_INFO : isGeneralCase() ? GEN_STAGE_INFO : {};
+    Object.keys(STAGE_INFO_BASE).forEach(code => { STAGE_INFO[code] = ovr[code] ? Object.assign({}, STAGE_INFO_BASE[code], ovr[code]) : STAGE_INFO_BASE[code]; });
+  }
+
+  const STATE_META = {
+    done: { label: 'สำเร็จ', icon: 'fa-circle-check' },
+    active: { label: 'กำลังทำ', icon: 'fa-circle-half-stroke' },
+    todo: { label: 'ยังไม่เริ่ม', icon: 'fa-circle' },
+    locked: { label: 'รอด่านก่อนหน้า', icon: 'fa-lock' },
+    empty: { label: 'ไม่มีงาน', icon: 'fa-circle-minus' }
+  };
+
+  /* ================= เริ่มต้น ================= */
+  document.addEventListener('DOMContentLoaded', () => {
+    try {
+      if (UiPrefs.sbMini === 'on') document.getElementById('appShell').classList.add('sb-mini');
+      if (UiPrefs.guide === 'off') document.getElementById('appShell').classList.add('guide-off');
+    } catch (e) {}
+    document.querySelectorAll('[data-theme-set]').forEach(btn => btn.addEventListener('click', () => {
+      UiPrefs.theme = btn.dataset.themeSet;
+      saveUiPrefs();
+      applyUiPrefs();
+      syncThemeButtons();
+    }));
+    syncThemeButtons();
+    document.addEventListener('uithemechange', () => { syncThemeButtons(); renderWatermark(); });
+    document.getElementById('ovShowDone').addEventListener('change', () => renderOverviewTable());
+    // แป้นพิมพ์: Enter ในช่องกรอกของฟอร์มคดีหน้าแรก/สอง = ไปหน้าถัดไป
+    document.getElementById('caseStatusChips').addEventListener('click', event => {
+      const chip = event.target.closest('[data-status]');
+      if (!chip) return;
+      Shell.caseStatus = chip.dataset.status;
+      renderCaseList();
+    });
+  });
+
+  function syncThemeButtons() {
+    document.querySelectorAll('[data-theme-set]').forEach(btn => {
+      const on = btn.dataset.themeSet === UiPrefs.theme || (btn.dataset.themeSet === 'auto' && UiPrefs.theme === 'time');
+      btn.classList.toggle('is-on', on);
+      btn.setAttribute('aria-checked', String(on));
+      btn.setAttribute('role', 'radio');
+    });
+  }
+
+  function toggleSidebar(open) {
+    const shell = document.getElementById('appShell');
+    if (window.matchMedia('(max-width: 991.98px)').matches || open === true || open === false) {
+      const show = open === undefined ? !shell.classList.contains('sb-open') : open;
+      if (window.matchMedia('(max-width: 991.98px)').matches) {
+        shell.classList.toggle('sb-open', show);
+        document.body.classList.toggle('sb-lock', show);
+        return;
+      }
+    }
+    shell.classList.toggle('sb-mini');
+    UiPrefs.sbMini = shell.classList.contains('sb-mini') ? 'on' : 'off';
+    saveUiPrefs();
+  }
+
+  function toggleGuide(open) {
+    const shell = document.getElementById('appShell');
+    // จอไม่กว้าง: แถบคำแนะนำเป็นลิ้นชัก เปิด/ปิดชั่วคราว
+    if (window.matchMedia('(max-width: 1199.98px)').matches) {
+      shell.classList.toggle('guide-show', open === undefined ? !shell.classList.contains('guide-show') : open);
+      return;
+    }
+    const show = open === undefined ? shell.classList.contains('guide-off') : open;
+    shell.classList.toggle('guide-off', !show);
+    UiPrefs.guide = show ? 'on' : 'off';
+    saveUiPrefs();
+  }
+
+  /* ================= ลายน้ำ ================= */
+  function renderWatermark() {
+    const box = document.getElementById('appWatermark');
+    if (!box) return;
+    if (typeof currentUser === 'undefined' || !currentUser) { box.style.backgroundImage = 'none'; return; }
+    const now = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    const stamp = pad(now.getDate()) + '/' + pad(now.getMonth() + 1) + '/' + String(now.getFullYear() + 543).slice(-2) + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes());
+    const esc = t => String(t).replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' }[c]));
+    const color = uiTheme() === 'light' ? 'rgba(20,30,60,0.075)' : 'rgba(255,255,255,0.055)';
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="420" height="230"><g transform="rotate(-24 210 115)" fill="' + color + '" font-family="Sarabun, sans-serif" font-size="15">' +
+      '<text x="40" y="110">' + esc(currentUser.callName || currentUser.displayName || '') + '</text>' +
+      '<text x="40" y="132" font-size="12">' + esc(currentUser.username || '') + ' · ' + stamp + '</text></g></svg>';
+    box.style.backgroundImage = 'url("data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg) + '")';
+    clearTimeout(Shell.wmTimer);
+    Shell.wmTimer = setTimeout(renderWatermark, 60000);
+  }
+
+  /* ================= คำแนะนำ (แถบขวา) =================
+     g = { icon, title, intro, sections: [{ title, items: [] | text, legend: [[cls, label, desc]] }], actions: [node] } */
+  function setGuide(g) {
+    Shell.guideBase = g;
+    if (!Shell.hovering) drawGuide(g);
+  }
+
+  function guideHover(g) {
+    Shell.hovering = true;
+    drawGuide(g, true);
+  }
+
+  function guideLeave() {
+    Shell.hovering = false;
+    if (Shell.guideBase) drawGuide(Shell.guideBase);
+  }
+
+  function drawGuide(g, isHover) {
+    const body = document.getElementById('guideBody');
+    if (!body || !g) return;
+    const parts = [];
+    const head = el('div', 'guide-title');
+    head.append(el('i', 'fas ' + (g.icon || 'fa-circle-info') + ' me-2'), document.createTextNode(g.title || ''));
+    parts.push(head);
+    if (isHover) parts.push(el('div', 'guide-hover-note', 'กำลังชี้: ' + (g.kind || 'กล่องในผัง') + ' — เลื่อนเมาส์ออกเพื่อกลับไปคำแนะนำของหน้า'));
+    if (g.intro) parts.push(el('p', 'guide-intro', g.intro));
+    (g.sections || []).forEach(sec => {
+      const box = el('section', 'guide-sec');
+      if (sec.title) box.append(el('h3', 'guide-sec-title', sec.title));
+      if (sec.text) box.append(el('div', 'guide-text', sec.text));
+      if (sec.items && sec.items.length) {
+        const ul = el(sec.ordered ? 'ol' : 'ul', 'guide-list');
+        sec.items.forEach(item => ul.append(typeof item === 'string' ? el('li', '', item) : (() => { const li = el('li'); li.append(item); return li; })()));
+        box.append(ul);
+      }
+      if (sec.legend) {
+        const lg = el('div', 'guide-legend');
+        sec.legend.forEach(([cls, label, desc]) => {
+          const row = el('div', 'guide-legend-row');
+          const sw = el('span', 'gl-swatch ' + cls);
+          sw.setAttribute('aria-hidden', 'true');
+          const txt = el('div', 'min-w-0');
+          txt.append(el('b', '', label));
+          if (desc) txt.append(el('div', 'small text-secondary', desc));
+          row.append(sw, txt);
+          lg.append(row);
+        });
+        box.append(lg);
+      }
+      if (sec.node) box.append(sec.node);
+      parts.push(box);
+    });
+    if (g.actions && g.actions.length) {
+      const act = el('div', 'd-flex flex-column gap-2 mt-2');
+      act.append(...g.actions);
+      parts.push(act);
+    }
+    body.replaceChildren(...parts);
+  }
+
+  const LEGEND_QUEST = [
+    ['qs-done', 'สำเร็จ', 'ข้อมูลครบ ระบบปิดภารกิจให้เอง หรือกด "ทำเสร็จแล้ว"'],
+    ['qs-active', 'กำลังทำ', 'เริ่มแล้ว / มีข้อมูลบางส่วน'],
+    ['qs-todo', 'ยังไม่เริ่ม', 'ทำได้เลย'],
+    ['qs-locked', 'รอด่านก่อนหน้า', 'ด่านก่อนหน้ายังไม่ครบ (เริ่มทำล่วงหน้าได้)'],
+    ['qs-over', 'เกินกำหนด', 'เลยวันครบกำหนดแล้ว ควรทำก่อน']
+  ];
+
+  function pageGuide(page) {
+    if (page === 'companies' || page === 'company') return {
+      icon: 'fa-building-user', title: 'นิติบุคคลที่ตรวจสอบ (นอมินี)',
+      intro: 'ทะเบียนบริษัทที่ตรวจสอบตาม พ.ร.บ.การประกอบธุรกิจของคนต่างด้าว 2542 · ตามแนวทางสืบสวนของ กก.4 บก.ปอศ. และคู่มือ DSI',
+      sections: [
+        { title: 'ตาราง', items: ['จุด 8 จุด = ด่าน 1–8 (เขียว ครบ · เหลือง กำลังทำ · ว่าง ยังไม่เริ่ม) กดจุดเข้าด่านนั้นตรง', 'โอกาสผิด % คำนวณจากพิรุธที่พบ คุมด้วยองค์ประกอบ (ธุรกิจไม่อยู่ในบัญชี/มีใบอนุญาต = เพดาน 15%)',
+          '"รอข้อมูล" = ตรวจไม่ถึง 25% ยังไม่ควรอ่านว่าเสี่ยงต่ำ', 'ชิปความผิด/พิรุธ กดแล้วไปหัวข้อนั้น · ปุ่ม "กลับตารางนิติบุคคล" กลับมาที่ตัวกรองและตำแหน่งเดิม'] },
+        { title: 'นำเข้าทีละมาก', items: ['กด "แม่แบบ Excel" ดูหัวคอลัมน์ · นำเข้า Excel / CSV แล้วตรวจก่อนบันทึก', 'เลขทะเบียนที่มีแล้วจะถูกข้าม',
+          '"สร้างจากเอกสาร DBD (AI)": เลือกหนังสือรับรอง / บอจ.5 / งบการเงิน หลายไฟล์ (สูงสุด 30) — ไฟล์เลขทะเบียนเดียวกันรวมเป็นบริษัทเดียว ตรวจก่อนสร้าง'] },
+        { title: 'AI อ่านเอกสาร (ในหน้าบริษัท)', items: ['ปุ่ม "อ่านเอกสาร DBD ด้วย AI" → แผงให้ติ๊กเลือกใช้ทีละช่อง: ข้อมูลทะเบียน · บุคคล (คนเดิม = อัปเดต / คนใหม่ = เพิ่ม) · ประเภทธุรกิจ · ความเห็นผู้สอบบัญชี → พิรุธ 6.3 · บันทึกพยานเอกสาร "ได้รับแล้ว"',
+          'ตรวจตัวเลขหุ้น สัญชาติ เลขทะเบียนกับต้นฉบับทุกครั้ง · ใช้แล้วต้องกด "บันทึก"', 'หัวข้อ 3.2 มีชิปเสนอบัญชีจากคำสำคัญในวัตถุประสงค์/ธุรกิจที่ทำจริง'] },
+        { title: 'ตรวจข้ามบริษัท', items: ['แท็บ "ตรวจข้ามบริษัท": ต่างด้าวคนเดียวกันหลายบริษัท · คนไทยถือหุ้นหลายบริษัท · ผู้ทำบัญชี/ผู้สอบบัญชี/ผู้ยื่นจดทะเบียนซ้ำ · ที่ตั้งเดียวกัน', 'นับเฉพาะบริษัทที่มีต่างด้าว · ซ้ำตั้งแต่ 3 บริษัท = พิรุธ F10 / F23 อัตโนมัติ · กดชื่อบริษัทไปหัวข้อ 4.3'] },
+        { title: 'หน้าแรกของบริษัท (ภาพรวม + แผนผังการสืบสวน)', items: ['ภาพรวม: เกริ่นนำเรื่องบริษัทจากข้อมูลที่บันทึก · ตรวจแล้ว · รอตรวจสอบ · ขั้นตอนต่อไป (หัวข้อแรกที่ยังไม่ครบ + เอกสารที่ต้องใช้) · หลักฐานที่ต้องรวบรวม + ปุ่มร่างหนังสือ · พิรุธที่พบ',
+          'แผนผังประเด็นการสืบสวน: นิติบุคคล → ความเป็นคนต่างด้าว · บุคคล · งบการเงิน · ประเภทธุรกิจ · ทุนของบริษัท · เงินปันผล — โทนเรียบตามธีม: ✓ เขียว = ครบ ไม่พบพิรุธ · ⚠ แดง = พบพิรุธ · ◐ = กรอกบางส่วน · จาง เส้นประ = ยังไม่กรอก · จุดประ = ไม่เกี่ยวข้อง',
+          'คลิกหัวข้อ/ข้อย่อย = เปิดหน้ากรอกข้อมูลหัวข้อนั้น · หน้ากรอกมีแถบ "ประเด็น" และปุ่ม "แผนผังการสืบสวน" กลับมาหน้าแรก · ปุ่ม ถัดไป/ก่อนหน้า ไล่ตามลำดับการสืบสวน',
+          'ภาพ 3 มิติย้ายไปหน้าตารางนิติบุคคล (แผนที่ประเทศไทย)'] },
+        { title: 'รายบริษัท (ด่าน → หัวข้อย่อย)', items: ['แถบ 8 ด่านด้านบน · หัวข้อย่อยด้านซ้าย (เขียว ครบ · เหลือง กำลังทำ · เทา ยังไม่เริ่ม) · แต่ละหัวข้อมีวิธีตรวจและเอกสารที่ใช้',
+          'ผู้ถือหุ้น / กรรมการ / พยาน: ยังไม่มี = ฟอร์มเปิด · มีแล้ว = แถบสรุป กดแถบเพื่อแก้ในที่', 'ระบบคำนวณ % ต่างด้าว ตามทะเบียน · ตามพฤตินัย · เสียงโหวต และโอกาสผิดสดทุกครั้งที่กรอก',
+          'พิรุธแต่ละข้อ: ยังไม่ตรวจ / พบ / ไม่พบ + บันทึกพยานหลักฐาน · ข้อที่ระบบตรวจเองตั้งทับได้', 'ด่าน 7 พยานเอกสาร: กดชิปเพิ่มเอกสารที่ต้องขอจาก 9 หน่วยงาน',
+          'ด่าน 8: องค์ประกอบรายมาตรา ยืนยันทีละข้อ · ข้อมูลทุกหัวข้ออยู่ครบจนกด "บันทึก" (มีป้าย "ยังไม่บันทึก")'] },
+        { title: 'ข้อควรระวัง', items: ['ตัวเลขใช้คัดกรองและจัดลำดับงาน ไม่ใช่ข้อยุติทางกฎหมาย', 'รายการบัญชีท้ายตามคู่มือ DSI 2558 ต้องยืนยันกับฉบับปัจจุบัน'] }
+      ]
+    };
+    if (page === 'forms' || page === 'formEdit') return {
+      icon: 'fa-file-signature', title: 'แบบฟอร์มเอกสาร (ส.56)',
+      intro: 'กรอกเฉพาะช่อง ข้อความของแบบพิมพ์ตายตัว ได้ตัวอย่างกระดาษสดและไฟล์ Word ตรงแบบ',
+      sections: [
+        { title: 'แบบที่มี', items: ['ส.56-27 บันทึกการจับกุม (ผู้ต้องหาอายุ 18 ปีขึ้นไป)', 'ส.56-28 บันทึกการจับกุมผู้ต้องหาที่เป็นเด็กหรือเยาวชน (อายุยังไม่ถึง 18 ปี)',
+          'ส.56-29 บันทึกการตรวจค้น + ส.56-30 บัญชีทรัพย์', 'ส.56-31 บันทึกการตรวจค้นโดยไม่มีหมายค้น ม.92(4) + ส.56-32 บัญชีทรัพย์'] },
+        { title: 'กติกาที่ระบบตรวจ', items: ['ผู้ต้องหาเป็นเด็ก/เยาวชน ใช้ ส.56-28 เท่านั้น — ใช้ผิดแบบ ระบบไม่ออก Word ให้ (มีปุ่มเปลี่ยนแบบ ใช้ข้อมูลเดิม)',
+          'ค้นโดยไม่มีหมาย ม.92(4) ต้องมีครบทั้ง 2 ประการ: (1) มีพยานหลักฐานตามสมควรว่ามีของซุกซ่อนในที่รโหฐาน (2) เหตุฉุกเฉิน เนิ่นช้าแล้วจะถูกโยกย้าย/ซ่อนเร้น/ทำลาย — ติ๊กพร้อมเหตุผลทั้ง 2 ข้อ'] },
+        { title: 'ในคดี', items: ['เปิดจากหน้าออกรายงาน แถว "บันทึกการจับกุม" / "บันทึกการตรวจค้น" — ระบบดึงทีมคดี ผู้ต้องหา (จับกุมแล้ว/มีหมายจับ) สถานที่ ของกลาง จากบันทึกภาคสนาม', 'AI เรียบเรียงพฤติการณ์ / ผลการตรวจค้นจากข้อมูลคดีได้ ตรวจทุกครั้ง'] },
+        { title: 'ความเป็นส่วนตัว', items: ['แบบฟอร์มที่ไม่ผูกกับคดี เห็นเฉพาะคนสร้างและ Admin', 'แบบฟอร์มในคดี เห็นเฉพาะทีมคดี'] }
+      ]
+    };
+    if (page === 'interview') return {
+      icon: 'fa-microphone-lines', title: 'สอบปากคำ (คำให้การ)',
+      intro: 'บันทึกคำให้การผู้กล่าวหา พยาน ผู้ต้องหา ทุกคดี — แนวคำถามตามประเด็นการสอบสวน อัดเสียงให้ AI เติมถาม/ตอบ แก้ไขได้ แล้วออก Word แบบพิมพ์ตำรวจ',
+      sections: [
+        { title: 'วิธีใช้', ordered: true, items: ['กด "เริ่มสอบปากคำ" เลือกฐานะ ชื่อ และคดี/บริษัทที่ผูก (AI ใช้ข้อมูลคดีประกอบ)',
+          'ไม่มีตั้งต้น: พิมพ์เล่าเหตุการณ์หรือแนบเอกสาร → "AI วิเคราะห์เหตุการณ์" = สรุป + เสนอฐานความผิด + คำถามที่ปรับตามพฤติการณ์',
+          'ติ๊กฐานความผิดได้หลายฐาน (หลายกรรมหลายกระทง) แนวคำถามรวมในคำให้การเดียว',
+          'กด "เริ่มสอบปากคำ (ระบบฟังและจดอัตโนมัติ)" ครั้งเดียวแล้วคุยตามปกติ — ถ้อยคำขึ้นจอทันที AI เติมถาม/ตอบ (ข้าฯ) และเสนอคำถามนำถัดไปเรื่อย ๆ เสียงบันทึกเป็นหลักฐานอัตโนมัติ',
+          'กดหยุด → ตรวจ/แก้ทุกช่อง → บันทึก → Word (ส 56-4 / ส 56-5 ลงชื่อท้ายทุกหน้าตั้งแต่หน้า 2)'] },
+        { title: 'ระหว่างสอบ (รอบ 60)', items: ['แท็บ "สคริปต์การสนทนา": บทพูดตามลำดับ เปิดการสนทนา → ข้อมูลส่วนตัว → ให้เล่าเรื่อง → ประเด็นที่ต้องถาม → ปิดท้าย · ✓ เมื่อกรอกช่องนั้นแล้ว · กดเพื่อไปที่ช่อง · AI เรียบเรียงบทพูดให้เป็นธรรมชาติตามคดี',
+          'แผง "ข้อมูลการสอบปากคำ" บนหน้าแบบฟอร์ม: เปลี่ยนฐานะ (AI ปรับถ้อยคำถาม/ตอบเดิมให้) · ชื่อ · อายุ · ผู้สอบหลายคน (ชื่อ + ตำแหน่ง เรียงลำดับได้) · ผู้ร่วมฟัง (สหวิชาชีพ ทนาย ล่าม) — ทุกคนลงชื่อทุกหน้า',
+          'อายุต่ำกว่า 18 ปี = สอบปากคำเด็กอัตโนมัติ: บันทึกการปฏิบัติตาม ป.วิ.อ. ม.133 ทวิ (ผู้ต้องหา ม.134/1 134/2 134/3) + คำถามเรื่องสิทธิ ผู้ที่ไว้วางใจ และการคัดค้านผู้ร่วมฟัง — ตรวจกับตัวบทปัจจุบัน'] },
+        { title: 'กรอกแบบเอกสาร (รอบ 58)', items: ['แบบฟอร์มแสดงเป็นหน้ากระดาษที่จะพิมพ์ — คลิกช่องเส้นประแล้วพิมพ์ได้เลย (สลับ "แบบช่องกรอก" เดิมได้)',
+          'ช่องพื้นเหลือง = AI กรอกล่วงหน้าจากเหตุการณ์/เอกสารที่แนบตอนเริ่มสอบ — ตรวจทานก่อนพิมพ์',
+          'แก้ข้อความของแบบฟอร์ม: กด "แก้ข้อความแบบฟอร์ม" → คลิกข้อความสีน้ำเงิน → "ยืนยันแก้ไขเทมเพลต" เลือก เฉพาะครั้งนี้ / ตลอดไป · "รีเซ็ตข้อความเดิม" กลับเป็นแบบพิมพ์ได้เสมอ',
+          'แนวคำถาม: "ติ๊กทั้งหมด" → "ใส่ข้อที่ติ๊กในคำให้การ" ทีเดียว แล้วพิมพ์คำตอบเอง หรือสอบแบบสด AI เติมคำตอบลงข้อเดิม · ถามเรื่องนอกรายการผ่านไมค์ = เพิ่มเป็นข้อใหม่อัตโนมัติ'] },
+        { title: 'ไมค์ใช้ไม่ได้?', items: ['หน้าเว็บอยู่ในกรอบของ Google Apps Script ซึ่งบางเครื่องไม่อนุญาตไมค์ — ระบบเปิด "หน้าต่างไมค์" แยกให้ (อนุญาตป๊อปอัปและไมโครโฟนเมื่อเบราว์เซอร์ถาม)',
+          'ถอดเสียงทันทีใช้บริการรู้จำเสียงของ Chrome (ส่งเสียงไป Google) — ถ้าไม่ต้องการ ติ๊ก "ไม่ใช้ถอดเสียงทันที" ระบบจะส่งเสียงให้ AI ทุก 1 นาทีแทน',
+          'ใช้ Chrome หรือ Edge เวอร์ชันล่าสุด · ใช้ไมค์ภายนอกวางระหว่างผู้ถามกับผู้ตอบจะถอดได้แม่นขึ้น',
+          'โทรศัพท์: ระบบเปิดหน้าไมค์เป็นแท็บใหม่ → แตะ "เริ่มฟัง" แล้วอนุญาตไมโครโฟน · มือถือใช้ไมค์ได้ทีละอย่าง ระบบจึงอัดเสียงแล้วให้ AI ถอดทุก 1 นาที · iPhone ต้องเปิดแท็บไมค์ค้างไว้ · ใช้ Chrome/Safari ไม่ใช้เบราว์เซอร์ในแอป LINE/Facebook',
+          'ข้อความผิดพลาดบอกวิธีแก้: ไม่ได้อนุญาตไมค์ → เปิดสิทธิ์ในตั้งค่าเบราว์เซอร์/เครื่อง · ไมค์ถูกแอปอื่นใช้ → ปิดสาย/แอปอัดเสียงก่อน'] },
+        { title: 'แนวคำถามและข้อกฎหมาย', items: ['คลังประเด็นการสอบสวน 48 ฐานความผิด (ผู้กล่าวหา/ผู้ต้องหา/พยาน) จากเอกสาร "ประเด็น ถาม-ตอบ" + ชุดคดีนอมินีตามบทบาท',
+          'แท็บข้อกฎหมาย/ฎีกา: ค้นได้ กด "+ ใช้ในคำให้การนี้" เพื่อเก็บไว้ประกอบ (ไม่พิมพ์ใน Word) — ตรวจกับฐานข้อมูลศาลก่อนอ้างอิง'] },
+        { title: 'ข้อควรระวัง', items: ['AI ใช้เฉพาะสิ่งที่ได้ยิน ช่วงที่ฟังไม่ชัดจะแจ้งไว้ — ตรวจกับเสียงจริงทุกครั้ง', 'ไฟล์เสียงเก็บใน Drive ของระบบ (ไม่แชร์ลิงก์) เปิดได้เฉพาะผู้ที่เห็นคำให้การ',
+          'คำให้การที่ไม่ผูกคดี เห็นเฉพาะผู้สร้างและ Admin · ผูกคดี/บริษัท = ผู้ที่เห็นคดี/บริษัทนั้น'] }
+      ]
+    };
+    if (page === 'intake') return {
+      icon: 'fa-file-import', title: 'นำเข้าข้อมูลคดี',
+      intro: 'ตั้งต้นคดีจากข้อมูลที่มีอยู่ ไม่ต้องพิมพ์ใหม่: คำร้องทุกข์ บันทึกประจำวัน ภาพสแกน/ถ่ายภาพ สลิป แชต หรือคำให้การผู้มาแจ้งที่สอบไว้ในเมนูสอบปากคำ',
+      sections: [
+        { title: 'วิธีใช้', ordered: true, items: ['เลือกหมวด (หรือให้ AI เลือก) แล้วใส่ข้อมูลอย่างใดอย่างหนึ่งหรือหลายอย่างพร้อมกัน: ข้อความ · ภาพ/PDF · คำให้การในระบบ',
+          'กด "ให้ AI อ่านและเติมข้อมูลคดี" — ได้ชื่อคดี เหตุโดยย่อ ฐานความผิด ปจว. บุคคล บัญชี เบอร์ URL',
+          'ตรวจ/แก้ทุกช่อง (เพิ่ม/ลบบุคคลและบัญชีได้) แล้วกด "สร้างคดี"',
+          'ระบบสร้างคดี + บุคคล + บัญชี + ลง ปจว. + ผูกคำให้การ แล้วเปิดคดีให้ (คดีนอมินี = เพิ่มนิติบุคคลที่ตรวจสอบ แล้วเปิดคดีจากหน้าบริษัท)'] },
+        { title: 'เริ่มจากสอบปากคำ', text: 'เมนูสอบปากคำ → สอบผู้มาแจ้ง/ผู้เสียหาย → บันทึก → "ตั้งต้นคดีจากคำให้การนี้" ระบบอ่านคำให้การและเปิดหน้านี้ให้ทันที' },
+        { title: 'ข้อควรระวัง', items: ['AI อาจอ่านชื่อ เลขบัญชี จำนวนเงินผิด — ตรวจกับต้นฉบับทุกครั้ง', 'ไฟล์ไม่ถูกเก็บในระบบ (อ่านแล้วทิ้ง) — แนบเอกสารจริงในหน้าเอกสารคดีภายหลัง'] }
+      ]
+    };
+    if (page === 'endorse') return {
+      icon: 'fa-pen-nib', title: 'เกษียนหนังสือ',
+      intro: 'เกษียนหนังสือที่ได้รับจากผู้อื่นได้ทันที ไม่ต้องร่างเอกสาร — พิมพ์ข้อความเกษียนลงในที่ว่างของหนังสือเดิม',
+      sections: [
+        { title: 'วิธีใช้', ordered: true, items: ['เลือก/ลากไฟล์ PDF หรือภาพหนังสือที่ได้รับ', 'เลือกฐานะ (ผู้สรุปเรื่อง / ผู้เสนอความเห็น / ผู้บังคับบัญชาสั่งการ) แล้วกด "เพิ่มการเกษียน"',
+          'กด "AI เขียนตามเนื้อหา" ให้ AI อ่านหนังสือแล้วเขียนการเกษียนให้ (งานที่มอบจริง) หรือพิมพ์เอง — คลิกข้อความในกล่องบนหน้าหนังสือเพื่อแก้ได้',
+          'ระบบวางกล่องในที่ว่างให้อัตโนมัติ (ระดับแรกซ้ายล่าง) ไม่ทับตัวอักษรเดิม — ลากที่จับมุมกล่องเพื่อย้ายได้',
+          '"พิมพ์ทับเอกสารเดิม" = พิมพ์เฉพาะข้อความเกษียน ใส่หนังสือฉบับจริงในถาดกระดาษ (ตั้งขนาด 100% ไม่มีระยะขอบ) · หรือ "ดาวน์โหลด PDF พร้อมเกษียน"'] },
+        { title: 'ข้อควรระวัง', items: ['ไฟล์ไม่ถูกเก็บในระบบ การเกษียนจำไว้ในเครื่องนี้ — เปิดไฟล์เดิมอีกครั้งแล้วแก้ต่อได้', 'AI อ่านภาพหนังสือ ตรวจชื่อ ตัวเลข และงานที่มอบก่อนพิมพ์ทุกครั้ง',
+          'ทดลองพิมพ์ทับบนกระดาษเปล่าก่อน เพื่อตรวจตำแหน่งของเครื่องพิมพ์'] }
+      ]
+    };
+    if (page === 'convert') return {
+      icon: 'fa-file-word', title: 'สร้าง / แปลงเอกสาร',
+      intro: 'สร้างหรือแปลงเอกสารราชการ (บันทึกข้อความ หนังสือภายนอก แบบพิมพ์งานสอบสวน และรายงานการสืบสวน) ไม่ผูกกับคดี — เริ่มได้ 3 ทาง แล้วแก้ในตัวแก้เดียวกัน',
+      sections: [
+        { title: 'วิธีใช้', ordered: true, items: ['เลือกทางเข้าด้านบน: "จากไฟล์ / ข้อความ" · "คลังแบบฟอร์ม" · "ให้ AI ร่าง"',
+          'จากไฟล์ / ข้อความ: เลือก "แปลงเป็น" (อัตโนมัติ / บันทึกข้อความ / หนังสือภายนอก / รายงานการสืบสวน / แม่แบบอื่นในคลัง — AI จัดลงช่อง) แล้วลากไฟล์ Word / PDF / ภาพ หรือวางข้อความ',
+          'คลังแบบฟอร์ม: ค้นหาหรือกรองหมวด → "ดูตัวอย่าง" (ข้อมูลสมมติ) → "สร้างเอกสารจากแบบฟอร์มนี้" → กรอกช่องด้านซ้าย ดูกระดาษจริงด้านขวา',
+          'ให้ AI ร่าง: พิมพ์คำสั่งหรือข้อเท็จจริง เลือกประเภทเอกสาร (หรือให้ระบบเลือกจากคำสั่ง) → AI ร่างตามโครงของแบบฟอร์มในคลัง ช่องที่ไม่มีข้อมูลเว้นว่างไว้ · เลือก "บันทึกข้อความทั่วไป" = เรียบเรียงลงบันทึกข้อความ',
+          'แถบคำสั่งเดียวทุกเอกสาร: "บันทึก" · "ส่งออก ▾" (Word · PDF · คัดลอกข้อความ) · เลข ไทย | อารบิก · "⋯" คำสั่งอื่น (มือถือ: แถบติดด้านบนขณะเลื่อน)'] },
+        { title: 'รูปแบบที่ได้', items: ['บันทึกข้อความ: ตราครุฑ 1.5 ซม. A4 TH SarabunPSK ระยะตามแบบฟอร์มจริง ลำดับหัวข้อ 1. → 1.1 → 1.1.1 → 1)',
+          'หนังสือภายนอก: ครุฑ 3 ซม. · ที่/ส่วนราชการตรงแนวเท้าครุฑ · วันที่ตรงเท้าขวา · คำลงท้ายแนวกึ่งกลางครุฑ · ลงชื่อ/ตำแหน่ง/ส่วนราชการเจ้าของเรื่องเว้น 3 บรรทัด · เลขไทย · เลขหน้าตั้งแต่หน้า 2',
+          '"จำหัวหนังสือนี้" ใช้ร่วมกับหน้าเอกสารที่ร่างของคดีนอมินี'] },
+        { title: 'ข้อควรระวัง', items: ['PDF / ภาพ ใช้ AI ถอดข้อความ ตรวจตัวเลข เลขบัญชี และชื่อกับต้นฉบับทุกครั้ง', 'ไฟล์ .doc แบบเก่า ให้บันทึกเป็น .docx ก่อน',
+          'ภาพ / ตาราง ในไฟล์ต้นฉบับไม่ถูกนำมาด้วย', 'ตัวอย่างบนจออาจต่างจาก Word เล็กน้อย (ฟอนต์) — ไฟล์ Word คือฉบับจริง'] }
+      ]
+    };
+    if (page === 'cases') return {
+      icon: 'fa-house', title: 'หน้าแรก: คดีทั้งหมด',
+      intro: 'ศูนย์รวมคดีและเคสทั้งหมดของทีมในหน้าเดียว แยก 3 หมวดใหญ่: คดีอาญาทั่วไป · คดีเว็บพนัน · คดีนอมินี (คนต่างด้าวประกอบธุรกิจ)',
+      sections: [
+        { title: 'วิธีใช้', ordered: true, items: ['เมนูซ้าย "คดีทั้งหมด" (กดลูกศรเพื่อหุบ/ขยาย) หรือชิป "หมวดคดี" = ดูทีละหมวด หรือทุกหมวด (แต่ละหมวดมีตารางของตัวเอง) · คดีนอมินี · แผนที่ = หน้านิติบุคคลพร้อมแผนที่เดิม', 'พิมพ์ค้นหาได้ทั้งชื่อคดี/เว็บ URL เลขคดี ประเภท และชื่อคน · ชิปสถานะ = กรองสถานะ',
+          'กดหัวตารางเพื่อเรียง · ช่องกรองใต้หัวตารางใช้เลือกประเภท/ด่าน/หัวหน้าคดี', 'คลิกแถวเพื่อเปิดคดี · ปุ่มดินสอ = แก้ไข · ถังขยะ = ลบ (Admin)',
+          'หมวดนอมินี: แสดงนิติบุคคลที่กำลังตรวจสอบ (ยังไม่เปิดคดี) ด้วย — คลิกเพื่อไปหน้าบริษัท · ปุ่ม "แผนที่นิติบุคคล" เปิดแผนที่ประเทศไทย'] },
+        { title: 'เพิ่มคดีใหม่', text: 'กด "เพิ่มคดีใหม่" แล้วเลือกหมวด: อาญาทั่วไป (เริ่มจากสอบปากคำผู้มาแจ้ง) · เว็บพนัน (ตรวจเว็บ/ล่อเล่น) · นอมินี (เพิ่มนิติบุคคลที่ตรวจสอบก่อน) — ระบบสร้างด่านและภารกิจตามหมวดให้ทันที' },
+        { title: 'ความหมายในตาราง', legend: [['gl-bar', 'แถบความคืบหน้า', 'งานที่เสร็จ / งานทั้งหมดของคดี'], ['qs-over', 'ตัวเลขสีแดง', 'จำนวนงานที่เกินกำหนด']] }
+      ]
+    };
+    if (page === 'dashboard') return {
+      icon: 'fa-list-check', title: 'งานของฉัน · ติดตามงาน',
+      intro: 'งานที่ค้างของคุณ (Admin เห็นของทุกคน) เรียงตามความเร่งด่วน',
+      sections: [{ title: 'สีความเร่งด่วน', legend: [['qs-over', 'เกินกำหนด', ''], ['qs-violet', 'ติดเงื่อนไข', ''], ['qs-active', 'ใกล้ครบกำหนด (≤3 วัน)', ''], ['qs-todo', 'ปกติ', '']] },
+        { title: 'เคล็ดลับ', items: ['แตะงานเพื่อไปหน้ากรอกข้อมูลของงานนั้นในคดีทันที', 'Admin: กดแถบกราฟเพื่อดูงานของคนนั้น/ขั้นนั้น'] }]
+    };
+    if (page === 'users') return { icon: 'fa-users', title: 'ผู้ใช้', intro: 'อนุมัติผู้สมัครหลังยืนยันว่าเป็นทีมงานจริง ระงับผู้ใช้ที่ย้ายออก', sections: [] };
+    if (page === 'caseForm') return wizardGuide(Shell.wizardStep);
+    return null;
+  }
+
+  function wizardGuide(step) {
+    const g = {
+      1: { title: 'หน้า 1: ข้อมูลเว็บไซต์', intro: 'ใส่ชื่อเว็บหลักเป็นชื่อคดี และ URL ทุกโดเมนที่พบ (รวมเว็บสำรอง/มิเรอร์)',
+        sections: [{ title: 'ตัวอย่าง', items: ['ชื่อคดี: hdk7.com', 'URL: https://hdk7.com · https://hdk.com (บรรทัดละ 1)'] },
+          { title: 'ทำไมต้องใส่ URL ครบ', text: 'ระบบใช้ URL ร่างรายงาน ตรวจ WHOIS และจับคู่เอกสารที่อัปโหลด' }] },
+      2: { title: 'หน้า 2: ที่มาของเรื่อง', intro: 'ระบุว่าเรื่องมาจากไหน ใช้เขียน "1. เรื่องเดิม" ในรายงานสืบสวน',
+        sections: [{ title: 'รายละเอียดที่มา ควรมี', items: ['เลขที่หนังสือสั่งการ / เลขรับเรื่องร้องเรียน', 'ลงวันที่', 'หน่วยที่ส่งต่อเรื่อง (ถ้ามี)'] }] },
+      3: { title: 'หน้า 3: ทีมงานและกำหนดเวลา', intro: 'หัวหน้าคดีมอบหมายงานได้ ทีมงานเห็นข้อมูลสายลับและเอกสารของคดีนี้',
+        sections: [{ title: 'หมายเหตุ', items: ['เลือกเฉพาะผู้ที่ทำคดีนี้จริง (ข้อมูลสายลับเห็นได้เฉพาะทีม)', 'กำหนดเสร็จใช้คำนวณงานที่ใกล้/เกินกำหนด', 'ความยาก 1–5 ดาว ใช้จัดลำดับงานของทีม'] }] }
+    }[step];
+    return Object.assign({ icon: 'fa-folder-plus' }, g);
+  }
+
+  /* ================= เมนูซ้าย + ตำแหน่ง (breadcrumb) ================= */
+  // รอบ 65: กลุ่มเมนูในแถบข้าง (เอกสาร) หุบ/ขยายได้ — จำไว้ในเครื่อง · หน้าที่เปิดอยู่ในกลุ่มที่หุบ = ไฮไลต์หัวกลุ่ม
+  function toggleSbGroup(key, open) {
+    const g = document.querySelector('.sb-sub[data-sub="' + key + '"]');
+    if (!g) return;
+    const show = open === undefined ? g.classList.contains('is-closed') : open;
+    g.classList.toggle('is-closed', !show);
+    g.querySelector('.sb-parent').setAttribute('aria-expanded', String(show));
+    UiPrefs['sbGroup_' + key] = show ? 'open' : 'closed';
+    saveUiPrefs();
+  }
+  function renderShellNav() {
+    const page = AppNav.page;
+    const navKey = page === 'caseForm' || page === 'intake' ? 'cases' : page === 'company' ? 'companies' : page;
+    // รอบ 67: เมนูหมวดคดี (data-cat) ไฮไลต์ตามหมวดที่เลือกอยู่
+    document.querySelectorAll('.sb-item[data-nav]').forEach(item => {
+      const on = page !== 'caseDetail' && ((item.dataset.nav === navKey && (item.dataset.cat === undefined || item.dataset.cat === (Shell.caseCat || ''))) ||
+        (navKey === 'cases' && !!item.dataset.catAlias && item.dataset.catAlias === Shell.caseCat));
+      item.classList.toggle('is-active', on);
+      if (on) item.setAttribute('aria-current', 'page'); else item.removeAttribute('aria-current');
+    });
+    document.querySelectorAll('.sb-sub[data-sub]').forEach(g => {
+      const closed = UiPrefs['sbGroup_' + g.dataset.sub] === 'closed';
+      g.classList.toggle('is-closed', closed);
+      g.querySelector('.sb-parent').setAttribute('aria-expanded', String(!closed));
+      const childOn = !!g.querySelector('.sb-item.is-active') || (page === 'caseDetail' && g.dataset.sub === 'cases');
+      g.querySelector('.sb-parent').classList.toggle('has-active', childOn);
+    });
+    renderSbCaseCounts();
+    renderSidebarCase();
+    renderCrumbs();
+    renderMobileDock();
+    if (window.matchMedia('(max-width: 991.98px)').matches) toggleSidebar(false);
+  }
+
+  function caseView() {
+    if (AppNav.page !== 'caseDetail') return '';
+    if (Cases.tab === 'stage' || (Cases.tab === 'accounts' && Cases.stage === 'ST04')) return 'stage:' + Cases.stage;
+    return Cases.tab;   // register | letters | report | docs | places | persons
+  }
+
+  function renderSidebarCase() {
+    const box = document.getElementById('sbCase');
+    const d = Cases.detail;
+    const show = AppNav.page === 'caseDetail' && d && d.caseData.caseId === AppNav.caseId;
+    box.classList.toggle('d-none', !show);
+    if (!show) return box.replaceChildren();
+    const c = d.caseData;
+    const view = caseView();
+    const card = el('div', 'sb-case-card');
+    const pct = d.progress ? d.progress.percent : 0;
+    card.append(el('div', 'sb-case-id', c.caseId + ' · ' + c.status), el('div', 'sb-case-name', c.caseName));
+    const bar = el('div', 'sb-mini-bar');
+    const fill = el('span');
+    fill.style.width = pct + '%';
+    bar.append(fill);
+    card.append(bar, el('div', 'sb-case-pct', pct + '% · เสร็จ ' + (d.progress ? d.progress.done + '/' + d.progress.total : '0/0') + ' งาน'));
+    const items = [card];
+    const item = (key, icon, label, badge, extraCls, onClick) => {
+      const btn = el('button', 'sb-item' + (view === key ? ' is-active' : '') + (extraCls ? ' ' + extraCls : ''));
+      btn.type = 'button';
+      if (view === key) btn.setAttribute('aria-current', 'page');
+      btn.title = label;
+      btn.append(el('i', 'fas ' + icon), el('span', 'sb-label', label));
+      if (badge) btn.append(badge);
+      btn.addEventListener('click', onClick);
+      return btn;
+    };
+    items.push(item('overview', 'fa-gauge-high', 'ภาพรวมคดี', null, '', () => goCase('overview')));
+    items.push(el('div', 'sb-label-row', 'ขั้นตอนการทำคดี'));
+    caseStages().forEach((s, i) => {
+      const st = stageStats(s.code);
+      const badge = el('span', 'sb-count qs-' + st.state, st.total ? st.done + '/' + st.total : '–');
+      const info = STAGE_INFO[s.code] || { icon: 'fa-circle-dot', short: s.name };
+      const btn = item('stage:' + s.code, info.icon, (i + 1) + '. ' + info.short, badge, 'sb-stage st-' + st.state, () => goCase('stage', { stage: s.code }));
+      btn.title = s.code + ' ' + s.name + ' — ' + STATE_META[st.state].label + (st.total ? ' ' + st.done + '/' + st.total : '');
+      if (st.overdue) btn.append(el('span', 'sb-dot-over', ''));
+      items.push(btn);
+    });
+    if (otherTasks().length) {
+      const st = stageStats('');
+      items.push(item('stage:', 'fa-ellipsis', 'งานอื่นๆ', el('span', 'sb-count qs-' + st.state, st.done + '/' + st.total), '', () => goCase('stage', { stage: '' })));
+    }
+    items.push(el('div', 'sb-label-row', 'ข้อมูลคดี'));
+    if (d.canSeeBait !== false) {
+      items.push(item('letters', 'fa-envelope-open-text', 'หนังสือขอข้อมูล', null, '', () => goCase('letters')));
+    }
+    items.push(item('report', 'fa-file-export', 'ออกรายงาน', null, 'sb-report', () => goCase('report')));
+    // สถานที่ / บุคคล ย้ายไปอยู่ในด่าน 5 (บุคคล/สถานที่)
+    items.push(item('docs', 'fa-folder-tree', 'เอกสารคดี', null, '', () => goCase('docs')));
+    if (d.canSeeBait !== false) items.push(item('field', 'fa-person-walking-arrow-right', 'ปฏิบัติการภาคสนาม', null, '', () => goCase('field')));
+    box.replaceChildren(...items);
+  }
+
+  // มือถือ: ทางลัด 5 ปุ่ม — ในคดี: ภาพรวม / ด่านปัจจุบัน / ภาคสนาม / รายงาน / เมนู · นอกคดี: หน้าแรก / งานของฉัน / เมนู
+  function renderMobileDock() {
+    const dock = document.getElementById('mDock');
+    if (!dock) return;
+    const btn = (icon, label, on, onClick, badge) => {
+      const b = el('button', 'm-dock-btn' + (on ? ' is-on' : ''));
+      b.type = 'button';
+      b.append(el('i', 'fas ' + icon), el('span', '', label));
+      if (badge) b.append(el('span', 'm-dock-badge', badge));
+      if (on) b.setAttribute('aria-current', 'page');
+      b.addEventListener('click', onClick);
+      return b;
+    };
+    const items = [];
+    const inCase = AppNav.page === 'caseDetail' && Cases.detail;
+    if (inCase) {
+      const view = caseView();
+      const current = caseStages().find(s => { const st = stageStats(s.code); return st.total && st.state !== 'done'; });
+      const code = current ? current.code : (caseStages()[0] || {}).code;
+      const st = code ? stageStats(code) : null;
+      items.push(btn('fa-gauge-high', 'ภาพรวม', view === 'overview', () => goCase('overview')),
+        btn((STAGE_INFO[code] || {}).icon || 'fa-flag', view.indexOf('stage:') === 0 ? 'ด่านนี้' : 'ด่านปัจจุบัน', view.indexOf('stage:') === 0, () => goCase('stage', { stage: view.indexOf('stage:') === 0 ? Cases.stage : code }), st && st.total ? st.done + '/' + st.total : ''),
+        btn('fa-person-walking-arrow-right', 'ภาคสนาม', view === 'field', () => goCase('field')),
+        btn('fa-file-export', 'รายงาน', view === 'report', () => goCase('report')));
+    } else {
+      items.push(btn('fa-house', 'หน้าแรก', AppNav.page === 'cases', () => showPage('cases')),
+        btn('fa-list-check', 'งานของฉัน', AppNav.page === 'dashboard', () => showPage('dashboard')));
+    }
+    items.push(btn('fa-bars', 'เมนู', false, () => toggleSidebar(true)));
+    dock.replaceChildren(...items);
+    document.body.classList.toggle('has-dock', true);
+  }
+
+  function renderCrumbs() {
+    const nav = document.getElementById('crumbs');
+    const parts = [];
+    const crumb = (label, onClick) => {
+      if (!onClick) return el('span', 'crumb is-current', label);
+      const b = el('button', 'crumb', label);
+      b.type = 'button';
+      b.addEventListener('click', onClick);
+      return b;
+    };
+    const sep = () => el('i', 'fas fa-chevron-right crumb-sep');
+    const page = AppNav.page;
+    const catOf = key => CASE_CATS.find(c => c.key === key);
+    if (page === 'cases') {
+      if (catOf(Shell.caseCat)) parts.push(crumb('หน้าแรก', () => showCaseCat('')), sep(), crumb(catOf(Shell.caseCat).label));
+      else parts.push(crumb('หน้าแรก'));
+    }
+    else if (page === 'dashboard') parts.push(crumb('หน้าแรก', () => showPage('cases')), sep(), crumb('งานของฉัน'));
+    else if (page === 'users') parts.push(crumb('หน้าแรก', () => showPage('cases')), sep(), crumb('ผู้ใช้'));
+    else if (page === 'convert') parts.push(crumb('หน้าแรก', () => showPage('cases')), sep(), crumb('สร้าง / แปลงเอกสาร'));
+    else if (page === 'endorse') parts.push(crumb('หน้าแรก', () => showPage('cases')), sep(), crumb('เกษียนหนังสือ'));
+    else if (page === 'intake') parts.push(crumb('หน้าแรก', () => showPage('cases')), sep(), crumb('นำเข้าข้อมูลคดี'));
+    else if (page === 'interview') parts.push(crumb('หน้าแรก', () => showPage('cases')), sep(), crumb('สอบปากคำ', () => { if (Iv.rec) ivBack(); }),
+      ...(Iv.rec ? [sep(), crumb((Iv.rec.data.person && Iv.rec.data.person.name) || 'คำให้การใหม่')] : []));
+    else if (page === 'forms') parts.push(crumb('หน้าแรก', () => showPage('cases')), sep(), crumb('แบบฟอร์มเอกสาร'));
+    else if (page === 'unit') parts.push(crumb('หน้าแรก', () => showPage('cases')), sep(), crumb('กองของฉัน'));
+    else if (page === 'companies') parts.push(crumb('หน้าแรก', () => showPage('cases')), sep(), crumb('นิติบุคคลที่ตรวจสอบ'));
+    else if (page === 'company') parts.push(crumb('หน้าแรก', () => showPage('cases')), sep(), crumb('นิติบุคคลที่ตรวจสอบ', backToCompanies), sep(),
+      crumb((Co.doc && Co.doc.name) || (Co.focus && Co.focus.companyId) || 'เพิ่มบริษัท'));
+    else if (page === 'formEdit') {
+      const fd = FormEd.doc;
+      parts.push(crumb('หน้าแรก', () => showPage('cases')), sep());
+      if (fd && fd.caseId && fd.caseId === AppNav.caseId) parts.push(crumb(fd.caseName || fd.caseId, formBack), sep());
+      else parts.push(crumb('แบบฟอร์มเอกสาร', formBack), sep());
+      parts.push(crumb(fd ? FORM_TYPES[fd.formType].code : 'แบบฟอร์ม'));
+    }
+    else if (page === 'caseForm') parts.push(crumb('หน้าแรก', () => showPage('cases')), sep(), crumb(Cases.editingCaseId ? 'แก้ไขคดี ' + Cases.editingCaseId : 'เพิ่มคดีใหม่'));
+    else if (page === 'caseDetail') {
+      const name = Cases.detail && Cases.detail.caseData.caseId === AppNav.caseId ? Cases.detail.caseData.caseName : AppNav.caseId;
+      parts.push(crumb('หน้าแรก', () => showCaseCat('')), sep());
+      const cc = Cases.detail && Cases.detail.caseData.caseId === AppNav.caseId ? catOf(caseCat(Cases.detail.caseData)) : null;
+      if (cc) parts.push(crumb(cc.label, () => showCaseCat(cc.key)), sep());
+      const view = caseView();
+      if (view === 'overview') parts.push(crumb(name));
+      else {
+        parts.push(crumb(name, () => goCase('overview')), sep());
+        const label = view.indexOf('stage:') === 0 ? stageLabel(Cases.stage) : ({ report: 'ออกรายงาน', docs: 'เอกสารคดี', places: 'สถานที่', persons: 'บุคคล', register: 'ทะเบียนบัญชี', letters: 'หนังสือขอข้อมูล', field: 'ปฏิบัติการภาคสนาม' })[view] || view;
+        parts.push(crumb(label));
+      }
+    }
+    const panel = topPanelTitle();
+    if (panel) {
+      if (parts.length && parts[parts.length - 1].classList.contains('is-current')) {
+        const last = parts.pop();
+        parts.push(crumb(last.textContent, () => closeAllPanels()));
+      }
+      parts.push(sep(), crumb(truncate(panel, 48)));
+    }
+    nav.replaceChildren(...parts);
+  }
+
+  /* ================= ข้อมูลขั้นตอน ================= */
+  // ด่านที่แสดงรวมกันในหน้าเว็บ: สืบสถานที่ (ST06) อยู่ในด่านบุคคล/นิติบุคคล (ST05)
+  const STAGE_MERGE = { ST06: 'ST05' };
+  function stageOf(code) { return STAGE_MERGE[code] || code || ''; }
+
+  function caseStages() {
+    const nom = isNomineeCase();
+    return ((Cases.lookups && Cases.lookups.stages) || []).filter(s => !STAGE_MERGE[s.code] && !(nom && NOM_HIDDEN_STAGES.includes(s.code)));
+  }
+
+  // ชื่อสั้นของขั้น เช่น "4. เส้นทางการเงิน"
+  function stageShort(code) {
+    if (!code) return '-';
+    code = stageOf(code);
+    const i = caseStages().findIndex(x => x.code === code);
+    const s = caseStages()[i];
+    return (i >= 0 ? (i + 1) + '. ' : '') + ((STAGE_INFO[code] || {}).short || (s ? s.name : code));
+  }
+
+  function stageLabel(code) {
+    if (!code) return 'งานอื่นๆ';
+    code = stageOf(code);
+    const s = caseStages().find(x => x.code === code);
+    const i = caseStages().findIndex(x => x.code === code);
+    return (i >= 0 ? (i + 1) + '. ' : '') + ((STAGE_INFO[code] || {}).title || (s ? s.name : code));
+  }
+
+  function otherTasks() {
+    if (!Cases.detail) return [];
+    const codes = caseStages().map(s => s.code);
+    return Cases.detail.tasks.filter(t => !codes.includes(stageOf(t.stageCode)));
+  }
+
+  // งานที่ระบบแตกเป็นรายจุด/รายคน (อาจมีเป็นร้อย) -> รวมเป็นหัวข้อย่อยเดียว แสดงรายการเป็นตารางข้างใน
+  // host = งานตามคู่มือที่เป็นเรื่องเดียวกัน (มีในด่านนั้น = รวมเข้าไปในงานนั้น / ไม่มี = สร้างหัวข้อรวม)
+  const TASK_GROUPS = [
+    { key: 'cnv', prefix: 'CNV:', host: 'P02', name: 'เก็บข้อมูลจุดถอนเงิน / จุดเปลี่ยนสภาพเงิน', unit: 'จุด' },
+    { key: 'fldpl', prefix: 'FLD:PL-', host: '', name: 'ลงพื้นที่ตรวจสอบสถานที่', unit: 'แห่ง' },
+    { key: 'fldps', prefix: 'FLD:PS-', host: '', name: 'ลงพื้นที่สืบสวนบุคคล / นิติบุคคล', unit: 'ราย' }
+  ];
+
+  // ด่านที่รวมงานในคู่มือเป็นหัวข้อใหญ่ไม่กี่หัวข้อ (ลดความซับซ้อน) — งานจริงยังอยู่ครบ ดู/ทำได้ในหน้าหัวข้อ
+  const STAGE_SECTIONS = {
+    ST05: [
+      { key: 'persons', name: 'บุคคล / นิติบุคคล', icon: 'fa-user-group', codes: ['M02', 'P01', 'RP1', 'P04'], groupKeys: ['fldps'],
+        guide: 'ตารางบุคคลของคดี: กรอกเลขบัตร ที่อยู่ เบอร์ พฤติการณ์ ผูกบัญชี · ตรวจนิติบุคคล (DBD) · หมายจับ → ปุ่ม "ทำต่อ" พาไปรายงาน/คำร้องที่ต้องทำต่อ' },
+      { key: 'places', name: 'สถานที่', icon: 'fa-map-location-dot', codes: ['P02', 'L01', 'L02', 'RL1'], groupKeys: ['cnv', 'fldpl'],
+        guide: 'ตารางสถานที่ของคดี: จุดกดเงิน/สาขา ที่พัก/ที่ทำการ · ข้อมูลพิสูจน์สถานที่ ภาพสถานที่ แผนที่สังเขป (แนบในฟอร์มของแต่ละสถานที่) · สั่งลงพื้นที่ → ปุ่ม "ทำต่อ" พาไปรายงานพิสูจน์สถานที่ / ขอหมายค้น' }
+    ]
+  };
+
+  function sectionStatus(members) {
+    const live = members.filter(m => m.status !== 'ยกเลิก');
+    const done = live.filter(m => m.status === 'เสร็จสิ้น').length;
+    if (live.length && done === live.length) return 'เสร็จสิ้น';
+    if (live.some(m => m.status === 'กำลังดำเนินการ') || done) return 'กำลังดำเนินการ';
+    if (live.length && live.every(m => m.status === 'รอขั้นก่อนหน้า')) return 'รอขั้นก่อนหน้า';
+    return 'รอดำเนินการ';
+  }
+
+  function taskGroupOf(t) {
+    const code = t.playbookCode || '';
+    return TASK_GROUPS.find(g => code.indexOf(g.prefix) === 0) || null;
+  }
+
+  function stageTasks(code) {
+    if (!Cases.detail) return [];
+    const list = (code ? Cases.detail.tasks.filter(t => stageOf(t.stageCode) === code) : otherTasks())
+      .slice().sort((a, b) => (a.playbookOrder || 999) - (b.playbookOrder || 999) || a.taskId.localeCompare(b.taskId));
+    const out = [];
+    const groups = {};
+    list.forEach(t => {
+      delete t.groupMembers;
+      delete t.group;
+      const g = taskGroupOf(t);
+      if (!g) return out.push(t);
+      if (t.status === 'ยกเลิก') return;
+      (groups[g.key] = groups[g.key] || { g: g, members: [] }).members.push(t);
+    });
+    Object.keys(groups).forEach(k => {
+      const { g, members } = groups[k];
+      const host = g.host && out.find(t => t.playbookCode === g.host && t.status !== 'ยกเลิก');
+      if (host) { host.group = g; host.groupMembers = members; return; }
+      const done = members.filter(m => m.status === 'เสร็จสิ้น').length;
+      const moving = members.some(m => m.status === 'กำลังดำเนินการ');
+      out.push({
+        taskId: 'GRP:' + code + ':' + g.key, isGroup: true, group: g, groupMembers: members, stageCode: code, playbookCode: '',
+        taskName: g.name + ' (' + members.length + ' ' + g.unit + ')',
+        status: done === members.length ? 'เสร็จสิ้น' : moving || done ? 'กำลังดำเนินการ' : 'รอดำเนินการ',
+        isPending: done < members.length, urgency: members.some(m => m.isPending && m.urgency === 'overdue') ? 'overdue' : 'normal',
+        playbookOrder: Math.min.apply(null, members.map(m => m.playbookOrder || 999)), assigneeName: 'หลายคน (ดูในตาราง)',
+        guide: 'รวมทุกรายการที่สั่งการไว้ในหัวข้อเดียว — ดู/เปลี่ยนสถานะ/เปิดรายละเอียดแต่ละรายการได้ในตาราง (ค้นหา กรอง เรียงได้)'
+      });
+    });
+    const sections = STAGE_SECTIONS[code];
+    if (!sections) return out;
+    // รวมงานของด่านเป็นหัวข้อใหญ่ (งานที่ไม่อยู่ในหัวข้อใด เช่น งานที่เพิ่มเอง = แสดงแยกตามเดิม)
+    const used = new Set();
+    const result = [];
+    sections.forEach(sec => {
+      const members = out.filter(t => (t.isGroup ? sec.groupKeys.includes(t.group.key) : sec.codes.includes(t.playbookCode)));
+      members.forEach(t => used.add(t));
+      const live = members.filter(t => t.status !== 'ยกเลิก');
+      const all = [].concat(...live.map(t => (t.groupMembers ? [t].concat(t.groupMembers) : [t])));
+      result.push({
+        taskId: 'SEC:' + code + ':' + sec.key, isSection: true, section: sec, sectionTasks: live, stageCode: code, playbookCode: '',
+        taskName: sec.name, status: live.length ? sectionStatus(live) : 'รอดำเนินการ', isPending: live.some(t => t.status !== 'เสร็จสิ้น'),
+        urgency: all.some(m => m.isPending && m.urgency === 'overdue') ? 'overdue' : 'normal',
+        playbookOrder: live.length ? Math.min.apply(null, live.map(t => t.playbookOrder || 999)) : 999, assigneeName: 'ทีมคดี', guide: sec.guide
+      });
+    });
+    out.filter(t => !used.has(t)).forEach(t => result.push(t));
+    return result.sort((a, b) => (a.playbookOrder || 999) - (b.playbookOrder || 999));
+  }
+
+  // หัวข้อที่มีงานนี้อยู่ข้างใน (เปิดงานในด่านที่รวมหัวข้อ = เปิดหัวข้อนั้น)
+  function sectionOfTask(tasks, taskId) {
+    return tasks.find(t => t.isSection && t.sectionTasks.some(m => m.taskId === taskId || (m.groupMembers || []).some(x => x.taskId === taskId))) || null;
+  }
+
+  // ป้ายใต้กล่อง: งานที่รวมรายการไว้ = เสร็จ X/N จุด
+  function groupBadge(t) {
+    if (t.isSection) return 'เสร็จ ' + t.sectionTasks.filter(m => m.status === 'เสร็จสิ้น').length + '/' + t.sectionTasks.length + ' งาน';
+    if (!t.groupMembers || !t.groupMembers.length) return '';
+    return 'เสร็จ ' + t.groupMembers.filter(m => m.status === 'เสร็จสิ้น').length + '/' + t.groupMembers.length + ' ' + t.group.unit;
+  }
+
+  function taskState(t) {
+    if (t.status === 'เสร็จสิ้น') return 'done';
+    if (t.status === 'ยกเลิก') return 'cancel';
+    if (t.status === 'รอขั้นก่อนหน้า') return 'locked';
+    const ev = ((Cases.detail.stepEvidence || {})[t.playbookCode] || {}).lines || [];
+    if (t.status === 'กำลังดำเนินการ' || ev.length) return 'active';
+    return 'todo';
+  }
+
+  // % ของงานย่อย: เสร็จ 100 / เริ่มแล้วหรือมีข้อมูลบางส่วน 50 / ยังไม่เริ่ม 0
+  function taskPercent(t) {
+    const s = taskState(t);
+    const ev = (Cases.detail && Cases.detail.stepEvidence || {})[t.playbookCode];
+    if (ev && typeof ev.pct === 'number' && s !== 'done' && s !== 'cancel') return ev.pct;
+    if (t.isGroup && s !== 'done') return Math.round(t.groupMembers.filter(m => m.status === 'เสร็จสิ้น').length / t.groupMembers.length * 100);
+    if (t.isSection && s !== 'done') { const ps = t.sectionTasks.map(taskPercent).filter(x => x !== null); return ps.length ? Math.round(ps.reduce((a, b) => a + b, 0) / ps.length) : 0; }
+    return s === 'done' ? 100 : s === 'active' ? 50 : s === 'cancel' ? null : 0;
+  }
+
+  function stageStats(code) {
+    const tasks = stageTasks(code).filter(t => t.status !== 'ยกเลิก');
+    const done = tasks.filter(t => t.status === 'เสร็จสิ้น').length;
+    const states = tasks.map(taskState);
+    const overdue = tasks.filter(t => t.isPending && t.urgency === 'overdue').length;
+    let state = 'todo';
+    if (!tasks.length) state = 'empty';
+    else if (done === tasks.length) state = 'done';
+    else if (states.some(s => s === 'active') || done) state = 'active';
+    else if (states.every(s => s === 'locked' || s === 'done')) state = 'locked';
+    const pct = tasks.length ? Math.round(tasks.reduce((n, t) => n + (taskPercent(t) || 0), 0) / tasks.length) : 0;
+    return { total: tasks.length, done, state, overdue, pct };
+  }
+
+  /* ================= นำทางในคดี ================= */
+  // view: overview | stage | baitlog | accounts | report | docs  · opts: { stage, task }
+  function goCase(view, opts) {
+    if (Panels.stack.length) closeAllPanels();
+    const o = opts || {};
+    if (view !== 'report' && view !== 'letters' && typeof Report !== 'undefined') Report.returnTo = null;
+    // หน้าสถานที่ / บุคคล รวมอยู่ในด่านบุคคล/สถานที่แล้ว: เปิดด่าน แล้วเลื่อนไปที่ข้อมูลบุคคล/สถานที่
+    if (view === 'places' || view === 'persons') { Field.hubFocus = view; view = 'stage'; o.stage = 'ST05'; if (o.task === undefined) o.task = Cases.stage === 'ST05' ? Cases.stageTask : ''; }
+    Cases.tab = view;
+    if (o.stage !== undefined) Cases.stage = stageOf(o.stage);
+    if (view === 'accounts' && o.stage === undefined) Cases.stage = 'ST04';
+    if (view === 'baitlog') { Cases.tab = 'stage'; Cases.stage = 'ST02'; }
+    if (o.task !== undefined) { Cases.sectionFocus = ''; Cases.stageTask = o.task; if (view === 'stage' && o.task) Cases.recent = o.task; }
+    else if (view === 'stage' && o.stage !== undefined) Cases.stageTask = '';
+    if (view === 'letters') Cases.stage = 'ST04';
+    if (view === 'stage' && o.stage !== undefined) Cases.recentStage = stageOf(o.stage);
+    if (AppNav.page !== 'caseDetail') return showPage('caseDetail');
+    showCaseTab();
+    renderShellNav();
+    const center = document.getElementById('shellCenter');
+    if (center) center.scrollTop = 0;
+    window.scrollTo(0, 0);
+  }
+
+  function openCaseTask(task) {
+    if (!task) return;
+    const same = AppNav.caseId === task.caseId;
+    if (!same) openCase(task.caseId);
+    Cases.tab = 'stage';
+    Cases.stage = stageOf(task.stageCode);
+    Cases.stageTask = task.taskId;
+    if (same) showPage('caseDetail');
+  }
+
+  /* ================= ภาพรวมคดี ================= */
+  function renderOverview() {
+    if (!Cases.detail) return;
+    renderOverviewKpis();
+    renderQuestMap();
+    renderOverviewTable();
+    const p = Cases.detail.progress;
+    const next = p && p.next ? p.next : null;
+    const actions = [];
+    if (next) {
+      const t = Cases.detail.tasks.find(x => x.taskId === next.taskId);
+      if (t) actions.push(actionButton('btn-accent fw-bold', 'fa-play', 'ทำต่อ: ' + truncate(next.taskName, 40), () => openCaseTask(t)));
+    }
+    setGuide({
+      icon: 'fa-route', title: 'ภาพรวมคดี',
+      intro: 'คดีเหมือนเกมผ่านด่าน: แต่ละด่าน (ขั้นตอนใหญ่) มีภารกิจ (งานย่อย) ต้องเก็บให้ครบ ข้อมูลจึงพอทำเอกสารด่านถัดไป',
+      sections: [
+        { title: 'สัญลักษณ์ในผังภารกิจ', legend: LEGEND_QUEST },
+        { title: 'อ่านผังอย่างไร', items: ['เลขบนด่าน เช่น 1/4 = ภารกิจเสร็จ 1 จาก 4', 'กด ▾ ใต้ด่านเพื่อหุบ/ขยายภารกิจ', 'คลิกด่านหรือภารกิจ = ไปหน้ากรอกข้อมูลทันที', 'ชี้กล่องค้างไว้ = ดูรายละเอียดที่แถบนี้'] },
+        { title: 'ตารางงานค้าง', text: 'กรองตามด่าน คน สถานะ สายงาน หรือพิมพ์ค้นหา กดหัวคอลัมน์เพื่อเรียง' }
+      ],
+      actions
+    });
+  }
+
+  function renderOverviewKpis() {
+    const box = document.getElementById('ovKpis');
+    const tasks = Cases.detail.tasks.filter(t => t.status !== 'ยกเลิก');
+    const p = Cases.detail.progress || { percent: 0, done: 0, total: 0 };
+    const pending = tasks.filter(t => t.isPending).length;
+    const overdue = tasks.filter(t => t.isPending && t.urgency === 'overdue').length;
+    const waiting = tasks.filter(t => t.status === 'รอขั้นก่อนหน้า' || t.urgency === 'blocked').length;
+    const current = caseStages().find(s => { const st = stageStats(s.code); return st.total && st.state !== 'done'; });
+    const tile = (cls, icon, label, value, sub, filter) => {
+      const b = el('button', 'ov-kpi ' + cls);
+      b.type = 'button';
+      b.append(el('span', 'ov-kpi-icon', ''), el('div', 'ov-kpi-label', label), el('div', 'ov-kpi-value', value));
+      b.firstChild.append(el('i', 'fas ' + icon));
+      if (sub) b.append(el('div', 'ov-kpi-sub', sub));
+      if (filter) b.addEventListener('click', () => {
+        const state = ovTableState();
+        Object.assign(state.filters, filter);
+        const box = document.getElementById('ovTasksBox');
+        if (box) box.open = true;
+        document.getElementById('ovShowDone').checked = false;
+        renderOverviewTable();
+        document.getElementById('ovTasksBox').scrollIntoView({ behavior: uiReducedMotion() ? 'auto' : 'smooth', block: 'start' });
+      });
+      else b.disabled = true;
+      return b;
+    };
+    const ring = el('div', 'ov-ring');
+    ring.style.setProperty('--p', p.percent);
+    ring.append(el('b', '', p.percent + '%'));
+    const big = el('div', 'ov-kpi is-main');
+    big.append(ring, (() => { const t = el('div'); t.append(el('div', 'ov-kpi-label', 'ความสำเร็จของคดี'), el('div', 'ov-kpi-value', p.done + '/' + p.total), el('div', 'ov-kpi-sub', 'งานเสร็จ / งานทั้งหมด')); return t; })());
+    box.replaceChildren(big,
+      tile('is-blue', 'fa-list-check', 'งานค้าง', String(pending), 'ยังไม่เสร็จ', { _status: '' }),
+      tile('is-red', 'fa-circle-exclamation', 'เกินกำหนด', String(overdue), overdue ? 'ควรทำก่อน' : 'ไม่มี', { urgency: 'เกินกำหนด' }),
+      tile('is-grey', 'fa-lock', 'รอ / ติดเงื่อนไข', String(waiting), 'รอด่านก่อนหน้า', null),
+      tile('is-amber', current ? (STAGE_INFO[current.code] || {}).icon || 'fa-flag' : 'fa-flag-checkered', 'ด่านปัจจุบัน', current ? (caseStages().indexOf(current) + 1) + '. ' + ((STAGE_INFO[current.code] || {}).short || current.name) : 'ครบทุกด่าน', current ? stageStats(current.code).done + '/' + stageStats(current.code).total + ' ภารกิจ' : '', null));
+    const cur = box.lastChild;
+    if (current) { cur.disabled = false; cur.addEventListener('click', () => goCase('stage', { stage: current.code })); }
+  }
+
+  /* ---------- ผังภารกิจ (ซ้าย → ขวา) ---------- */
+  function questMapToggleAll(collapse) {
+    Shell.collapsed = collapse ? new Set(caseStages().map(s => s.code).concat([''])) : new Set();
+    renderQuestMap();
+  }
+
+  function stageGuide(code) {
+    const info = STAGE_INFO[code] || { purpose: 'งานที่ไม่ได้อยู่ในขั้นตอนหลัก (เพิ่มเอง / AI เสนอ)', output: [], icon: 'fa-ellipsis' };
+    const st = stageStats(code);
+    const tasks = stageTasks(code);
+    return {
+      kind: 'ด่าน', icon: info.icon, title: stageLabel(code),
+      intro: info.purpose,
+      sections: [
+        { title: 'สถานะด่าน', text: STATE_META[st.state].label + ' · ภารกิจเสร็จ ' + st.done + '/' + st.total + (st.overdue ? ' · เกินกำหนด ' + st.overdue : '') },
+        { title: 'ผลลัพธ์ที่ต้องได้จากด่านนี้', items: info.output || [] },
+        { title: 'ภารกิจในด่าน', items: tasks.map(t => (taskState(t) === 'done' ? '✓ ' : taskState(t) === 'locked' ? '🔒 ' : '○ ') + t.taskName) }
+      ]
+    };
+  }
+
+  function taskGuide(t) {
+    const st = taskState(t);
+    const meta = taskMeta(t);
+    const ev = ((Cases.detail.stepEvidence || {})[t.playbookCode] || {}).lines || [];
+    const sections = [{ title: 'สถานะ', text: t.status + ' · ' + (t.assigneeName || 'ยังไม่มอบหมาย') + (t.dueDate ? ' · ครบกำหนด ' + formatThaiDate(t.dueDate) : '') + (t.urgency === 'overdue' && t.isPending ? ' (เกินกำหนด)' : '') }];
+    if (t.blockedReason) sections.push({ title: 'รอ / ติดเงื่อนไข', text: t.blockedReason });
+    if (t.guide) sections.push({ title: 'ต้องทำอะไร / เก็บหลักฐานอะไร', text: t.guide });
+    if (t.autoClose) sections.push({ text: '✓ ใส่ข้อมูลครบแล้วระบบปิดภารกิจนี้ให้เอง' });
+    if (ev.length) sections.push({ title: 'ข้อมูลที่มีแล้ว', items: ev.slice(0, 6) });
+    if (t.obstacleNote) sections.push({ title: 'ปัญหาอุปสรรค', text: t.obstacleNote });
+    return { kind: 'ภารกิจ', icon: meta.icon, title: t.taskName, intro: STATE_META[st] ? STATE_META[st].label : t.status, sections };
+  }
+
+  function renderQuestMap() {
+    const host = document.getElementById('questMap');
+    if (!host || !Cases.detail) return;
+    const c = Cases.detail.caseData;
+    const p = Cases.detail.progress || { percent: 0 };
+    const row = el('div', 'qm');
+    const start = el('div', 'qm-col qm-start-col');
+    const startCard = el('div', 'qm-start');
+    startCard.append(el('i', 'fas fa-flag'), el('div', 'qm-start-name', c.caseName), el('div', 'qm-start-pct', p.percent + '% สำเร็จ'));
+    start.append(startCard);
+    row.append(start);
+    const stages = caseStages().map(s => s.code).concat(otherTasks().length ? [''] : []);
+    stages.forEach((code, idx) => {
+      const st = stageStats(code);
+      const info = STAGE_INFO[code] || { icon: 'fa-ellipsis', short: 'งานอื่นๆ' };
+      const col = el('div', 'qm-col qs-' + st.state + (Cases.recentStage === code && Cases.recentStage !== undefined ? ' is-recent' : ''));
+      const card = el('button', 'qm-stage');
+      card.type = 'button';
+      card.setAttribute('aria-label', stageLabel(code) + ' — ' + STATE_META[st.state].label + ' ' + st.done + '/' + st.total);
+      const top = el('div', 'qm-stage-top');
+      top.append(el('span', 'qm-lvl', code ? 'ด่าน ' + (idx + 1) : 'อื่นๆ'), el('span', 'qm-state', ''));
+      top.lastChild.append(el('i', 'fas ' + STATE_META[st.state].icon + ' me-1'), document.createTextNode(STATE_META[st.state].label));
+      const name = el('div', 'qm-stage-name');
+      name.append(el('i', 'fas ' + info.icon + ' me-2'), document.createTextNode(info.short));
+      const prog = el('div', 'qm-prog');
+      const fill = el('span');
+      fill.style.width = st.pct + '%';
+      prog.append(fill);
+      const foot = el('div', 'qm-stage-foot');
+      foot.append(el('b', 'qm-count', st.total ? st.done + '/' + st.total : '–'), el('span', 'small', 'ภารกิจ'));
+      if (st.overdue) foot.append(el('span', 'qm-over', 'เกินกำหนด ' + st.overdue));
+      card.append(top, name, prog, foot);
+      card.addEventListener('click', () => goCase('stage', { stage: code }));
+      card.addEventListener('mouseenter', () => guideHover(stageGuide(code)));
+      card.addEventListener('focus', () => guideHover(stageGuide(code)));
+      card.addEventListener('mouseleave', guideLeave);
+      card.addEventListener('blur', guideLeave);
+      col.append(card);
+      const tasks = stageTasks(code).filter(t => t.status !== 'ยกเลิก');
+      if (tasks.length) {
+        const collapsed = Shell.collapsed.has(code);
+        const fold = el('button', 'qm-fold');
+        fold.type = 'button';
+        fold.setAttribute('aria-expanded', String(!collapsed));
+        fold.append(el('i', 'fas ' + (collapsed ? 'fa-chevron-down' : 'fa-chevron-up') + ' me-1'), document.createTextNode(collapsed ? 'แสดงภารกิจ ' + tasks.length : 'หุบภารกิจ'));
+        fold.addEventListener('click', () => {
+          if (Shell.collapsed.has(code)) Shell.collapsed.delete(code); else Shell.collapsed.add(code);
+          renderQuestMap();
+        });
+        col.append(fold);
+        if (!collapsed) {
+          const list = el('ul', 'qm-quests');
+          tasks.forEach(t => {
+            const s = taskState(t);
+            const over = t.isPending && t.urgency === 'overdue';
+            const li = el('li');
+            const q = el('button', 'qm-quest qs-' + s + (over ? ' is-over' : '') + (Cases.recent === t.taskId ? ' is-recent' : ''));
+            q.type = 'button';
+            q.append(el('i', 'fas ' + (STATE_META[s] || STATE_META.todo).icon + ' qm-q-icon'));
+            const txt = el('span', 'qm-q-text');
+            txt.append(el('span', 'qm-q-name', t.taskName));
+            const sub = [t.assigneeName || 'ยังไม่มอบหมาย'];
+            if (t.isPending && t.dueDate) sub.push((over ? 'เกิน ' : 'ครบ ') + formatThaiDate(t.dueDate));
+            txt.append(el('span', 'qm-q-sub', sub.join(' · ')));
+            q.append(txt);
+            q.setAttribute('aria-label', t.taskName + ' — ' + t.status);
+            q.addEventListener('click', () => goCase('stage', { stage: code, task: t.taskId }));
+            q.addEventListener('mouseenter', () => guideHover(taskGuide(t)));
+            q.addEventListener('focus', () => guideHover(taskGuide(t)));
+            q.addEventListener('mouseleave', guideLeave);
+            q.addEventListener('blur', guideLeave);
+            li.append(q);
+            // รายการย่อยรายบัญชี/สถานที่/บุคคล (หุบไว้ก่อน กดแสดง)
+            if (t.groupMembers && t.groupMembers.length) {
+              const parts = groupMembersByEntity(t);
+              const fk = 'grp:' + t.taskId;
+              const open = Shell.collapsed.has(fk);
+              const sub = el('button', 'qm-fold qm-subfold');
+              sub.type = 'button';
+              sub.setAttribute('aria-expanded', String(open));
+              sub.append(el('i', 'fas ' + (open ? 'fa-chevron-up' : 'fa-chevron-down') + ' me-1'), document.createTextNode((open ? 'หุบ' : 'แสดง') + ' ' + parts.length + ' ' + ({ cnv: 'บัญชี', fldpl: 'สถานที่', fldps: 'ราย' }[t.group.key] || 'กลุ่ม')));
+              sub.addEventListener('click', () => { if (Shell.collapsed.has(fk)) Shell.collapsed.delete(fk); else Shell.collapsed.add(fk); renderQuestMap(); });
+              li.append(sub);
+              if (open) {
+                const ul = el('ul', 'qm-quests qm-subquests');
+                parts.forEach(pp => {
+                  const info = memberEntityLabel(t.group, pp.key);
+                  const dn = pp.members.filter(m => m.status === 'เสร็จสิ้น').length;
+                  const st = dn === pp.members.length ? 'done' : dn || pp.members.some(m => m.status === 'กำลังดำเนินการ') ? 'active' : 'todo';
+                  const sli = el('li');
+                  const sb = el('button', 'qm-quest qs-' + st);
+                  sb.type = 'button';
+                  sb.append(el('i', 'fas ' + info.icon + ' qm-q-icon'));
+                  const tx = el('span', 'qm-q-text');
+                  tx.append(el('span', 'qm-q-name', info.title), el('span', 'qm-q-sub', 'เสร็จ ' + dn + '/' + pp.members.length + ' ' + (t.group.unit || 'จุด')));
+                  sb.append(tx);
+                  sb.addEventListener('click', () => {
+                    if (!Shell.openGroups) Shell.openGroups = new Set();
+                    Shell.openGroups.add(t.group.key + ':' + pp.key);
+                    goCase('stage', { stage: code, task: t.taskId });
+                  });
+                  sli.append(sb);
+                  ul.append(sli);
+                });
+                li.append(ul);
+              }
+            }
+            list.append(li);
+          });
+          col.append(list);
+        }
+      }
+      row.append(col);
+    });
+    host.replaceChildren(row);
+    // กลับมาจากด่าน/งานย่อย: เลื่อนให้เห็นกล่องที่เพิ่งเข้า
+    const recent = host.querySelector('.qm-quest.is-recent') || host.querySelector('.qm-col.is-recent');
+    if (recent) requestAnimationFrame(() => {
+      // เลื่อนเฉพาะกล่องผังแนวนอน (scrollIntoView จะเลื่อนทั้งหน้าและทำให้แถบบนขยับ)
+      let box = recent.parentElement;
+      while (box && box !== host.parentElement && box.scrollWidth <= box.clientWidth) box = box.parentElement;
+      if (!box || box === host.parentElement) return;
+      const r = recent.getBoundingClientRect(), b = box.getBoundingClientRect();
+      box.scrollLeft += (r.left + r.width / 2) - (b.left + b.width / 2);
+    });
+  }
+
+  /* ---------- ตารางงาน (กรอง/เรียงได้ทุกคอลัมน์) ---------- */
+  function ovTableState() {
+    if (!Shell.tables.ov || Shell.tables.ov.caseId !== AppNav.caseId) Shell.tables.ov = { caseId: AppNav.caseId, sort: 'urgency', dir: 1, filters: {}, q: '' };
+    return Shell.tables.ov;
+  }
+
+  const URGENCY_RANK = { overdue: 0, blocked: 1, dueSoon: 2, normal: 3 };
+  function renderOverviewTable() {
+    const host = document.getElementById('ovTaskTable');
+    if (!host || !Cases.detail) return;
+    const pend = Cases.detail.tasks.filter(t => t.isPending || t.status === 'รอขั้นก่อนหน้า').length;
+    const cnt = document.getElementById('ovTaskCount');
+    if (cnt) cnt.textContent = pend ? '· ค้าง ' + pend + ' งาน' : '· ไม่มีงานค้าง';
+    const showDone = document.getElementById('ovShowDone').checked;
+    const stageIndex = code => { const i = caseStages().findIndex(s => s.code === stageOf(code)); return i < 0 ? 99 : i; };
+    const rows = Cases.detail.tasks.filter(t => showDone || t.isPending || t.status === 'รอขั้นก่อนหน้า');
+    dataTable(host, {
+      state: ovTableState(),
+      rows,
+      empty: showDone ? 'ไม่มีงาน' : 'ไม่มีงานค้าง — เยี่ยมมาก',
+      columns: [
+        { key: 'stage', label: 'ด่าน', filter: true, get: t => stageIndex(t.stageCode), text: t => t.stageCode ? stageShort(t.stageCode) : 'งานอื่นๆ' },
+        { key: 'name', label: 'งาน', wrap: true, get: t => t.taskName, render: t => { const d = el('div'); d.append(el('div', 'fw-semibold', t.taskName)); if (t.blockedReason && t.status === 'รอขั้นก่อนหน้า') d.append(el('div', 'small text-secondary', '🔒 ' + t.blockedReason)); return d; } },
+        { key: 'assignee', label: 'ผู้รับผิดชอบ', filter: true, get: t => t.assigneeName || 'ยังไม่มอบหมาย' },
+        { key: 'status', label: 'สถานะ', filter: true, get: t => t.status },
+        { key: 'urgency', label: 'ความเร่งด่วน', filter: true, get: t => t.isPending ? URGENCY_RANK[t.urgency] : 9, text: t => t.isPending && URGENCY_META[t.urgency] ? URGENCY_META[t.urgency].label : '-',
+          render: t => { if (!t.isPending || !URGENCY_META[t.urgency]) return '-'; const m = URGENCY_META[t.urgency]; const s = el('span', 'urgency-badge'); const i = el('i', 'fas ' + m.icon + ' me-1'); i.style.color = toneVar(m.color); s.append(i, document.createTextNode(m.label)); return s; } },
+        { key: 'due', label: 'กำหนดส่ง', get: t => t.dueDate || '9999', text: t => t.dueDate ? formatThaiDate(t.dueDate) : '-' },
+        { key: 'track', label: 'สายงาน', filter: true, get: t => t.track || '-' }
+      ],
+      onRow: t => openCaseTask(t)
+    });
+  }
+
+  /* dataTable: ตารางทั่วไป — ค้นหา + ช่องกรองใต้หัวคอลัมน์ + กดหัวคอลัมน์เพื่อเรียง (กดซ้ำกลับลำดับ)
+     col: { key, label, get(row) ค่าที่ใช้เรียง, text(row) ข้อความ/ค่ากรอง, render(row) node, filter: true, align, noSort } */
+  function dataTable(host, cfg) {
+    const state = cfg.state;
+    state.filters = state.filters || {};
+    const textOf = (col, r) => String(col.text ? col.text(r) : col.get ? col.get(r) : '');
+    const wrap = el('div', 'dt');
+    const bar = el('div', 'dt-bar');
+    const search = el('div', 'search-box dt-search');
+    search.append(el('i', 'fas fa-magnifying-glass'));
+    const input = Object.assign(el('input', 'form-control form-control-sm'), { type: 'search', placeholder: 'ค้นหาในตาราง', value: state.q || '' });
+    input.setAttribute('aria-label', 'ค้นหาในตาราง');
+    search.append(input);
+    const count = el('span', 'small text-secondary dt-count');
+    const clear = actionButton('btn-sm btn-link link-accent px-1', 'fa-filter-circle-xmark', 'ล้างตัวกรอง', () => { state.filters = {}; state.q = ''; state.page = 0; input.value = ''; draw(); drawFilters(); });
+    // แบ่งหน้า (cfg.pageSize) — ตารางที่มีหลายร้อยแถว เช่น นิติบุคคลที่ตรวจสอบ
+    const pager = el('div', 'dt-pager d-flex align-items-center gap-1 ms-auto');
+    bar.append(search, count, clear, pager);
+    const scroller = el('div', 'dt-scroll');
+    const table = el('table', 'dt-table');
+    const thead = el('thead');
+    const headRow = el('tr');
+    const filterRow = el('tr', 'dt-filter-row');
+    const tbody = el('tbody');
+    cfg.columns.forEach(col => {
+      const th = el('th', col.align === 'end' ? 'text-end' : '');
+      if (col.noSort) th.textContent = col.label;
+      else {
+        const b = el('button', 'dt-sort');
+        b.type = 'button';
+        b.dataset.key = col.key;
+        b.append(document.createTextNode(col.label), el('i', 'fas fa-sort ms-1 dt-sort-icon'));
+        b.addEventListener('click', () => {
+          if (state.sort === col.key) state.dir = -state.dir; else { state.sort = col.key; state.dir = 1; }
+          draw();
+        });
+        th.append(b);
+      }
+      headRow.append(th);
+      filterRow.append(el('th'));
+    });
+    thead.append(headRow, filterRow);
+    table.append(thead, tbody);
+    scroller.append(table);
+    wrap.append(bar, scroller);
+    host.replaceChildren(wrap);
+
+    function drawFilters() {
+      cfg.columns.forEach((col, i) => {
+        const cell = filterRow.children[i];
+        if (!col.filter) return cell.replaceChildren();
+        const values = [...new Set(cfg.rows.map(r => textOf(col, r)))].sort((a, b) => a.localeCompare(b, 'th'));
+        const sel = el('select', 'form-select form-select-sm dt-filter');
+        sel.setAttribute('aria-label', 'กรอง ' + col.label);
+        sel.append(new Option('ทั้งหมด', ''));
+        values.forEach(v => sel.append(new Option(v, v)));
+        sel.value = state.filters[col.key] || '';
+        if (sel.value !== (state.filters[col.key] || '')) { sel.append(new Option(state.filters[col.key], state.filters[col.key])); sel.value = state.filters[col.key]; }
+        sel.classList.toggle('is-set', !!sel.value);
+        sel.addEventListener('change', () => { state.filters[col.key] = sel.value; state.page = 0; sel.classList.toggle('is-set', !!sel.value); draw(); });
+        cell.replaceChildren(sel);
+      });
+    }
+
+    function draw() {
+      const q = (state.q || '').trim().toLowerCase();
+      let rows = cfg.rows.filter(r => cfg.columns.every(col => !col.filter || !state.filters[col.key] || textOf(col, r) === state.filters[col.key]) &&
+        (!q || cfg.columns.map(col => textOf(col, r)).join(' ').toLowerCase().includes(q)));
+      const col = cfg.columns.find(c => c.key === state.sort);
+      if (col) {
+        const val = r => (col.get ? col.get(r) : textOf(col, r));
+        rows = rows.slice().sort((a, b) => {
+          const x = val(a), y = val(b);
+          const cmp = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'th', { numeric: true });
+          return cmp * state.dir;
+        });
+      }
+      headRow.querySelectorAll('.dt-sort').forEach(b => {
+        const on = b.dataset.key === state.sort;
+        b.classList.toggle('is-on', on);
+        b.parentNode.setAttribute('aria-sort', on ? (state.dir > 0 ? 'ascending' : 'descending') : 'none');
+        b.querySelector('.dt-sort-icon').className = 'fas ms-1 dt-sort-icon ' + (on ? (state.dir > 0 ? 'fa-sort-up' : 'fa-sort-down') : 'fa-sort');
+      });
+      count.textContent = 'พบ ' + rows.length + (rows.length !== cfg.rows.length ? ' จาก ' + cfg.rows.length : '') + ' รายการ';
+      const filtered = Object.values(state.filters).some(Boolean) || q;
+      clear.classList.toggle('d-none', !filtered);
+      if (cfg.pageSize) {
+        const pages = Math.max(1, Math.ceil(rows.length / cfg.pageSize));
+        state.page = Math.min(Math.max(0, state.page || 0), pages - 1);
+        const go = n => { state.page = n; draw(); if (cfg.onPage) cfg.onPage(); };
+        const prev = actionButton('btn-sm btn-outline-light', 'fa-chevron-left', '', () => go(state.page - 1));
+        const next = actionButton('btn-sm btn-outline-light', 'fa-chevron-right', '', () => go(state.page + 1));
+        prev.disabled = state.page === 0;
+        next.disabled = state.page >= pages - 1;
+        prev.setAttribute('aria-label', 'หน้าก่อน');
+        next.setAttribute('aria-label', 'หน้าถัดไป');
+        pager.replaceChildren(prev, el('span', 'small text-secondary px-1', 'หน้า ' + (state.page + 1) + '/' + pages), next);
+        pager.classList.toggle('d-none', pages < 2);
+        rows = rows.slice(state.page * cfg.pageSize, (state.page + 1) * cfg.pageSize);
+      } else pager.classList.add('d-none');
+      if (!rows.length) {
+        const tr = el('tr');
+        const td = el('td', 'dt-empty', cfg.empty || 'ไม่มีข้อมูล');
+        td.colSpan = cfg.columns.length;
+        tr.append(td);
+        tbody.replaceChildren(tr);
+        return;
+      }
+      tbody.replaceChildren(...rows.map(r => {
+        const tr = el('tr', cfg.onRow ? 'is-click' : '');
+        cfg.columns.forEach(c => {
+          const td = el('td', [c.align === 'end' ? 'text-end' : '', c.wrap ? 'wrap' : ''].join(' ').trim());
+          const v = c.render ? c.render(r) : textOf(c, r);
+          if (v instanceof Node) td.append(v); else td.textContent = v;
+          tr.append(td);
+        });
+        if (cfg.onRow) {
+          tr.tabIndex = 0;
+          tr.addEventListener('click', event => { if (!event.target.closest('button, a, input, select')) cfg.onRow(r); });
+          tr.addEventListener('keydown', event => { if (event.key === 'Enter' && event.target === tr) cfg.onRow(r); });
+        }
+        return tr;
+      }));
+    }
+
+    input.addEventListener('input', () => { state.q = input.value; state.page = 0; draw(); });
+    drawFilters();
+    draw();
+    return { redraw: () => { drawFilters(); draw(); } };
+  }
+
+  /* ================= หน้าแรก: คดีทั้งหมด แยก 3 หมวดใหญ่ (รอบ 65) ================= */
+  const CASE_STATUS_CHIPS = ['', 'ดำเนินการ', 'ระงับชั่วคราว', 'ปิดคดี'];
+  const CASE_CATS = [
+    { key: 'general', label: 'คดีอาญาทั่วไป', icon: 'fa-scale-balanced', hint: 'ฉ้อโกง · หลอกลวงออนไลน์ · แชร์ · ประกันภัย · อาญาทั่วไป — เริ่มจากสอบปากคำผู้มาแจ้ง',
+      add: () => openCaseForm({ caseType: 'อาญาทั่วไป (ร้องทุกข์ / กล่าวโทษ)', source: 'ผู้เสียหายแจ้งความ / ร้องทุกข์' }) },
+    { key: 'gambling', label: 'คดีเว็บพนัน', icon: 'fa-dice', hint: 'พนันออนไลน์ — ตรวจเว็บ · ล่อเล่น · Phishing · เส้นทางการเงิน',
+      add: () => openCaseForm({ caseType: 'พนันออนไลน์' }) },
+    { key: 'nominee', label: 'คดีนอมินี · คนต่างด้าวประกอบธุรกิจ', icon: 'fa-building-user', hint: 'คนต่างด้าวประกอบธุรกิจโดยมีคนไทยถือหุ้นแทน — ตรวจนิติบุคคลก่อน แล้วเปิดคดีจากหน้าบริษัท',
+      add: () => { if (typeof openCompany === 'function') openCompany(''); else showPage('companies'); } }
+  ];
+  function caseCat(c) {
+    if (c.category) return c.category;
+    const t = String(c.caseType || '');
+    return !t || t === 'พนันออนไลน์' ? 'gambling' : t.indexOf('นอมินี') === 0 ? 'nominee' : 'general';
+  }
+  // รอบ 67: เลือกหมวดคดี (เมนูซ้าย / ชิป / breadcrumb) — อยู่หน้าคดีแล้วไม่ต้องโหลดใหม่
+  function showCaseCat(cat) {
+    Shell.caseCat = cat || '';
+    if (AppNav.page !== 'cases') return showPage('cases');
+    const center = document.getElementById('shellCenter');
+    if (center) center.scrollTop = 0;
+    renderCasesTable();
+    renderShellNav();
+  }
+  // ตัวเลขในเมนูหมวดคดี: จำนวนคดี · คดีนอมินี = จำนวนนิติบุคคลที่ตรวจสอบ
+  function renderSbCaseCounts() {
+    const list = Cases.list || [];
+    const loaded = list.length || (Cases.companies || []).length;
+    document.querySelectorAll('.sb-count[data-cat-count]').forEach(b => {
+      const k = b.dataset.catCount;
+      const n = k === 'nominee' ? (Cases.companies || []).length : list.filter(c => !k || caseCat(c) === k).length;
+      b.textContent = loaded ? String(n) : '';
+      b.title = k === 'nominee' ? n + ' นิติบุคคลที่ตรวจสอบ' : n + ' คดี';
+    });
+  }
+  // ปุ่ม "เพิ่มคดีใหม่": เลือกหมวดก่อน
+  async function openNewCaseMenu() {
+    const box = el('div', 'case-new-menu');
+    CASE_CATS.forEach(c => {
+      const b = el('button', 'case-new-btn is-' + c.key);
+      b.type = 'button';
+      b.append(el('i', 'fas ' + c.icon), el('b', '', c.label), el('small', '', c.hint));
+      b.addEventListener('click', () => { Swal.close(); c.add(); });
+      box.append(b);
+    });
+    if (typeof openCaseIntake === 'function') {
+      const b = el('button', 'case-new-btn is-intake');
+      b.type = 'button';
+      b.append(el('i', 'fas fa-file-import'), el('b', '', 'นำเข้าข้อมูลคดี (ข้อความ / ภาพ / คำให้การ / ประจำวัน)'), el('small', '', 'ให้ AI อ่านแล้วเติมข้อมูลคดี บุคคล บัญชี ให้ — ตรวจก่อนสร้างคดี'));
+      b.addEventListener('click', () => { Swal.close(); openCaseIntake(); });
+      box.append(b);
+    }
+    Swal.fire({ title: 'เพิ่มคดีใหม่', html: box, showConfirmButton: false, showCloseButton: true, width: 640 });
+  }
+
+  function renderCasesTable() {
+    const keyword = document.getElementById('caseSearch').value.trim().toLowerCase();
+    const status = Shell.caseStatus || '';
+    const cat = Shell.caseCat || '';
+    const inCat = c => !cat || caseCat(c) === cat;
+    document.getElementById('caseStatusChips').replaceChildren(el('span', 'chip-label', 'สถานะคดี'), ...CASE_STATUS_CHIPS.map(s => {
+      const n = Cases.list.filter(c => inCat(c) && (!s || c.status === s)).length;
+      const chip = el('button', 'pill-chip' + (status === s ? ' is-on' : ''), (s || 'ทั้งหมด') + ' (' + n + ')');
+      chip.type = 'button';
+      chip.dataset.status = s;
+      chip.setAttribute('aria-pressed', String(status === s));
+      return chip;
+    }));
+    const companies = (Cases.companies || []).filter(co => !co.caseId);
+    const catBox = document.getElementById('caseCatChips');
+    if (catBox) {
+      const chip = (key, label, n, icon) => {
+        const b = el('button', 'pill-chip case-cat-chip' + (cat === key ? ' is-on' : ''));
+        b.type = 'button';
+        if (icon) b.append(el('i', 'fas ' + icon + ' me-1'));
+        b.append(document.createTextNode(label + ' (' + n + ')'));
+        b.setAttribute('aria-pressed', String(cat === key));
+        b.addEventListener('click', () => showCaseCat(key));
+        return b;
+      };
+      catBox.replaceChildren(el('span', 'chip-label', 'หมวดคดี'), chip('', 'ทุกหมวด', Cases.list.length + companies.length),
+        ...CASE_CATS.map(c => chip(c.key, c.label, Cases.list.filter(x => caseCat(x) === c.key).length + (c.key === 'nominee' ? companies.length : 0), c.icon)));
+    }
+    const match = c => !keyword || [c.caseId, c.caseName, c.websiteUrls, c.leadName, c.teamNames.join(' '), c.caseType].join(' ').toLowerCase().includes(keyword);
+    const rows = Cases.list.filter(c => inCat(c) && (!status || c.status === status) && match(c));
+    const coRows = companies.filter(co => (!cat || cat === 'nominee') && (!keyword || [co.name, co.regNo, co.province, co.leadName].join(' ').toLowerCase().includes(keyword)));
+    const catInfo = CASE_CATS.find(c => c.key === cat);
+    document.getElementById('casesIcon').className = 'fas ' + (catInfo ? catInfo.icon : 'fa-folder-open');
+    document.getElementById('casesTitle').textContent = catInfo ? catInfo.label : 'คดีทั้งหมด';
+    const sub = document.getElementById('casesSub');
+    const count = el('span', '', String(catInfo ? Cases.list.filter(inCat).length : Cases.list.length));
+    count.id = 'caseCount';
+    if (catInfo) sub.replaceChildren(count, document.createTextNode(' คดี · ' + catInfo.hint));
+    else sub.replaceChildren(document.createTextNode('ทั้งหมด '), count, document.createTextNode(' คดี · แยก 3 หมวด: คดีอาญาทั่วไป · คดีเว็บพนัน · คดีนอมินี · คลิกแถวเพื่อเปิดคดี'));
+    renderSbCaseCounts();
+    const host = document.getElementById('caseList');
+    if (!Cases.list.length && !companies.length) {
+      const empty = el('div', 'empty-state');
+      empty.append(el('i', 'fas fa-folder-open fa-2x mb-2 d-block'), document.createTextNode('ยังไม่มีคดี กด "เพิ่มคดีใหม่" เพื่อเริ่ม (เลือกหมวด: อาญาทั่วไป / เว็บพนัน / นอมินี) ระบบจะสร้างขั้นตอนการทำคดีให้ทันที'));
+      return host.replaceChildren(empty);
+    }
+    const isAdmin = Cases.me && Cases.me.isAdmin;
+    if (isAdmin) {
+      if (!Shell.caseSel) Shell.caseSel = new Set();
+      const live = new Set(Cases.list.map(c => c.caseId));
+      Shell.caseSel.forEach(id => { if (!live.has(id)) Shell.caseSel.delete(id); });
+    }
+    const parts = isAdmin ? [caseUnitBar(rows)] : [];
+    CASE_CATS.filter(c => !cat || c.key === cat).forEach(c => parts.push(caseCatSection(c, rows.filter(x => caseCat(x) === c.key), c.key === 'nominee' ? coRows : [], isAdmin)));
+    host.replaceChildren(...parts);
+    if (isAdmin) updateCaseUnitBar();
+  }
+
+  // หมวดคดี 1 หมวด: หัวหมวด (จำนวน · เพิ่มคดีในหมวด) + ตารางคดี (+ นิติบุคคลที่ยังไม่เปิดคดี สำหรับหมวดนอมินี)
+  function caseCatSection(cat, rows, companies, isAdmin) {
+    const sec = el('section', 'case-cat is-' + cat.key);
+    const head = el('div', 'case-cat-head');
+    const t = el('div', 'case-cat-title');
+    t.append(el('i', 'fas ' + cat.icon), el('b', '', cat.label), el('span', 'case-cat-n', rows.length + ' คดี' + (cat.key === 'nominee' && companies.length ? ' · ' + companies.length + ' นิติบุคคลรอเปิดคดี' : '')));
+    head.append(t, el('div', 'small text-secondary case-cat-hint', cat.hint));
+    if (cat.key === 'nominee') head.append(actionButton('btn-sm btn-outline-light ms-auto', 'fa-map-location-dot', 'แผนที่นิติบุคคล', () => showPage('companies')));
+    head.append(actionButton('btn-sm btn-outline-primary' + (cat.key === 'nominee' ? '' : ' ms-auto'), 'fa-plus', cat.key === 'nominee' ? 'เพิ่มนิติบุคคลที่ตรวจสอบ' : 'เพิ่มคดี' + cat.label.replace(/^คดี/, ''), cat.add));
+    sec.append(head);
+    const tableHost = el('div');
+    sec.append(tableHost);
+    if (rows.length) {
+      const key = 'cases_' + cat.key;
+      if (!Shell.tables[key]) Shell.tables[key] = { sort: 'id', dir: -1, filters: {}, q: '' };
+      dataTable(tableHost, { state: Shell.tables[key], rows, empty: 'ไม่พบคดีที่ค้นหา', columns: caseTableColumns(isAdmin), onRow: c => openCase(c.caseId) });
+    } else tableHost.append(el('div', 'small text-secondary case-cat-empty', cat.key === 'nominee' && companies.length ? 'ยังไม่มีคดีที่เปิดแล้ว — นิติบุคคลที่ตรวจสอบอยู่ด้านล่าง' : 'ยังไม่มีคดีในหมวดนี้'));
+    if (companies.length) {
+      const list = el('div', 'case-co-list');
+      list.append(el('div', 'small fw-bold mb-1', 'นิติบุคคลที่ตรวจสอบ (ยังไม่เปิดคดี) — คลิกเพื่อตรวจสอบ/เปิดคดีจากหน้าบริษัท'));
+      companies.forEach(co => {
+        const b = el('button', 'case-co-row');
+        b.type = 'button';
+        b.append(el('i', 'fas fa-building'), el('b', '', co.name), el('span', 'small text-secondary', [co.regNo, co.province, co.status, co.leadName].filter(Boolean).join(' · ')));
+        b.addEventListener('click', () => openCompany(co.companyId));
+        list.append(b);
+      });
+      sec.append(list);
+    }
+    return sec;
+  }
+
+  // คอลัมน์ตารางคดี (ทุกหมวดใช้ร่วมกัน)
+  function caseTableColumns(isAdmin) {
+    const selCol = [];
+    if (isAdmin) {
+      selCol.push({ key: 'sel', label: '', noSort: true, render: c => {
+        const cb = Object.assign(el('input', 'form-check-input'), { type: 'checkbox', checked: Shell.caseSel.has(c.caseId) });
+        cb.setAttribute('aria-label', 'เลือกคดี ' + c.caseId);
+        cb.addEventListener('click', ev => ev.stopPropagation());
+        cb.addEventListener('change', () => { if (cb.checked) Shell.caseSel.add(c.caseId); else Shell.caseSel.delete(c.caseId); updateCaseUnitBar(); });
+        return cb;
+      } });
+    }
+    return selCol.concat([
+        { key: 'id', label: 'เลขคดี', get: c => c.caseId, render: c => el('span', 'fw-bold font-monospace', c.caseId) },
+        { key: 'name', label: 'คดี / เว็บไซต์', wrap: true, get: c => c.caseName, render: c => {
+          const d = el('div', 'min-w-0');
+          d.append(el('div', 'fw-bold text-break', c.caseName));
+          const url = (c.websiteUrls || '').split('\n').filter(Boolean)[0];
+          if (url) d.append(el('div', 'small text-secondary font-monospace text-truncate dt-url', url));
+          return d;
+        } },
+        { key: 'type', label: 'ประเภท', filter: true, get: c => c.caseType || '-' },
+        { key: 'unit', label: 'กอง', filter: true, get: c => c.unitName || 'ไม่ระบุกอง' },
+        { key: 'stage', label: 'ด่านปัจจุบัน', filter: true, get: c => c.stageCode || 'ZZ', text: c => stageShortFor(c) },
+        { key: 'lead', label: 'หัวหน้าคดี', filter: true, get: c => c.leadName || '-' },
+        { key: 'progress', label: 'ความคืบหน้า', get: c => c.progress ? c.progress.percent : 0, render: c => {
+          const d = el('div', 'dt-progress');
+          const bar = el('div', 'progress');
+          const fill = el('div', 'progress-bar' + (c.progress && c.progress.percent >= 100 ? ' bg-success' : ''));
+          fill.style.width = (c.progress ? c.progress.percent : 0) + '%';
+          bar.append(fill);
+          d.append(bar, el('span', 'small', (c.progress ? c.progress.percent : 0) + '%'));
+          return d;
+        } },
+        { key: 'pending', label: 'งานค้าง', align: 'end', get: c => c.pending || 0 },
+        { key: 'overdue', label: 'เกินกำหนด', align: 'end', get: c => c.overdue || 0, render: c => el('span', c.overdue ? 'fw-bold dt-over' : 'text-secondary', String(c.overdue || 0)) },
+        { key: 'deadline', label: 'กำหนดเสร็จ', get: c => c.deadline || '9999', render: c => {
+          if (!c.deadline) return '-';
+          const d = el('div');
+          d.append(el('div', '', formatThaiDate(c.deadline)), el('div', 'small ' + (c.daysLeft !== null && c.daysLeft < 0 ? 'dt-over' : 'text-secondary'), deadlineText(c)));
+          return d;
+        } },
+        { key: 'status', label: 'สถานะ', filter: true, get: c => c.status, render: c => caseStatusBadge(c.status) },
+        { key: 'act', label: '', noSort: true, render: c => {
+          const d = el('div', 'd-flex gap-1 justify-content-end');
+          if (c.canEdit) {
+            const e = actionButton('btn-sm btn-outline-light', 'fa-pen', '', () => openCaseForm(c));
+            e.title = 'แก้ไขคดี';
+            e.setAttribute('aria-label', 'แก้ไขคดี ' + c.caseId);
+            d.append(e);
+          }
+          if (isAdmin) {
+            const x = actionButton('btn-sm btn-outline-danger', 'fa-trash', '', () => deleteCaseFromList(c));
+            x.title = 'ลบคดี';
+            x.setAttribute('aria-label', 'ลบคดี ' + c.caseId);
+            d.append(x);
+          }
+          return d;
+        } }
+      ]);
+  }
+  // ชื่อด่านสั้นตามหมวดของคดี (หน้าแรก — ยังไม่ได้เปิดคดี)
+  function stageShortFor(c) {
+    const code = stageOf(c.stageCode);
+    if (!code) return '-';
+    const ovr = caseCat(c) === 'nominee' ? NOM_STAGE_INFO : caseCat(c) === 'general' ? GEN_STAGE_INFO : {};
+    return Object.assign({}, STAGE_INFO_BASE[code] || {}, ovr[code] || {}).short || c.stageName || code;
+  }
+
+  // แถบกำหนดกองให้หลายคดี (Admin) — rows = คดีที่แสดงตามตัวกรองปัจจุบัน
+  function caseUnitBar(rows) {
+    const bar = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2 case-unit-bar');
+    const info = el('span', 'small text-secondary', '');
+    info.id = 'caseSelInfo';
+    const unit = el('select', 'form-select form-select-sm w-auto');
+    unit.id = 'caseBulkUnit';
+    unit.append(Object.assign(el('option', '', '— ไม่ระบุกอง (ทุกกองเห็น) —'), { value: '' }));
+    ((Cases.lookups && Cases.lookups.units) || []).forEach(u => unit.append(Object.assign(el('option', '', u.name), { value: u.unitId })));
+    unit.setAttribute('aria-label', 'กองที่จะกำหนดให้คดีที่เลือก');
+    const apply = actionButton('btn-sm btn-primary case-sel-btn', 'fa-building-shield', 'กำหนดกองให้คดีที่เลือก', applyCasesUnit);
+    const pickNoUnit = actionButton('btn-sm btn-outline-light', 'fa-square-check', 'เลือกคดีที่ยังไม่ระบุกอง', () => {
+      Cases.list.filter(c => !c.unitId).forEach(c => Shell.caseSel.add(c.caseId));
+      renderCasesTable();
+    });
+    const pickShown = actionButton('btn-sm btn-outline-light', 'fa-list-check', 'เลือกทั้งหมดที่แสดง (' + rows.length + ')', () => { rows.forEach(c => Shell.caseSel.add(c.caseId)); renderCasesTable(); });
+    const clear = actionButton('btn-sm btn-link link-accent case-sel-btn', 'fa-xmark', 'ล้างที่เลือก', () => { Shell.caseSel.clear(); renderCasesTable(); });
+    bar.append(info, pickNoUnit, pickShown, unit, apply, clear);
+    return bar;
+  }
+
+  function updateCaseUnitBar() {
+    const n = Shell.caseSel ? Shell.caseSel.size : 0;
+    const info = document.getElementById('caseSelInfo');
+    if (info) info.textContent = n ? 'เลือก ' + n + ' คดี' : 'ติ๊กคดีเพื่อกำหนดกองที่รับผิดชอบพร้อมกัน';
+    document.querySelectorAll('.case-sel-btn').forEach(b => { b.disabled = !n; });
+  }
+
+  async function applyCasesUnit() {
+    const ids = [...Shell.caseSel];
+    const sel = document.getElementById('caseBulkUnit');
+    const unitName = sel.value ? sel.options[sel.selectedIndex].textContent : 'ไม่ระบุกอง (ทุกกองเห็น)';
+    const ok = await Swal.fire({ icon: 'question', title: 'กำหนดกองให้ ' + ids.length + ' คดี?', text: 'กองที่รับผิดชอบ: ' + unitName + ' — ผู้ใช้จะเห็นคดีเหล่านี้ตามกองที่สังกัด',
+      showCancelButton: true, confirmButtonText: 'กำหนดกอง', cancelButtonText: 'ยกเลิก' });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiSetCasesUnit', ids, sel.value);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'กำหนดกองไม่สำเร็จ');
+      Shell.caseSel.clear();
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2000, showConfirmButton: false, title: res.message });
+      loadCases();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function deleteCaseFromList(c) {
+    const confirm = await Swal.fire({
+      icon: 'warning', title: 'ลบคดี ' + c.caseId + '?', text: c.caseName + ' — คดีและงานจะถูกซ่อน (ข้อมูลยังอยู่ในชีท Admin กู้คืนได้)',
+      showCancelButton: true, confirmButtonText: 'ลบคดี', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b', focusCancel: true
+    });
+    if (!confirm.isConfirmed) return;
+    showLoader(true);
+    try {
+      const result = await callApi('apiDeleteCase', c.caseId);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'ลบคดีไม่สำเร็จ');
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2000, showConfirmButton: false, title: result.message });
+      if (Cases.detail && Cases.detail.caseData.caseId === c.caseId) Cases.detail = null;
+      loadCases();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= ฟอร์มคดีทีละหน้า ================= */
+  function caseWizardShow(step) {
+    Shell.wizardStep = step;
+    const isEdit = !!Cases.editingCaseId;
+    document.querySelectorAll('#caseForm .wizard-page').forEach(f => f.classList.toggle('d-none', Number(f.dataset.step) !== step));
+    document.querySelectorAll('#cfSteps li').forEach(li => {
+      const n = Number(li.dataset.step);
+      li.classList.toggle('is-on', n === step);
+      li.classList.toggle('is-done', n < step);
+      li.querySelector('span').textContent = n < step ? '✓' : String(n);
+      li.setAttribute('aria-current', n === step ? 'step' : 'false');
+    });
+    document.getElementById('cfBackBtn').classList.toggle('d-none', step === 1);
+    document.getElementById('cfNextBtn').classList.toggle('d-none', step === 3);
+    document.getElementById('cfSaveBtn').classList.toggle('d-none', step !== 3 && !isEdit);
+    setGuide(wizardGuide(step));
+    const first = document.querySelector('#caseForm .wizard-page[data-step="' + step + '"] input, #caseForm .wizard-page[data-step="' + step + '"] select');
+    if (first) setTimeout(() => first.focus({ preventScroll: true }), 50);
+  }
+
+  function caseWizardGo(delta) {
+    const next = Math.min(3, Math.max(1, Shell.wizardStep + delta));
+    if (delta > 0 && Shell.wizardStep === 1 && !document.getElementById('cfName').value.trim()) {
+      Swal.fire({ icon: 'warning', title: 'กรุณาใส่ชื่อเว็บไซต์ / ชื่อคดี' });
+      return;
+    }
+    caseWizardShow(next);
+  }
+
+  function cancelCaseForm() {
+    if (Cases.editingCaseId && Cases.detail && Cases.detail.caseData.caseId === Cases.editingCaseId) showPage('caseDetail');
+    else showPage('cases');
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    document.querySelectorAll('#cfSteps li').forEach(li => li.addEventListener('click', () => {
+      const n = Number(li.dataset.step);
+      if (n > 1 && !document.getElementById('cfName').value.trim()) return caseWizardGo(1);
+      caseWizardShow(n);
+    }));
+  });
+
+  /* ================= หน้าขั้นตอนใหญ่: แถบงานย่อยด้านบน + กรอกในกล่องกลาง ================= */
+  function renderStageHead() {
+    const head = document.getElementById('stageHead');
+    const inStage = AppNav.page === 'caseDetail' && (Cases.tab === 'stage' || (Cases.tab === 'accounts' && Cases.stage === 'ST04'));
+    head.classList.toggle('d-none', !inStage);
+    if (!inStage || !Cases.detail) return;
+    const code = Cases.stage;
+    const st = stageStats(code);
+    const info = STAGE_INFO[code] || { icon: 'fa-ellipsis', purpose: 'งานที่เพิ่มเอง / AI เสนอ' };
+    const top = el('div', 'stage-top-row');
+    const icon = el('span', 'page-icon qs-' + st.state);
+    icon.append(el('i', 'fas ' + info.icon));
+    const title = el('div', 'me-auto min-w-0');
+    title.append(el('h1', 'page-title', stageLabel(code)), el('div', 'page-sub', info.purpose));
+    const pct = el('div', 'stage-pct');
+    const bar = el('div', 'progress');
+    const fill = el('div', 'progress-bar' + (st.state === 'done' ? ' bg-success' : ''));
+    fill.style.width = st.pct + '%';
+    bar.append(fill);
+    pct.append(el('div', 'stage-pct-num', st.pct + '%'), bar, el('div', 'small text-secondary', 'ภารกิจเสร็จ ' + st.done + '/' + st.total));
+    top.append(icon, title, pct);
+
+    // แผนภาพแนวนอน: งานย่อยเป็นโหนดเรียงเป็นเส้นมีลูกศร บอก % และสีสถานะ คลิกเพื่อกรอกในหน้านี้
+    const tasks = stageTasks(code).filter(t => t.status !== 'ยกเลิก');
+    if (Cases.tab === 'stage' && !tasks.some(t => t.taskId === Cases.stageTask)) {
+      const host = tasks.find(t => (t.groupMembers || []).some(m => m.taskId === Cases.stageTask));
+      if (host) { Cases.stageMember = Cases.stageTask; Cases.stageTask = host.taskId; }
+    }
+    // งานที่รวมอยู่ในหัวข้อใหญ่ (ด่าน 5) = เปิดหัวข้อนั้น แล้วขยาย/เน้นงานนั้นในรายการงาน
+    if (Cases.tab === 'stage' && !tasks.some(t => t.taskId === Cases.stageTask)) {
+      const sec = sectionOfTask(tasks, Cases.stageTask);
+      if (sec) { Cases.sectionFocus = Cases.stageTask; Cases.stageTask = sec.taskId; }
+    }
+    if (Cases.tab === 'stage' && !tasks.some(t => t.taskId === Cases.stageTask)) {
+      const first = tasks.find(t => t.isPending) || tasks[0];
+      Cases.stageTask = first ? first.taskId : '';
+    }
+    const flow = el('div', 'stage-flow');
+    flow.setAttribute('role', 'tablist');
+    flow.setAttribute('aria-label', 'งานย่อยของขั้นนี้');
+    // ซ้ายสุด: กลับไปผังภาพรวมคดี (กลับไปแล้วผังไฮไลต์กล่องที่เพิ่งเข้า)
+    const home = el('button', 'stage-home');
+    home.type = 'button';
+    home.title = 'กลับไปผังภาพรวมคดี';
+    home.setAttribute('aria-label', 'กลับไปผังภาพรวมคดี');
+    home.append(el('i', 'fas fa-sitemap'), el('span', 'stage-home-label', 'ภาพรวม'));
+    home.addEventListener('click', () => goCase('overview'));
+    flow.append(home, el('span', 'stage-arrow stage-arrow-home'));
+    tasks.forEach((t, i) => {
+      if (i) flow.append(el('span', 'stage-arrow'));
+      const s = taskState(t);
+      const p = taskPercent(t);
+      const opensMoney = t.playbookCode === 'M01';   // วิเคราะห์เส้นเงิน = หน้าผังเส้นเงิน + ทะเบียนบัญชี
+      const on = opensMoney ? Cases.tab === 'accounts' : Cases.tab === 'stage' && Cases.stageTask === t.taskId;
+      const node = el('button', 'stage-node qs-' + s + (on ? ' is-on' : '') + (Cases.recent === t.taskId ? ' is-recent' : ''));
+      node.type = 'button';
+      node.setAttribute('role', 'tab');
+      node.setAttribute('aria-selected', String(on));
+      const ring = el('span', 'stage-node-ring');
+      ring.style.setProperty('--p', (p === null ? 0 : p) + '%');
+      ring.append(el('i', 'fas ' + (s === 'done' ? 'fa-check' : s === 'locked' ? 'fa-lock' : s === 'active' ? 'fa-pen' : 'fa-circle-dot')));
+      const badge = ((Cases.detail.stepEvidence || {})[t.playbookCode] || {}).badge || groupBadge(t);
+      node.append(ring, el('span', 'stage-node-label', truncate(t.taskName, 26)), el('span', 'stage-node-pct', badge || (p === null ? '' : p + '%')));
+      node.title = t.taskName + ' — ' + t.status;
+      node.addEventListener('click', () => {
+        if (opensMoney) { Cases.recent = t.taskId; return goCase('accounts', { stage: 'ST04' }); }
+        goCase('stage', { stage: code, task: t.taskId });
+      });
+      node.addEventListener('mouseenter', () => guideHover(taskGuide(t)));
+      node.addEventListener('mouseleave', guideLeave);
+      flow.append(node);
+    });
+    if (!tasks.length) flow.append(el('div', 'small text-secondary py-2', 'ยังไม่มีภารกิจในขั้นนี้'));
+
+    // เครื่องมือของด่าน: ลิงก์ไปหน้าที่เกี่ยวข้อง
+    const tools = el('div', 'stage-tools');
+    const toolChip = (icon, label, onClick, badge) => {
+      const b = el('button', 'stage-tool');
+      b.type = 'button';
+      b.append(el('i', 'fas ' + icon + ' me-1'), document.createTextNode(label));
+      if (badge !== undefined && badge !== '') b.append(el('span', 'stage-tool-badge', String(badge)));
+      b.addEventListener('click', onClick);
+      return b;
+    };
+    if (Cases.detail.canSeeBait) {
+      if (code === 'ST10') tools.append(toolChip('fa-envelope-open-text', 'หนังสือขอข้อมูล', () => goCase('letters')));
+      if (code === 'ST05') tools.append(toolChip('fa-user-group', 'บุคคล / นิติบุคคล', () => goCase('persons'), (Cases.detail.fieldCounts || {}).persons || 0));
+      if (code === 'ST06' || code === 'ST10') tools.append(toolChip('fa-map-location-dot', 'สถานที่ของคดี', () => goCase('places'), (Cases.detail.fieldCounts || {}).places || 0));
+      if (code === 'ST08' || code === 'ST09') tools.append(toolChip('fa-person-walking-arrow-right', code === 'ST08' ? 'ปฏิบัติการภาคสนาม (มือถือ)' : 'ปฏิบัติการภาคสนาม · AI ขยายผล', () => goCase('field')));
+    }
+    // ปุ่มลัดใต้แผนภาพด่านเลิกแสดง (ซ้ำกับเมนูซ้าย)
+    head.replaceChildren(top, flow);
+  }
+
+  function renderStagePage() {
+    const body = document.getElementById('stageBody');
+    const tasks = stageTasks(Cases.stage).filter(t => t.status !== 'ยกเลิก');
+    if (!tasks.length) {
+      const empty = el('div', 'empty-state');
+      empty.append(el('i', 'fas fa-inbox fa-2x d-block mb-2'), document.createTextNode('ยังไม่มีภารกิจในขั้นนี้'));
+      if (Cases.detail.caseData.isMember) empty.append(el('div', 'mt-2'), actionButton('btn-sm btn-accent fw-bold', 'fa-plus', 'เพิ่มงานในขั้นนี้', () => openTaskForm({ stageCode: Cases.stage })));
+      body.replaceChildren(empty);
+      setGuide(stageGuide(Cases.stage));
+      return;
+    }
+    const task = tasks.find(t => t.taskId === Cases.stageTask) || sectionOfTask(tasks, Cases.stageTask) || tasks[0];
+    if (task.isSection && task.taskId !== Cases.stageTask) Cases.sectionFocus = Cases.stageTask;
+    Cases.stageTask = task.taskId;
+    // วิเคราะห์เส้นเงิน ทำในหน้าผังเส้นเงิน + ทะเบียนบัญชี
+    if (task.playbookCode === 'M01') { Cases.recent = task.taskId; return goCase('accounts', { stage: 'ST04' }); }
+    renderStepWorkspace(task, body);
+    // แถบขวาในหน้าหัวข้อย่อย = วิธีทำ (ข้อมูลที่มีแล้ว และคำอธิบายด่าน อยู่กลางหน้า/หัวด่านแล้ว)
+    const g = taskGuide(task);
+    g.kind = '';
+    g.sections = g.sections.filter(sec => sec.title !== 'ข้อมูลที่มีแล้ว');
+    setGuide(g);
+  }
+
+  function renderBaitlogGuide() {
+    setGuide({ icon: 'fa-timeline', title: 'บันทึกล่อเล่นทั้งหมด', intro: 'ไทม์ไลน์ทุกรายการของสายลับเรียงตามเวลา ใช้ร่างรายงานและเรียงภาพหลักฐาน',
+      sections: [{ title: 'เคล็ดลับ', items: ['กดรายการเพื่อดู/แก้ไข', 'ปุ่มดินสอ = แก้ไข · ถังขยะ = ลบ (ต้องยืนยัน)', 'ภาพในรายงานเรียงเลขตามเวลาของรายการ'] }] });
+  }
+
+  function renderAccountsGuide() {
+    const legend = typeof renderMoneyLegend === 'function' ? renderMoneyLegend() : null;
+    setGuide({ icon: 'fa-money-bill-transfer', title: 'ผังเส้นทางการเงิน', intro: 'เริ่มจากเงินที่สายลับฝากเข้าเว็บ แล้วไล่ต่อไปทีละแถว จนถึงผู้รับผลประโยชน์ / จุดถอนเงินสด',
+      sections: [{ title: 'ขั้นตอน', ordered: true, items: ['ได้ไฟล์ Excel จากธนาคาร → กด "เพิ่มไฟล์ Statement"', 'แตะบัญชีบนผัง → ดูเงินเข้า-ออก คะแนนน่าสงสัย', 'ติ๊กบัญชีที่ควรขอเพิ่ม → "เพิ่มลงผัง" ได้งานขอข้อมูลบัญชีถัดไปเอง', 'จุดถอนเงินสด/เปลี่ยนสภาพเงิน → สั่งการฝ่ายสืบสวน'] },
+        { title: 'ผังสถานะบัญชี + เครือข่าย', items: ['อยู่ด่าน 5 หัวข้อ "วิเคราะห์บุคคลและสถานที่"', 'แถวละบัญชี: บุคคล/ผู้ถือ → บัญชี (ตราธนาคาร + สัญลักษณ์สถานะ) → สถานที่'] },
+        { title: 'ทะเบียนบัญชี (ตารางอ้างอิง)', items: ['คอลัมน์น้อย ใช้สัญลักษณ์ ชี้เพื่อดูคำอธิบาย', 'ติ๊กหลายบัญชี → เปลี่ยนสถานะพร้อมกัน หรือดาวน์โหลดไฟล์ Statement รวม .zip', 'ปุ่ม ✈ = สั่งลงพื้นที่ดูกล้องจุดที่ยังไม่สั่ง'] },
+        legend ? { title: 'สัญลักษณ์ในผัง', node: legend } : null].filter(Boolean) });
+  }
+
+  function renderRegisterGuide() {
+    setGuide({ icon: 'fa-table-list', title: 'ทะเบียนบัญชี', intro: 'ทุกบัญชีในคดีรวมในตารางเดียว ติดตามว่าขอข้อมูลแล้วหรือยัง เก็บไฟล์ Statement (ไฟล์ดิบ + ไฟล์ที่คลีนแล้ว) ของแต่ละบัญชี',
+      sections: [
+        { title: 'ใช้งานอย่างไร', ordered: true, items: ['ติ๊กบัญชีที่ทำหนังสือขอแล้ว กด "ขอแล้ว รอผล" (ระบบจดวันที่ให้)', 'ได้ Statement แล้วกด "เพิ่มไฟล์ Statement" ระบบเปลี่ยนเป็น "ได้รับข้อมูลแล้ว"', 'ปุ่มไฟล์ = เปิด/ดาวน์โหลดไฟล์ดิบและไฟล์ที่คลีนแล้ว', 'ติ๊กหลายบัญชี กด "ดาวน์โหลดไฟล์ที่เลือก (.zip)" ส่งต่อให้ฝ่ายวิเคราะห์'] },
+        { title: 'เคล็ดลับ', items: ['แถบด้านบนสรุปจำนวนบัญชีแต่ละสถานะ และบัญชีที่ขอไปเกิน 14 วันยังไม่ได้ผล', 'กดที่บัญชี = เปิดรายละเอียด เพิ่มบุคคล/สถานที่/สั่งเก็บภาพกล้องได้'] }
+      ] });
+  }
+
+  function renderFieldPageGuide(kind) {
+    const isPerson = kind === 'person';
+    setGuide({ icon: isPerson ? 'fa-user-group' : 'fa-map-location-dot', title: isPerson ? 'บุคคล / นิติบุคคลของคดี' : 'สถานที่ของคดี',
+      intro: isPerson ? 'รวบรวมผู้ต้องหาตามหมายจับและผู้เกี่ยวข้อง บทบาทแต่ละคนในขบวนการ ใช้วางแผนขอหมายจับและปฏิบัติการจับกุม'
+        : 'รวบรวมจุดกดเงิน จุดนำเงินออก จุดเปลี่ยนสภาพเงิน ที่พักแอดมิน/ผู้ต้องหา ใช้วางแผนลงพื้นที่และขอหมายค้น',
+      sections: [
+        { title: 'ใช้งานอย่างไร', ordered: true, items: [
+          'ดูกล่อง "ระบบพบจากข้อมูลคดี" ติ๊กแล้วกด "เพิ่มที่เลือก" (' + (isPerson ? 'จากเจ้าของบัญชีในผังเงิน' : 'จากจุดถอนเงินสดใน Statement/ปลายทางเงิน') + ')',
+          'คลิกแถวหรือกล่องในผัง = เปิดรายละเอียด กรอกเพิ่ม และเลือกความเชื่อมโยง (' + (isPerson ? 'บัญชี' : 'บุคคล + บัญชี') + ')',
+          'กด "สั่งการลงพื้นที่" = งานไปรอฝ่ายสืบสวนในด่าน 5 (บุคคล/สถานที่)',
+          isPerson ? 'ข้อมูลบุคคล (ชื่อ เลขประจำตัว ที่อยู่ บทบาท) ใช้ร่างคำร้องขอหมายจับ/บันทึกการจับกุมอัตโนมัติ' : 'สถานที่ประเภท "ที่พัก/ที่ทำการ" พร้อมที่อยู่ ใช้ร่างคำร้องขอหมายค้น/บันทึกการตรวจค้นอัตโนมัติ'] },
+        { title: 'สีในผังเชื่อมโยง', legend: isPerson
+          ? [['qs-todo', 'ยังไม่ขอหมายจับ', ''], ['qs-active', 'เสนอขอหมายจับแล้ว', ''], ['qs-over', 'มีหมายจับแล้ว', 'เป้าหมายจับกุม'], ['qs-done', 'จับกุมแล้ว', '']]
+          : [['qs-todo', 'ยังไม่ตรวจ', ''], ['qs-active', 'สั่งการลงพื้นที่แล้ว', ''], ['qs-done', 'ตรวจสอบแล้ว', '']] },
+        { title: 'เส้นในผัง', items: ['บุคคล — บัญชี: เป็นเจ้าของ/ผู้ใช้บัญชี', 'บัญชี — สถานที่: กดเงิน/ใช้จ่ายที่นี่', 'บุคคล — สถานที่: อยู่อาศัย/พบตัวที่นี่'] }
+      ] });
+  }
+
+  function renderDocsGuide() {
+    setGuide({ icon: 'fa-folder-tree', title: 'เอกสารคดี', intro: 'หลักฐานและไฟล์ประกอบคดี AI อ่านเป็นข้อความเก็บไว้ใช้ร่างรายงาน',
+      sections: [{ title: 'หมวดเอกสาร', items: ['ภาพถ่ายประกอบ', 'แผนที่', 'เอกสารอื่นๆ (หนังสือตอบธนาคาร KYC ทะเบียนราษฎร DBD)'] },
+        { title: 'ตารางเอกสารที่กำลังทำ / ผลิตแล้ว', items: ['รวมรายงาน หมาย และหนังสือของคดีทุกฉบับ', 'ทำค้าง = AI ร่างแล้ว/กำลังตรวจ · ตรวจครบ = รอส่งออก · ผลิตแล้ว = ส่งออก Word/PDF แล้ว', 'คลิกแถว = เปิดเอกสารนั้นที่หน้าออกรายงาน'] },
+        { title: 'อยู่หน้าออกรายงาน', items: ['หมายค้นที่ศาลออก (คอลัมน์หมายค้น)', 'นำเข้ารายงาน/คำร้องที่ทำนอกระบบ (ที่แถวของชนิดเอกสารนั้น)', 'ไฟล์ตัวอย่างให้ AI เรียนรู้ (รายชนิด และคลังทั่วไป)'] }] });
+  }
+
+  function renderReportGuide() {
+    setGuide({ icon: 'fa-file-export', title: 'ออกรายงาน', intro: 'เอกสารแต่ละฉบับเหมือนภารกิจ: ต้องเก็บข้อมูลจากด่านต่าง ๆ ให้ครบก่อน จึงสร้างได้ (AI ร่าง คนตรวจทานก่อนส่งออก)',
+      sections: [
+        { title: 'หมวดเอกสาร', items: ['รายงานสืบสวน: เบื้องต้น / เพิ่มเติม / เส้นทางการเงิน / นิติบุคคล', 'เกี่ยวกับหมายค้น: รายงานพิสูจน์สถานที่ → รายงานเพื่อขอหมายค้น → คำร้องขอหมายค้น → หมายค้นที่ศาลออก (อัปโหลด)',
+          'เกี่ยวกับหมายจับ: สรุปรายงานการสืบสวน → คำร้องขอหมายจับ', 'บันทึกหลังตรวจค้น / จับกุม: บันทึกการตรวจค้น + ภาพถ่ายประกอบการตรวจค้น + บันทึกการจับกุม', 'อื่นๆ: รายงานกำหนดเรื่องเอง'] },
+        { title: 'สัญลักษณ์ข้อมูลที่ต้องใช้', legend: [['qs-done', 'มีแล้ว', ''], ['qs-active', 'ต้องมี', 'ขาดแล้วเอกสารไม่ครบ'], ['qs-locked', 'ควรมี', 'มีแล้วเอกสารดีขึ้น'], ['qs-over', 'ต้องมีก่อนสร้าง', 'ระบบล็อกจนกว่าจะมี']] },
+        { title: 'เคล็ดลับ', items: ['กด "ไปกรอก" = ไปด่าน/งานย่อยที่เก็บข้อมูลนั้นทันที', 'กด "ดูโครงเอกสาร" = ดูหัวข้อและข้อมูลที่ระบบจะเติมก่อนสร้าง', 'บันทึกการตรวจค้น/จับกุม ต้องเล่าผลการปฏิบัติให้ AI ก่อน (AI ไม่แต่งเหตุการณ์)', 'คำร้องต่อศาลเป็นร่างเนื้อหา ให้คัดลงแบบพิมพ์ของศาลและตรวจถ้อยคำกฎหมายก่อนยื่น'] }
+      ] });
+  }
+
+  function renderLettersGuide() {
+    setGuide({ icon: 'fa-envelope-open-text', title: 'หนังสือขอข้อมูล', intro: 'หนังสือราชการขอข้อมูลจากหน่วยงานภายนอก ระบบเติมข้อมูลที่ได้จากคดีให้ (IP, บัญชี, จุดกดเงิน) แล้วส่งออก Word/PDF',
+      sections: [
+        { title: 'ชนิดหนังสือ', items: ['ISP: ขอชื่อ-ที่อยู่ผู้ใช้อินเทอร์เน็ตจาก IP (จาก Phishing)', 'ธนาคาร: ขอ KYC + Statement ของบัญชี', 'ค่ายมือถือ: ขอผู้จดทะเบียนเบอร์', 'กล้องวงจรปิด: ขอภาพตู้ ATM/สาขา/ร้านค้า'] },
+        { title: 'เคล็ดลับ', items: ['ตรวจผู้รับและมาตราทางกฎหมายให้ตรงอำนาจของหน่วยก่อนส่งทุกครั้ง', 'หนังสือขอบัญชีจะระบุบัญชีที่ยังไม่ได้ขอให้อัตโนมัติ', 'ติดตามสถานะบัญชีที่ขอไปที่หน้า "ทะเบียนบัญชี"'] }
+      ] });
+  }
+
+</script>

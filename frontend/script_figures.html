@@ -1,0 +1,396 @@
+<script>
+  /* ================= ภาพประกอบรายงาน: เลือกภาพจากทุกแหล่งของคดี + แทรกระหว่างข้อความ (backend/figures.js) =================
+     - หน้าเริ่มร่าง: เลือกภาพที่จะใส่ (ตั้งต้น = ภาพตรวจเว็บ/ล่อเล่นทั้งหมด) AI อ้าง "(ภาพที่ N)" ตามเลขที่เลือก
+     - หน้ารายงาน: กล่อง "ภาพประกอบ" เพิ่ม/ลบ/เรียง/แก้คำบรรยาย · เรียงเลขภาพตามลำดับในเนื้อหา
+     - แก้หัวข้อ: ปุ่ม "แทรกภาพ" วางบรรทัด [ภาพที่ N] ตรงเคอร์เซอร์ (ภาพไปอยู่ตรงนั้นพอดี) หรืออ้าง (ภาพที่ N) ท้ายประโยค */
+  const Fig = { caseId: '', pool: null, sources: {}, pick: null, manage: null, filter: 'all', queue: [], loading: 0 };
+  const FIG_SOURCE_ICON = { bait: 'fa-globe', place: 'fa-location-dot', field: 'fa-person-military-pointing', doc: 'fa-folder-open' };
+
+  async function loadFigurePool(force) {
+    if (!force && Fig.pool && Fig.caseId === Report.caseId) return Fig.pool;
+    const result = await callApi('apiGetFigurePool', Report.caseId);
+    if (!result || !result.success) throw new Error((result && result.message) || 'โหลดคลังภาพไม่สำเร็จ');
+    Object.assign(Fig, { caseId: Report.caseId, pool: result.pool, sources: result.sources || {} });
+    return Fig.pool;
+  }
+
+  // ภาพย่อ: โหลดเมื่อเลื่อนมาเห็น ทีละ 2 ภาพ ใช้แคชเดียวกับพรีวิวรายงาน
+  const figObserver = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
+    entries.forEach(e => { if (e.isIntersecting) { figObserver.unobserve(e.target); figQueue(e.target); } });
+  }, { rootMargin: '120px' }) : null;
+
+  function figThumb(item, cls) {
+    const box = el('div', 'fig-thumb ' + (cls || ''));
+    box.dataset.att = item.attachmentId;
+    const cached = Report.images[item.attachmentId];
+    if (cached) { const img = el('img'); img.src = cached; img.alt = item.caption || item.fileName || ''; box.append(img); return box; }
+    box.append(el('i', 'fas ' + (FIG_SOURCE_ICON[item.source] || 'fa-image')));
+    if (figObserver) figObserver.observe(box); else figQueue(box);
+    return box;
+  }
+
+  function figQueue(box) {
+    Fig.queue.push(box);
+    figPump();
+  }
+
+  async function figPump() {
+    while (Fig.loading < 2 && Fig.queue.length) {
+      const box = Fig.queue.shift();
+      const id = box.dataset.att;
+      Fig.loading++;
+      (async () => {
+        try {
+          let src = Report.images[id];
+          if (!src) {
+            const file = await callApi('apiGetAttachment', id);
+            if (file && file.success && /^image\//.test(file.mimeType)) src = Report.images[id] = 'data:' + file.mimeType + ';base64,' + file.base64;
+          }
+          document.querySelectorAll('.fig-thumb[data-att="' + id + '"]').forEach(b => {
+            if (!src || b.querySelector('img')) return;
+            const img = el('img');
+            img.src = src;
+            img.alt = '';
+            b.replaceChildren(img);
+          });
+        } catch (error) {
+          console.error(error);
+        } finally {
+          Fig.loading--;
+          figPump();
+        }
+      })();
+    }
+  }
+
+  /* ---------- ตัวเลือกภาพ (ใช้ทั้งหน้าเริ่มร่าง และกล่องภาพประกอบของรายงาน) ----------
+     state = { picked: [{ attachmentId, caption }] } · onChange() เรียกทุกครั้งที่เปลี่ยน */
+  function figureSelector(state, onChange) {
+    const wrap = el('div', 'fig-box');
+    const draw = () => {
+      const pool = Fig.pool || [];
+      const byId = Object.fromEntries(pool.map(p => [p.attachmentId, p]));
+      const sel = el('ol', 'fig-sel');
+      if (!state.picked.length) sel.append(el('li', 'fig-empty', 'ยังไม่ได้เลือกภาพ — แตะภาพในคลังด้านล่างเพื่อเพิ่ม'));
+      state.picked.forEach((p, i) => {
+        const item = byId[p.attachmentId] || { attachmentId: p.attachmentId, caption: p.caption, fileName: '(ไฟล์ถูกลบ)' };
+        const li = el('li', 'fig-row' + (byId[p.attachmentId] ? '' : ' is-missing'));
+        const cap = el('input', 'form-control form-control-sm');
+        cap.value = p.caption || '';
+        cap.maxLength = 200;
+        cap.placeholder = 'คำบรรยายใต้ภาพ เช่น หน้าเว็บไซต์ที่เปิดให้เล่นพนัน';
+        cap.setAttribute('aria-label', 'คำบรรยายภาพที่ ' + (i + 1));
+        cap.addEventListener('change', () => { p.caption = cap.value.trim(); onChange(); });
+        const text = el('div', 'fig-row-text');
+        text.append(el('div', 'fig-row-no', 'ภาพที่ ' + (i + 1)), cap);
+        const btns = el('div', 'fig-row-btns');
+        const mk = (icon, label, fn, disabled) => {
+          const b = el('button', 'btn btn-sm btn-outline-light');
+          b.type = 'button';
+          b.title = label;
+          b.setAttribute('aria-label', label);
+          b.disabled = !!disabled;
+          b.append(el('i', 'fas ' + icon));
+          b.addEventListener('click', fn);
+          return b;
+        };
+        btns.append(
+          mk('fa-arrow-up', 'เลื่อนขึ้น', () => { state.picked.splice(i - 1, 0, state.picked.splice(i, 1)[0]); onChange(); draw(); }, i === 0),
+          mk('fa-arrow-down', 'เลื่อนลง', () => { state.picked.splice(i + 1, 0, state.picked.splice(i, 1)[0]); onChange(); draw(); }, i === state.picked.length - 1),
+          mk('fa-xmark', 'เอาออก', () => { state.picked.splice(i, 1); onChange(); draw(); }));
+        li.append(figThumb(item, 'is-sm'), text, btns);
+        sel.append(li);
+      });
+
+      // คลังภาพของคดี แยกตามแหล่ง
+      const counts = {};
+      pool.forEach(p => { counts[p.source] = (counts[p.source] || 0) + 1; });
+      const chips = el('div', 'fig-chips');
+      [['all', 'ทั้งหมด', pool.length]].concat(Object.keys(Fig.sources).filter(k => counts[k]).map(k => [k, Fig.sources[k], counts[k]])).forEach(([k, label, n]) => {
+        const c = el('button', 'fig-chip' + (Fig.filter === k ? ' is-on' : ''));
+        c.type = 'button';
+        if (k !== 'all') c.append(el('i', 'fas ' + FIG_SOURCE_ICON[k] + ' me-1'));
+        c.append(document.createTextNode(label + ' ' + n));
+        c.addEventListener('click', () => { Fig.filter = k; draw(); });
+        chips.append(c);
+      });
+      const upInput = el('input', 'd-none');
+      upInput.type = 'file';
+      upInput.accept = 'image/png,image/jpeg,image/gif';
+      upInput.multiple = true;
+      upInput.addEventListener('change', () => uploadFigureImages(upInput.files, state, () => { onChange(); draw(); }));
+      const up = actionButton('btn-sm btn-outline-light ms-auto', 'fa-cloud-arrow-up', 'อัปโหลดภาพใหม่', () => upInput.click());
+      const libHead = el('div', 'd-flex flex-wrap gap-2 align-items-center mt-3 mb-2');
+      libHead.append(el('div', 'small fw-bold', 'คลังภาพของคดี (แตะเพื่อเพิ่ม/เอาออก)'), up, upInput);
+      const grid = el('div', 'fig-grid');
+      const shown = pool.filter(p => Fig.filter === 'all' || p.source === Fig.filter);
+      if (!shown.length) grid.append(el('div', 'small text-secondary', pool.length ? 'ไม่มีภาพในหมวดนี้' : 'คดีนี้ยังไม่มีไฟล์ภาพ (PNG / JPEG / GIF) — แนบภาพในด่านต่าง ๆ หรือกด "อัปโหลดภาพใหม่"'));
+      shown.forEach(p => {
+        const idx = state.picked.findIndex(x => x.attachmentId === p.attachmentId);
+        const tile = el('button', 'fig-tile' + (idx !== -1 ? ' is-on' : ''));
+        tile.type = 'button';
+        tile.title = p.caption + (p.group ? ' · ' + p.group : '');
+        tile.setAttribute('aria-pressed', idx !== -1 ? 'true' : 'false');
+        tile.append(figThumb(p), el('span', 'fig-tile-cap', p.caption || p.fileName));
+        if (idx !== -1) tile.append(el('span', 'fig-tile-no', String(idx + 1)));
+        tile.addEventListener('click', () => {
+          if (idx !== -1) state.picked.splice(idx, 1);
+          else state.picked.push({ attachmentId: p.attachmentId, caption: p.caption });
+          onChange();
+          draw();
+        });
+        grid.append(tile);
+      });
+      wrap.replaceChildren(
+        el('div', 'small text-secondary mb-2', 'เลขภาพเรียงตามลำดับนี้ · ในเนื้อหาอ้างเป็น "(ภาพที่ N)" หรือกด "แทรกภาพ" ตอนแก้หัวข้อ เพื่อวางภาพตรงจุดที่ต้องการ'),
+        sel, libHead, chips, grid);
+    };
+    draw();
+    wrap.redraw = draw;
+    return wrap;
+  }
+
+  // อัปโหลดภาพเข้าคลังเอกสารคดี (หมวดภาพถ่ายประกอบ) แล้วเพิ่มเข้ารายการที่เลือก
+  async function uploadFigureImages(files, state, done) {
+    const list = [...(files || [])];
+    if (!list.length) return;
+    const big = list.find(f => f.size > 10 * 1024 * 1024);
+    if (big) return Swal.fire({ icon: 'warning', title: 'ไฟล์ใหญ่เกิน 10 MB', text: big.name });
+    showLoader(true);
+    try {
+      const added = [];
+      for (const file of list) {
+        const up = await callApi('apiUploadHubDocument', {
+          kind: 'CASE', caseId: Report.caseId, category: 'ภาพถ่ายประกอบ',
+          fileName: file.name, mimeType: file.type || mimeFromName(file.name), base64: await readFileBase64(file)
+        });
+        if (!up || !up.success) { showLoader(false); return showApiError(up, 'อัปโหลดไม่สำเร็จ'); }
+        added.push({ attachmentId: up.attachmentId, caption: file.name.replace(/\.[a-z0-9]+$/i, '') });
+      }
+      await loadFigurePool(true);
+      showLoader(false);
+      added.forEach(a => { if (!state.picked.some(p => p.attachmentId === a.attachmentId)) state.picked.push(a); });
+      done();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ---------- หน้าเริ่มร่าง: เลือกภาพที่จะใส่ ---------- */
+  function renderFigurePicker() {
+    const box = el('details', 'mf-howto mb-3 fig-picker');
+    const summary = el('summary', 'small fw-bold');
+    const setSummary = () => {
+      summary.replaceChildren(el('i', 'fas fa-images me-2'), document.createTextNode(
+        Fig.pick ? 'ภาพประกอบในรายงาน · เลือกแล้ว ' + Fig.pick.picked.length + ' ภาพ (AI จะอ้างเลขภาพเหล่านี้ในเนื้อหา)' : 'ภาพประกอบในรายงาน · กำลังโหลดคลังภาพ...'));
+    };
+    Fig.pick = null;
+    setSummary();
+    const body = el('div', 'mt-2', '');
+    box.append(summary, body);
+    loadFigurePool().then(pool => {
+      // ตั้งต้น: ภาพตรวจเว็บ/ล่อเล่น/Phishing ทั้งหมด (เหมือนเดิม)
+      Fig.pick = { picked: pool.filter(p => p.source === 'bait').map(p => ({ attachmentId: p.attachmentId, caption: p.caption })) };
+      Fig.filter = 'all';
+      setSummary();
+      body.replaceChildren(figureSelector(Fig.pick, setSummary));
+    }).catch(error => {
+      Fig.pick = null;
+      summary.replaceChildren(el('i', 'fas fa-images me-2'), document.createTextNode('ภาพประกอบในรายงาน · ใช้ภาพตรวจเว็บ/ล่อเล่นทั้งหมด (โหลดคลังภาพไม่สำเร็จ)'));
+      console.error(error);
+    });
+    return box;
+  }
+
+  // ส่งไปกับคำสั่งร่าง (null = ให้ระบบใช้แบบเดิม)
+  function figurePickPayload() {
+    return Fig.pick ? Fig.pick.picked.map(p => ({ attachmentId: p.attachmentId, caption: p.caption })) : undefined;
+  }
+
+  /* ---------- หน้ารายงาน: กล่องภาพประกอบ ---------- */
+  async function reportFigureList(report, force) {
+    if (force) delete Report.figures[report.reportId];
+    let list = Report.figures[report.reportId];
+    if (!list) {
+      const result = await callApi('apiGetReportFigures', report.reportId);
+      if (!result || !result.success) throw new Error((result && result.message) || 'โหลดภาพประกอบไม่สำเร็จ');
+      list = Report.figures[report.reportId] = result.figures;
+    }
+    return list;
+  }
+
+  // เลขภาพที่อ้างในเนื้อหา (รวมบรรทัด [ภาพที่ N])
+  function referencedFigureNos(report) {
+    const used = new Set();
+    report.sections.forEach(s => [...String(s.content || '').matchAll(/ภาพ(?:ประกอบการสืบสวน)?ที่\s*([0-9]+)/g)].forEach(m => used.add(Number(m[1]))));
+    return used;
+  }
+
+  function inPool(list) {
+    const ids = new Set((Fig.pool || []).map(p => p.attachmentId));
+    return list.filter(f => ids.has(f.attachmentId));
+  }
+
+  function renderFigurePanel(report) {
+    const box = el('details', 'mf-howto no-print mb-3 fig-panel');
+    const summary = el('summary', 'small fw-bold');
+    summary.append(el('i', 'fas fa-images me-2'), document.createTextNode('ภาพประกอบ · กำลังโหลด...'));
+    const body = el('div', 'mt-2');
+    box.append(summary, body);
+    let loaded = false;
+    const load = async () => {
+      try {
+        const [list] = await Promise.all([reportFigureList(report), loadFigurePool()]);
+        const used = referencedFigureNos(report);
+        const notUsed = list.filter(f => !used.has(f.no)).length;
+        summary.replaceChildren(el('i', 'fas fa-images me-2'), document.createTextNode('ภาพประกอบ ' + list.length + ' ภาพ' + (notUsed ? ' · ยังไม่ได้แทรกในเนื้อหา ' + notUsed + ' ภาพ' : '')));
+        if (!box.open || loaded) return;
+        loaded = true;
+        // เฉพาะภาพที่ยังอยู่ในคลัง (ไฟล์ที่ถูกลบ / PDF ใส่ในเอกสารไม่ได้)
+        const state = { picked: inPool(list).map(f => ({ attachmentId: f.attachmentId, caption: f.text || '' })) };
+        let dirty = false;
+        const save = actionButton('btn-sm btn-accent fw-bold', 'fa-floppy-disk', 'บันทึกภาพประกอบ', () => saveReportFigures(report, state.picked));
+        save.disabled = true;
+        const renumber = actionButton('btn-sm btn-outline-light', 'fa-arrow-down-1-9', 'เรียงเลขภาพตามลำดับในเนื้อหา', () => renumberReportFigures(report, dirty));
+        const actions = el('div', 'd-flex flex-wrap gap-2 mt-3');
+        actions.append(save, renumber);
+        const notes = el('div', 'small text-secondary mt-2',
+          'วางภาพระหว่างข้อความ: แตะหัวข้อในกระดาษ > "แทรกภาพ" · ภาพที่ไม่ได้อ้างในเนื้อหาจะไม่ปรากฏในเอกสาร · เปลี่ยนลำดับแล้วกด "เรียงเลขภาพตามลำดับในเนื้อหา" ให้ระบบแก้เลขในเนื้อหาให้');
+        body.replaceChildren(figureSelector(state, () => { dirty = true; save.disabled = false; }), actions, notes);
+        if (list.some(f => !used.has(f.no))) {
+          const warn = el('div', 'app-notice mt-2', 'ยังไม่ได้แทรกในเนื้อหา: ' + list.filter(f => !used.has(f.no)).map(f => 'ภาพที่ ' + f.no).join(', '));
+          body.append(warn);
+        }
+      } catch (error) {
+        summary.replaceChildren(el('i', 'fas fa-images me-2'), document.createTextNode('ภาพประกอบ · โหลดไม่สำเร็จ'));
+        console.error(error);
+      }
+    };
+    box.addEventListener('toggle', () => { if (box.open) load(); });
+    if (Report.figPanelOpen) box.open = true;
+    load();
+    return box;
+  }
+
+  async function saveReportFigures(report, picked) {
+    showLoader(true);
+    try {
+      const result = await callApi('apiSaveReportFigures', report.reportId, picked.map(p => ({ attachmentId: p.attachmentId, caption: p.caption })));
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'บันทึกภาพประกอบไม่สำเร็จ');
+      Report.figPanelOpen = true;
+      delete Report.figures[report.reportId];
+      Swal.fire({ icon: 'success', title: result.message, timer: 1800, showConfirmButton: false });
+      await loadReportPane(true);
+      queueDriveSave(report.reportId);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function renumberReportFigures(report, dirty) {
+    if (dirty) return Swal.fire({ icon: 'info', title: 'กด "บันทึกภาพประกอบ" ก่อน', text: 'แล้วค่อยเรียงเลขภาพตามเนื้อหา' });
+    const ok = await Swal.fire({ icon: 'question', title: 'เรียงเลขภาพตามลำดับในเนื้อหา?',
+      text: 'ภาพที่อ้างก่อนได้เลขน้อยกว่า ระบบแก้เลข "ภาพที่ N" ในทุกหัวข้อให้ (ย้อนดูได้จาก "ประวัติ" ของแต่ละหัวข้อ)',
+      showCancelButton: true, confirmButtonText: 'เรียงเลย', cancelButtonText: 'ยกเลิก' });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const result = await callApi('apiRenumberReportFigures', report.reportId);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'เรียงเลขภาพไม่สำเร็จ');
+      Report.figPanelOpen = true;
+      delete Report.figures[report.reportId];
+      Swal.fire({ icon: 'success', title: result.message, timer: 2200, showConfirmButton: false });
+      await loadReportPane(true);
+      queueDriveSave(report.reportId);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ---------- แก้หัวข้อ: แทรกภาพตรงเคอร์เซอร์ ---------- */
+  async function openInsertFigure() {
+    const report = currentReport();
+    const editor = document.getElementById('sectionEditor');
+    const caret = { start: editor.selectionStart, end: editor.selectionEnd };
+    showLoader(true);
+    let list;
+    try {
+      [list] = await Promise.all([reportFigureList(report), loadFigurePool()]);
+      showLoader(false);
+    } catch (error) {
+      return showError(error);
+    }
+    const used = referencedFigureNos(report);
+    const html = el('div', 'text-start');
+    const mode = el('div', 'fig-mode mb-2');
+    const modes = [['block', 'วางภาพตรงเคอร์เซอร์', 'ตัดย่อหน้าตรงนั้น ภาพอยู่ระหว่างข้อความพอดี'], ['ref', 'อ้างท้ายประโยค', 'พิมพ์ "(รายละเอียดปรากฏตามภาพที่ N)" ภาพอยู่ใต้ย่อหน้านี้']];
+    let chosenMode = 'block';
+    modes.forEach(([k, label, hint], i) => {
+      const lab = el('label', 'fig-mode-opt');
+      const r = el('input', 'form-check-input me-2');
+      r.type = 'radio';
+      r.name = 'figInsertMode';
+      r.checked = i === 0;
+      r.addEventListener('change', () => { chosenMode = k; });
+      const t = el('span');
+      t.append(el('b', '', label), el('span', 'd-block small text-secondary', hint));
+      lab.append(r, t);
+      mode.append(lab);
+    });
+    html.append(mode);
+    const pick = async (no, addItem) => {
+      Swal.close();
+      if (addItem) {
+        const picked = inPool(list).map(f => ({ attachmentId: f.attachmentId, caption: f.text || '' })).concat([addItem]);
+        showLoader(true);
+        const result = await callApi('apiSaveReportFigures', report.reportId, picked);
+        showLoader(false);
+        if (!result || !result.success) return showApiError(result, 'เพิ่มภาพไม่สำเร็จ');
+        delete Report.figures[report.reportId];
+        no = picked.length;
+      }
+      const v = editor.value;
+      let before = v.slice(0, caret.start), after = v.slice(caret.end);
+      let insert;
+      if (chosenMode === 'block') {
+        before = before.replace(/[ \t]+$/, '');
+        after = after.replace(/^[ \t]+/, '');
+        insert = (before && !/\n\s*\n$/.test(before) ? (before.endsWith('\n') ? '\n' : '\n\n') : '') + '[ภาพที่ ' + no + ']' + (after && !/^\s*\n\s*\n/.test(after) ? (after.startsWith('\n') ? '\n' : '\n\n') : '');
+      } else {
+        insert = (before && !/\s$/.test(before) ? ' ' : '') + '(รายละเอียดปรากฏตามภาพที่ ' + no + ')';
+      }
+      editor.value = before + insert + after;
+      const pos = (before + insert).length;
+      editor.focus();
+      editor.setSelectionRange(pos, pos);
+      Report.fromAi = false;
+      if (addItem) Swal.fire({ icon: 'success', title: 'เพิ่มเป็นภาพที่ ' + no + ' แล้ว', text: 'กด "บันทึก" หัวข้อนี้เพื่อให้ภาพแสดงในเอกสาร', timer: 2500, showConfirmButton: false });
+    };
+    const mine = el('div', 'fig-ins-list');
+    if (!list.length) mine.append(el('div', 'small text-secondary', 'รายงานนี้ยังไม่มีภาพ — เลือกจากคลังภาพด้านล่าง'));
+    list.forEach(f => {
+      const b = el('button', 'fig-ins');
+      b.type = 'button';
+      b.append(figThumb(f, 'is-sm'), el('span', 'fig-ins-text', f.caption + (used.has(f.no) ? '' : ' · ยังไม่ได้แทรก')));
+      b.addEventListener('click', () => pick(f.no));
+      mine.append(b);
+    });
+    html.append(el('div', 'small fw-bold mb-1', 'ภาพของรายงานนี้'), mine);
+    const inList = new Set(list.map(f => f.attachmentId));
+    const more = (Fig.pool || []).filter(p => !inList.has(p.attachmentId));
+    if (more.length) {
+      const lib = el('div', 'fig-ins-list');
+      more.forEach(p => {
+        const b = el('button', 'fig-ins');
+        b.type = 'button';
+        b.append(figThumb(p, 'is-sm'), el('span', 'fig-ins-text', p.caption + ' · ' + (Fig.sources[p.source] || '')));
+        b.addEventListener('click', () => pick(0, { attachmentId: p.attachmentId, caption: p.caption }));
+        lib.append(b);
+      });
+      html.append(el('div', 'small fw-bold mt-3 mb-1', 'เพิ่มจากคลังภาพของคดี (ได้เลขภาพถัดไป)'), lib);
+    }
+    Swal.fire({ title: 'แทรกภาพ', html: html, width: 640, showConfirmButton: false, showCancelButton: true, cancelButtonText: 'ปิด' });
+  }
+</script>

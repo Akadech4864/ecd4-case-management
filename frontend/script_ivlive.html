@@ -1,0 +1,550 @@
+<script>
+  /* ================= สอบปากคำแบบสด (รอบ 57) =================
+     กดเริ่มครั้งเดียว ระบบทำต่อเนื่องจนกดหยุด — ไม่ต้องกดอัดทีละช่วง
+     - ถอดเสียงทันที (Web Speech API ของ Chrome · th-TH) → ข้อความไหลขึ้นจอ
+       → ทุก ~25 วินาทีที่มีถ้อยคำใหม่ AI แยกถาม/ตอบ (ข้าฯ) ต่อท้ายคำให้การ + เสนอคำถามนำถัดไปตามองค์ประกอบที่ยังขาด (อิงคดี เหตุการณ์ ฐานความผิด)
+     - บันทึกเสียงเป็นหลักฐานไปพร้อมกัน (MP3 ส่งขึ้นระบบเงียบ ๆ ทุก 5 นาที ไม่ขาดช่วง)
+     - เบราว์เซอร์ที่ไม่มีถอดเสียงทันที: ส่งเสียงให้ AI ทุก 1 นาทีแทน (ผลเหมือนกัน ช้ากว่าเล็กน้อย)
+     - หน้าเว็บ Apps Script อยู่ในกรอบ (iframe) ที่บางเครื่องห้ามใช้ไมโครโฟน → เปิด "หน้าต่างไมค์" แยก (ตัวเดียวกัน ส่งข้อมูลกลับหน้านี้)
+     รอบ 58.2 โทรศัพท์: ในกรอบไม่รู้นโยบาย = ใช้หน้าต่างไมค์ทันที (เปิดในจังหวะแตะ ไม่ให้ถูกบล็อก) · หน้าต่างไมค์ต้องแตะ "เริ่มฟัง" (iPhone ให้เปิดไมค์/เสียงเฉพาะจากการแตะ)
+       · มือถือใช้ไมค์ได้ทีละตัว → ไม่เปิดถอดเสียงของ Chrome ซ้อนกับการอัด ให้ AI ถอดเสียงทุก 1 นาทีแทน · AudioContext ของ Safari (webkitAudioContext) · ข้อผิดพลาดแปลเป็นวิธีแก้ */
+  const IvLive = { on: false, mode: '', where: '', engine: null, popup: null, start: 0, total: 0, level: 0, pending: '', carry: '', interim: '', lines: [], lastSent: 0, busy: false,
+    next: [], missing: [], aiAt: 0, aiAdded: 0, err: '', timer: null, uploads: 0, noStt: false, preferAudio: false };
+
+  // ---------- เครื่องมือไมค์ (ทำงานได้ทั้งในหน้านี้และหน้าต่างไมค์แยก — ห้ามอ้างตัวแปรภายนอก) ----------
+  function ivMicEngine(W, emit, opts) {
+    const o = opts || {};
+    const st = { on: false, ctx: null, stream: null, src: null, proc: null, enc: null, chunks: [], seg: 0, total: 0, rec: null, tick: null };
+    const loadLame = () => (W.lamejs ? Promise.resolve() : new Promise((res, rej) => {
+      const s = W.document.createElement('script');
+      s.src = 'https://cdnjs.cloudflare.com/ajax/libs/lamejs/1.2.1/lame.min.js';
+      s.onload = () => res();
+      s.onerror = () => rej(new Error('โหลดตัวแปลงเสียง MP3 ไม่สำเร็จ'));
+      W.document.head.appendChild(s);
+    }));
+    const cut = () => {
+      if (!st.enc) return;
+      const tail = st.enc.flush();
+      if (tail.length) st.chunks.push(new Int8Array(tail));
+      const seconds = st.seg;
+      const blob = new W.Blob(st.chunks, { type: 'audio/mpeg' });
+      st.chunks = [];
+      st.seg = 0;
+      st.enc = new W.lamejs.Mp3Encoder(1, 16000, 32);
+      if (seconds >= 2) emit('audio', { blob, seconds });
+    };
+    const startStt = () => {
+      const SR = W.SpeechRecognition || W.webkitSpeechRecognition;
+      if (!SR || o.noStt) { emit('nostt', {}); return; }
+      const r = new SR();
+      r.lang = 'th-TH';
+      r.continuous = true;
+      r.interimResults = true;
+      r.onresult = e => {
+        let interim = '';
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          const x = e.results[i];
+          if (x.isFinal) emit('final', { text: x[0].transcript, t: st.total }); else interim += x[0].transcript;
+        }
+        emit('interim', { text: interim });
+      };
+      r.onerror = e => { if (e.error !== 'no-speech' && e.error !== 'aborted') emit('stterror', { error: e.error }); if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { st.rec = null; emit('nostt', { error: e.error }); } };
+      r.onend = () => { if (st.on && st.rec === r) { try { r.start(); } catch (err) { setTimeout(() => { try { r.start(); } catch (e2) { /* เริ่มใหม่ไม่ได้ */ } }, 400); } } };
+      st.rec = r;
+      try { r.start(); } catch (err) { emit('nostt', { error: String(err) }); }
+    };
+    return {
+      async start() {
+        const md = W.navigator.mediaDevices;
+        if (!md || !md.getUserMedia) { const e = new Error('เบราว์เซอร์นี้ไม่ให้เว็บใช้ไมโครโฟน'); e.name = 'Unsupported'; throw e; }
+        const AC = W.AudioContext || W.webkitAudioContext;
+        if (!AC) { const e = new Error('เบราว์เซอร์นี้ไม่รองรับการอัดเสียง'); e.name = 'Unsupported'; throw e; }
+        // สร้าง/ปลุกเสียงทันทีในจังหวะแตะ (iPhone/Android ไม่ให้เริ่มเสียงหลัง await)
+        if (!st.ctx || st.ctx.state === 'closed') { try { st.ctx = new AC({ sampleRate: 16000 }); } catch (e) { st.ctx = new AC(); } }
+        const wake = st.ctx.resume ? st.ctx.resume().catch(() => {}) : Promise.resolve();
+        const mic = md.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        try { st.stream = await mic; } catch (e) { try { st.ctx.close(); } catch (e2) { /* ปิดแล้ว */ } st.ctx = null; throw e; }
+        await wake;
+        await loadLame();
+        st.src = st.ctx.createMediaStreamSource(st.stream);
+        st.proc = st.ctx.createScriptProcessor(4096, 1, 1);
+        st.enc = new W.lamejs.Mp3Encoder(1, 16000, 32);
+        const ratio = st.ctx.sampleRate / 16000;
+        let peak = 0;
+        st.proc.onaudioprocess = e => {
+          if (!st.on) return;
+          const input = e.inputBuffer.getChannelData(0);
+          const n = Math.floor(input.length / ratio);
+          const pcm = new Int16Array(n);
+          for (let i = 0; i < n; i++) {
+            const v = Math.max(-1, Math.min(1, input[Math.floor(i * ratio)]));
+            pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+            peak = Math.max(peak * 0.995, Math.abs(v));
+          }
+          const out = st.enc.encodeBuffer(pcm);
+          if (out.length) st.chunks.push(new Int8Array(out));
+          const dt = input.length / st.ctx.sampleRate;
+          st.seg += dt;
+          st.total += dt;
+          if (st.seg >= (o.segSeconds || 300)) cut();
+        };
+        st.src.connect(st.proc);
+        st.proc.connect(st.ctx.destination);
+        st.on = true;
+        st.tick = W.setInterval(() => { emit('tick', { total: st.total, level: peak }); peak *= 0.6; }, 500);
+        emit('state', { on: true });
+        startStt();
+      },
+      setSegment(sec) { o.segSeconds = sec; },
+      stop() {
+        if (!st.on) return;
+        st.on = false;
+        cut();
+        W.clearInterval(st.tick);
+        try { if (st.rec) { const r = st.rec; st.rec = null; r.stop(); } } catch (e) { /* หยุดแล้ว */ }
+        try { st.proc.disconnect(); st.src.disconnect(); } catch (e) { /* หยุดแล้ว */ }
+        try { st.stream.getTracks().forEach(t => t.stop()); } catch (e) { /* หยุดแล้ว */ }
+        try { st.ctx.close(); } catch (e) { /* หยุดแล้ว */ }
+        emit('state', { on: false });
+      }
+    };
+  }
+
+  // ข้อผิดพลาดไมค์ → ภาษาไทย + วิธีแก้ (ห้ามอ้างตัวแปรภายนอก: ฝังในหน้าต่างไมค์ด้วย)
+  function ivMicErrorText(e, ua) {
+    const n = String(e && e.name || '');
+    const m = String(e && e.message || e || '');
+    const ios = /iPhone|iPad|iPod/i.test(ua || '');
+    const andr = /Android/i.test(ua || '');
+    if (/NotAllowed|Permission|Security/i.test(n + ' ' + m)) return 'ยังไม่ได้อนุญาตไมโครโฟน — ' + (ios ? 'iPhone: ตั้งค่า > Safari (หรือ Chrome) > ไมโครโฟน > อนุญาต แล้วแตะ "เริ่มฟัง" อีกครั้ง'
+      : andr ? 'Android: แตะไอคอนหน้าแถบที่อยู่ > สิทธิ์ > ไมโครโฟน > อนุญาต และตรวจ ตั้งค่าเครื่อง > แอป > Chrome > สิทธิ์ > ไมโครโฟน' : 'อนุญาตไมโครโฟนที่ไอคอนหน้าแถบที่อยู่ แล้วลองใหม่');
+    if (/NotReadable|TrackStart|Abort/i.test(n)) return 'ไมค์ถูกแอปอื่นใช้อยู่ (โทรศัพท์ LINE แอปอัดเสียง หรือแท็บอื่น) — ปิดแอป/แท็บนั้นแล้วลองใหม่';
+    if (/NotFound|DevicesNotFound|Overconstrained/i.test(n)) return 'ไม่พบไมโครโฟนในเครื่องนี้';
+    if (/Unsupported|TypeError/i.test(n)) return m + ' — ใช้ Chrome (Android) หรือ Safari (iPhone) เวอร์ชันล่าสุด ไม่ใช้เบราว์เซอร์ในแอป LINE/Facebook';
+    return (n ? n + ': ' : '') + m;
+  }
+
+  // มือถือ/แท็บเล็ต (ใช้ไมค์ได้ทีละตัว · ไม่ให้เปิดเสียงนอกจังหวะแตะ)
+  function ivIsMobile() { return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent)); }
+
+  // ไมโครโฟนใช้ในกรอบนี้ได้หรือไม่ (Permissions Policy ของ iframe) · อยู่ในกรอบแต่ตรวจไม่ได้ (Safari) = ถือว่าไม่ได้ ใช้หน้าต่างไมค์
+  function ivMicAllowedHere() {
+    try { const fp = document.permissionsPolicy || document.featurePolicy; if (fp && fp.allowsFeature) return fp.allowsFeature('microphone'); } catch (e) { /* ไม่รู้ */ }
+    try { return window.self === window.top; } catch (e) { return false; }
+  }
+
+  function ivLiveEvent(t, d) {
+    if (t === 'state') {
+      IvLive.on = !!d.on;
+      if (!d.on) { clearInterval(IvLive.timer); IvLive.timer = null; ivLiveFlush(true); window.removeEventListener('beforeunload', ivWarnLeave); }
+      ivRenderWork();
+    } else if (t === 'tick') {
+      IvLive.total = d.total;
+      IvLive.level = d.level;
+      const tm = document.getElementById('ivLiveTime');
+      if (tm) tm.textContent = ivClock(d.total);
+      const lv = document.getElementById('ivLiveLevel');
+      if (lv) lv.style.width = Math.round(Math.min(1, d.level * 1.6) * 100) + '%';
+    } else if (t === 'final') {
+      const txt = String(d.text || '').trim();
+      if (!txt) return;
+      IvLive.lines.push({ t: d.t, text: txt });
+      IvLive.pending += (IvLive.pending ? ' ' : '') + txt;
+      IvLive.interim = '';
+      ivLiveTranscript();
+      if (IvLive.pending.length >= 700) ivLiveFlush();
+    } else if (t === 'interim') {
+      IvLive.interim = d.text || '';
+      ivLiveTranscript();
+    } else if (t === 'nostt') {
+      // ไม่มีถอดเสียงทันที: ส่งเสียงให้ AI ทุก 1 นาที
+      IvLive.noStt = true;
+      IvLive.mode = 'audio';
+      if (IvLive.engine) IvLive.engine.setSegment(60);
+      if (IvLive.popup && !IvLive.popup.closed) IvLive.popup.postMessage({ ivCmd: 'segment', sec: 60 }, '*');
+      ivRenderWork();
+    } else if (t === 'stterror') {
+      IvLive.err = 'ถอดเสียง: ' + d.error;
+    } else if (t === 'audio') {
+      ivLiveAudio(d.blob, d.seconds);
+    } else if (t === 'error') {
+      IvLive.err = d.message || 'ไมค์ใช้งานไม่ได้';
+      Swal.fire({ icon: 'error', title: 'ไมค์ใช้งานไม่ได้', text: IvLive.err, footer: 'แก้แล้วแตะ "เริ่มฟัง" ในหน้าต่างไมค์อีกครั้ง หรือกดเริ่มสอบปากคำใหม่' });
+      IvLive.on = false;
+      ivRenderWork();
+    } else if (t === 'popupclosed') {
+      if (IvLive.on) ivLiveEvent('state', { on: false });
+    }
+  }
+
+  window.addEventListener('message', e => {
+    const m = e.data || {};
+    if (!m.ivMic || !IvLive.popup || e.source !== IvLive.popup) return;
+    ivLiveEvent(m.t, m.d || {});
+  });
+
+  function ivWarnLeave(e) { if (IvLive.on) { e.preventDefault(); e.returnValue = ''; } }
+
+  async function ivLiveStart(forcePopup) {
+    if (IvLive.on) return;
+    if (ivIsMobile()) IvLive.preferAudio = true;   // มือถือ: ถอดเสียงของ Chrome แย่งไมค์กับการอัด → ให้ AI ถอดจากเสียงแทน
+    const usePopup = forcePopup || !ivMicAllowedHere();
+    let popup = null;
+    if (usePopup) popup = ivOpenMicWindow();   // ต้องเปิดในจังหวะกด (ก่อน await)
+    if (usePopup && !popup) return Swal.fire({ icon: 'warning', title: 'เบราว์เซอร์บล็อกหน้าต่างไมค์', text: 'อนุญาตป๊อปอัปสำหรับเว็บนี้ แล้วกดเริ่มอีกครั้ง' });
+    if (!Iv.rec.id) { const ok = await ivSave(true); if (!ok) { if (popup) popup.close(); return Swal.fire({ icon: 'error', title: 'บันทึกคำให้การก่อนเริ่มไม่สำเร็จ' }); } }
+    Object.assign(IvLive, { start: Date.now(), total: 0, pending: '', carry: '', interim: '', lastSent: Date.now(), busy: false, err: '', noStt: false, mode: IvLive.preferAudio ? 'audio' : 'stt', aiAdded: 0 });
+    if (!IvLive.next.length) IvLive.next = (Iv.rec.data.tailored || []).slice(0, 4).map(q => ({ q: q.q, why: q.why }));
+    IvLive.timer = setInterval(ivLiveLoop, 5000);
+    window.addEventListener('beforeunload', ivWarnLeave);
+    if (usePopup) {
+      IvLive.where = 'popup';
+      IvLive.on = true;
+      ivRenderWork();
+      return;
+    }
+    IvLive.where = 'here';
+    IvLive.engine = ivMicEngine(window, ivLiveEvent, { segSeconds: IvLive.preferAudio ? 60 : 300, noStt: IvLive.preferAudio });
+    try {
+      await IvLive.engine.start();
+    } catch (error) {
+      clearInterval(IvLive.timer);
+      IvLive.on = false;
+      const r = await Swal.fire({ icon: 'warning', title: 'ใช้ไมค์ในหน้านี้ไม่ได้', text: ivMicErrorText(error, navigator.userAgent) + ' — หรือเปิดหน้าต่างไมค์แยก (ทำงานแบบเดียวกัน ส่งข้อมูลกลับหน้านี้)',
+        showCancelButton: true, confirmButtonText: 'เปิดหน้าต่างไมค์', cancelButtonText: 'ยกเลิก' });
+      if (r.isConfirmed) ivLiveStart(true); else ivRenderWork();
+    }
+  }
+
+  // หน้าต่างไมค์แยก (ระดับบนสุด ขอสิทธิ์ไมค์ได้) — เครื่องมือเดียวกัน ส่งเหตุการณ์กลับด้วย postMessage
+  function ivOpenMicWindow() {
+    const w = window.open('', 'ivMicWindow', 'width=420,height=560');
+    if (!w) return null;
+    const html = '<!doctype html><html lang="th"><head><meta charset="utf-8"><title>ไมค์สอบปากคำ</title><style>' +
+      'body{font-family:Sarabun,Tahoma,sans-serif;margin:0;padding:18px;background:#0f172a;color:#e2e8f0}h1{font-size:18px;margin:0 0 6px}.s{font-size:13px;color:#94a3b8}' +
+      '#st{font-size:22px;font-weight:700;margin:14px 0}#lv{height:10px;border-radius:5px;background:#334155;overflow:hidden}#lv i{display:block;height:100%;width:0;background:#22c55e}' +
+      'button{margin-top:16px;width:100%;padding:14px;border:0;border-radius:12px;font-size:18px;font-weight:700;color:#fff;background:#dc2626;cursor:pointer}' +
+      '#tx{margin-top:12px;font-size:14px;max-height:220px;overflow:auto;white-space:pre-wrap;color:#cbd5e1}</style></head><body>' +
+      '<h1>ไมค์สอบปากคำ</h1><div class="s">' + (ivIsMobile() ? 'แตะ "เริ่มฟัง" แล้วอนุญาตไมโครโฟน · iPhone: เปิดหน้านี้ค้างไว้ระหว่างสอบ (สลับไปแอปอื่นแล้วจะหยุดอัด) · เสียงส่งให้ AI ถอดเป็นถาม/ตอบทุก 1 นาที'
+        : 'ให้หน้าต่างนี้เปิดไว้ระหว่างสอบ (ย่อได้) — ข้อความและเสียงส่งกลับหน้าคำให้การอัตโนมัติ') + '</div>' +
+      '<div id="st">' + (ivIsMobile() ? 'แตะปุ่มด้านล่างเพื่อเริ่ม' : 'กำลังขอสิทธิ์ไมค์...') + '</div><div id="lv"><i></i></div><button id="go">เริ่มฟัง</button><div id="tx"></div>' +
+      '<scr' + 'ipt>' +
+      'const ivMicEngine=' + ivMicEngine.toString() + ';const ivMicErrorText=' + ivMicErrorText.toString() + ';' +
+      'const P=window.opener;const send=(t,d)=>{try{P.postMessage({ivMic:1,t:t,d:d},"*")}catch(e){}};' +
+      'const st=document.getElementById("st"),lv=document.querySelector("#lv i"),tx=document.getElementById("tx"),go=document.getElementById("go");' +
+      'const emit=(t,d)=>{send(t,d);if(t==="tick"){st.textContent="กำลังฟัง "+String(Math.floor(d.total/60)).padStart(2,"0")+":"+String(Math.floor(d.total%60)).padStart(2,"0");lv.style.width=Math.min(100,Math.round(d.level*160))+"%"}' +
+      'if(t==="final"){tx.textContent=(tx.textContent+" "+d.text).slice(-1500);tx.scrollTop=tx.scrollHeight}if(t==="state"&&!d.on){st.textContent="หยุดแล้ว — ปิดหน้าต่างนี้ได้";go.textContent="ปิดหน้าต่าง";go.onclick=()=>window.close()}};' +
+      'const eng=ivMicEngine(window,emit,{segSeconds:' + (IvLive.preferAudio ? 60 : 300) + ',noStt:' + (IvLive.preferAudio ? 'true' : 'false') + '});' +
+      'window.addEventListener("message",e=>{const m=e.data||{};if(m.ivCmd==="stop")eng.stop();if(m.ivCmd==="segment")eng.setSegment(m.sec)});' +
+      'window.addEventListener("beforeunload",()=>{eng.stop();send("popupclosed",{})});' +
+      'const run=async()=>{st.textContent="กำลังขอสิทธิ์ไมค์...";try{await eng.start();go.textContent="หยุดสอบปากคำ";go.onclick=()=>eng.stop()}catch(e){const why=ivMicErrorText(e,navigator.userAgent);st.textContent="ใช้ไมค์ไม่ได้: "+why;send("error",{message:"หน้าต่างไมค์: "+why});go.textContent="ลองใหม่ (แตะ)";go.onclick=run}};' +
+      'go.onclick=run;' + (ivIsMobile() ? '' : 'run();') +
+      '</scr' + 'ipt></body></html>';
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+    IvLive.popup = w;
+    return w;
+  }
+
+  function ivLiveStop() {
+    if (IvLive.where === 'popup') {
+      if (IvLive.popup && !IvLive.popup.closed) IvLive.popup.postMessage({ ivCmd: 'stop' }, '*');
+      else ivLiveEvent('state', { on: false });
+    } else if (IvLive.engine) IvLive.engine.stop();
+  }
+
+  // ทุก 5 วินาที: มีถ้อยคำใหม่พอ → ส่งให้ AI
+  function ivLiveLoop() {
+    if (IvLive.where === 'popup' && IvLive.popup && IvLive.popup.closed && IvLive.on) return ivLiveEvent('state', { on: false });
+    const el2 = document.getElementById('ivLiveAi');
+    if (el2 && IvLive.aiAt) el2.textContent = 'AI สรุปล่าสุด ' + Math.round((Date.now() - IvLive.aiAt) / 1000) + ' วินาทีที่แล้ว · เติมแล้ว ' + IvLive.aiAdded + ' คู่';
+    if (IvLive.pending.length >= 120 && Date.now() - IvLive.lastSent >= 25000) ivLiveFlush();
+  }
+
+  async function ivLiveFlush(final) {
+    if (IvLive.busy) { if (final) setTimeout(() => ivLiveFlush(true), 1500); return; }
+    const text = IvLive.pending.trim();
+    if (!text && !(final && IvLive.carry)) return;
+    IvLive.busy = true;
+    IvLive.pending = '';
+    IvLive.lastSent = Date.now();
+    ivLiveStatus('AI กำลังเรียบเรียง...');
+    try {
+      const res = await callApi('apiInterviewLive', Iv.rec.id, { text: text || ' ', carry: IvLive.carry, asked: ivAskedList().concat(IvLive.askedLive || []), kind: Iv.rec.kind, topicIds: ivTopicIds(Iv.rec), open: ivOpenQuestions() });
+      if (!res || !res.success) { IvLive.pending = (text + ' ' + IvLive.pending).trim(); IvLive.err = res ? res.message : 'AI ไม่ตอบ'; ivLiveStatus(IvLive.err); return; }
+      IvLive.carry = final ? '' : res.carry || '';
+      if (final && res.carry) res.qa.push({ q: '(ช่วงท้ายที่ยังไม่ครบ)', a: res.carry });
+      ivMergeAi(res);
+      IvLive.aiAdded += res.qa.length + (res.fill || []).length;
+      IvLive.aiAt = Date.now();
+      if (res.next && res.next.length) IvLive.next = res.next;
+      IvLive.missing = res.missing || [];
+      await ivSave(true);
+      ivRenderWork();
+    } catch (error) {
+      IvLive.pending = (text + ' ' + IvLive.pending).trim();
+      IvLive.err = String(error && error.message || error);
+      ivLiveStatus('AI ผิดพลาด จะลองใหม่: ' + IvLive.err);
+    } finally {
+      IvLive.busy = false;
+    }
+  }
+
+  function ivLiveStatus(t) { const s = document.getElementById('ivLiveAi'); if (s) s.textContent = t; }
+
+  // เสียงแต่ละช่วง: เก็บขึ้นระบบ (หลักฐาน) · โหมดไม่มีถอดเสียงทันที = ให้ AI ถอดทันที
+  async function ivLiveAudio(blob, seconds) {
+    IvLive.uploads++;
+    try {
+      const no = (Iv.rec.audio || []).length + 1;
+      const up = await ivUploadBlob(blob, 'คำให้การ ' + (Iv.rec.data.person.name || '') + ' ช่วง ' + no + '.mp3', seconds, null, true);
+      if (up && IvLive.mode === 'audio') {
+        const res = await callApi('apiProcessTestimonyAudio', Iv.rec.id, up.fileId, { guide: ivGuideForAi(), open: ivOpenQuestions() });
+        if (res && res.success) {
+          ivMergeAi(res);
+          IvLive.aiAdded += res.qa.length;
+          IvLive.aiAt = Date.now();
+          if (res.followUps && res.followUps.length) IvLive.next = res.followUps.map(q => ({ q, why: '' }));
+          Iv.rec.audio = res.audio;
+          await ivSave(true);
+        }
+      }
+    } finally {
+      IvLive.uploads--;
+      ivRenderWork();
+    }
+  }
+
+  function ivLiveTranscript() {
+    const box = document.getElementById('ivLiveText');
+    if (!box) return;
+    const lines = IvLive.lines.slice(-40);
+    box.replaceChildren(...lines.map(l => { const p = el('div', 'iv-tr'); p.append(el('small', 'text-secondary', ivClock(l.t) + ' '), document.createTextNode(l.text)); return p; }));
+    if (IvLive.interim) box.append(el('div', 'iv-tr is-interim', IvLive.interim));
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function ivClock(sec) {
+    const s = Math.max(0, Math.round(sec || 0));
+    return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  }
+
+  // แผงสอบปากคำแบบสด
+  function ivLivePanel() {
+    const R = Iv.rec;
+    const card = el('div', 'iv-live' + (IvLive.on ? ' is-on' : ''));
+    const top = el('div', 'iv-rec-top');
+    if (!IvLive.on) {
+      const go = el('button', 'iv-rec-btn');
+      go.type = 'button';
+      go.append(el('i', 'fas fa-microphone'), document.createTextNode(' เริ่มสอบปากคำ (ระบบฟังและจดอัตโนมัติ)'));
+      go.addEventListener('click', () => ivLiveStart(false));
+      const win = el('button', 'btn btn-sm btn-outline-light');
+      win.type = 'button';
+      win.append(el('i', 'fas fa-window-restore me-1'), document.createTextNode('เปิดเป็นหน้าต่างไมค์'));
+      win.title = 'ใช้เมื่อเบราว์เซอร์ไม่ให้ใช้ไมค์ในหน้านี้';
+      win.addEventListener('click', () => ivLiveStart(true));
+      const mode = el('label', 'small iv-mode');
+      const cb = el('input', 'form-check-input me-1');
+      cb.type = 'checkbox';
+      cb.checked = IvLive.preferAudio;
+      cb.addEventListener('change', () => { IvLive.preferAudio = cb.checked; });
+      mode.append(cb, document.createTextNode('ไม่ใช้ถอดเสียงทันทีของ Chrome (ส่งเสียงให้ AI ทุก 1 นาทีแทน)'));
+      top.append(go, win, mode);
+    } else {
+      const stop = el('button', 'iv-rec-btn is-on');
+      stop.type = 'button';
+      stop.append(el('i', 'fas fa-stop'), document.createTextNode(' หยุด'));
+      stop.addEventListener('click', ivLiveStop);
+      const time = el('span', 'iv-rec-time');
+      time.id = 'ivLiveTime';
+      time.textContent = ivClock(IvLive.total);
+      const meter = el('span', 'iv-meter');
+      const lv = el('span');
+      lv.id = 'ivLiveLevel';
+      meter.append(lv);
+      const info = el('span', 'small text-secondary', (IvLive.mode === 'audio' ? 'ส่งเสียงให้ AI ทุก 1 นาที' : 'ถอดเสียงทันที') + ' · บันทึกเสียงอัตโนมัติ' +
+        (IvLive.where === 'popup' ? ' · หน้าต่างไมค์' : '') + (IvLive.uploads ? ' · กำลังส่งเสียง' : ''));
+      top.append(stop, time, meter, info, actionButton('btn-sm btn-outline-warning', 'fa-bolt', 'ประมวลผลตอนนี้', () => ivLiveFlush()));
+    }
+    card.append(top);
+    // คำถามนำถัดไป
+    const nx = el('div', 'iv-next');
+    const next = IvLive.next.length ? IvLive.next : (R.data.tailored || []).slice(0, 3).map(q => ({ q: q.q, why: q.why }));
+    nx.append(el('div', 'iv-next-t', IvLive.on ? 'คำถามนำถัดไป (AI ปรับตามที่ผู้ให้ถ้อยคำเพิ่งพูด)' : 'คำถามนำที่ควรเริ่ม'));
+    if (!next.length) nx.append(el('div', 'small text-secondary', 'เริ่มคุยตามปกติ — AI จะเสนอคำถามนำตามประเด็นที่ยังขาดหลังได้ยินถ้อยคำ'));
+    next.slice(0, 4).forEach((q, i) => {
+      const row = el('div', 'iv-next-q' + (i === 0 ? ' is-first' : ''));
+      const t = el('div', 'iv-next-txt');
+      t.append(document.createTextNode(q.q));
+      if (q.why) t.append(el('small', 'd-block text-secondary', 'ประเด็น: ' + q.why));
+      const ok = el('button', 'iv-mini', 'ถามแล้ว');
+      ok.type = 'button';
+      ok.addEventListener('click', () => { IvLive.askedLive = (IvLive.askedLive || []).concat([q.q]); IvLive.next = next.filter(x => x !== q); ivRenderWork(); });
+      row.append(t, ok);
+      nx.append(row);
+    });
+    if (IvLive.missing.length) nx.append(el('div', 'small iv-missing', 'ยังขาด: ' + IvLive.missing.join(' · ')));
+    card.append(nx);
+    if (IvLive.on || IvLive.lines.length) {
+      const tr = el('div', 'iv-transcript');
+      tr.id = 'ivLiveText';
+      card.append(el('div', 'small fw-bold mt-2', 'ถ้อยคำที่ระบบได้ยิน'), tr);
+      setTimeout(ivLiveTranscript, 0);
+      const st = el('div', 'small text-secondary mt-1');
+      st.id = 'ivLiveAi';
+      st.textContent = IvLive.err || (IvLive.aiAt ? 'AI เติมแล้ว ' + IvLive.aiAdded + ' คู่' : 'AI จะเรียบเรียงทุก ~25 วินาทีที่มีถ้อยคำใหม่');
+      card.append(st);
+      if (!IvLive.on && IvLive.lines.length) {
+        const tb = el('div', 'd-flex flex-wrap gap-2 mt-1');
+        tb.append(actionButton('btn-sm btn-outline-light', 'fa-download', 'ดาวน์โหลดถ้อยคำดิบ (.txt)', ivLiveDownload),
+          actionButton('btn-sm btn-outline-danger', 'fa-eraser', 'ล้างข้อความที่ถอดไว้', async () => {
+            const ok = await Swal.fire({ icon: 'warning', title: 'ล้างข้อความที่ระบบถอดไว้?', text: 'ถาม/ตอบที่ AI เติมลงคำให้การแล้วยังอยู่ (ลบรายข้อได้ที่ปุ่มถังขยะของข้อนั้น)', showCancelButton: true, confirmButtonText: 'ล้าง', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b' });
+            if (!ok.isConfirmed) return;
+            Object.assign(IvLive, { lines: [], pending: '', carry: '', interim: '', aiAt: 0, aiAdded: 0, err: '' });
+            ivRenderWork();
+          }));
+        card.append(tb);
+      }
+    }
+    // เสียงที่บันทึก + เครื่องมืออื่น
+    const more = el('details', 'iv-more');
+    more.append(el('summary', 'small', 'ไฟล์เสียง ' + (R.audio || []).length + ' ช่วง · นำเข้าไฟล์เสียง · AI จากที่จด'));
+    const segs = el('div', 'iv-segs');
+    (R.audio || []).forEach((a, i) => {
+      const s = el('div', 'iv-seg' + (a.done ? ' is-done' : ''));
+      s.append(el('i', 'fas ' + (a.done ? 'fa-circle-check' : 'fa-wave-square')), el('span', '', 'ช่วง ' + (i + 1) + ' · ' + (a.seconds ? ivClock(a.seconds) : a.fileName) + (a.done ? ' · AI แล้ว' : '')));
+      const play = el('button', 'iv-mini', 'ฟัง');
+      play.type = 'button';
+      play.addEventListener('click', () => ivPlay(a));
+      const del = el('button', 'iv-mini is-danger', 'ลบ');
+      del.type = 'button';
+      del.setAttribute('aria-label', 'ลบไฟล์เสียงช่วง ' + (i + 1));
+      del.disabled = IvLive.on;
+      del.addEventListener('click', async () => {
+        const ok = await Swal.fire({ icon: 'warning', title: 'ลบไฟล์เสียงช่วง ' + (i + 1) + '?', text: 'ถาม/ตอบที่ AI ถอดจากช่วงนี้ไปแล้วยังอยู่ในคำให้การ (ลบรายข้อได้)', showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b' });
+        if (!ok.isConfirmed) return;
+        showLoader(true);
+        try {
+          const res = await callApi('apiDeleteTestimonyAudio', R.id, a.id);
+          showLoader(false);
+          if (!res || !res.success) return showApiError(res, 'ลบไม่สำเร็จ');
+          R.audio = res.audio;
+          ivRenderWork();
+        } catch (error) { showError(error); }
+      });
+      s.append(play, del);
+      segs.append(s);
+    });
+    const acts = el('div', 'd-flex flex-wrap gap-2 mt-2');
+    const imp = el('label', 'btn btn-sm btn-outline-light mb-0');
+    imp.append(el('i', 'fas fa-file-audio me-1'), document.createTextNode('นำเข้าไฟล์เสียง'));
+    const inp = el('input', 'd-none');
+    inp.type = 'file';
+    inp.accept = 'audio/*,.mp3,.m4a,.wav';
+    inp.addEventListener('change', async () => { const f = inp.files && inp.files[0]; inp.value = ''; if (f) { await ivUploadBlob(f, f.name, 0); ivRenderWork(); } });
+    imp.append(inp);
+    const todo = (R.audio || []).filter(a => !a.done).length;
+    const ai = actionButton('btn-sm btn-warning', 'fa-wand-magic-sparkles', 'AI ถอดไฟล์เสียงที่ยังไม่ได้ทำ' + (todo ? ' (' + todo + ')' : ''), ivProcessAudio);
+    ai.disabled = !todo || IvLive.on || Iv.busy;
+    acts.append(imp, ai, actionButton('btn-sm btn-outline-warning', 'fa-keyboard', 'AI เรียบเรียงจากที่จด', ivFromNotes));
+    more.append(segs, acts);
+    card.append(more);
+    if (Iv.follow.length || Iv.unclear.length) {
+      const f = el('div', 'iv-follow');
+      if (Iv.unclear.length) f.append(el('div', 'small text-danger', 'ช่วงที่ AI ฟังไม่ชัด: ' + Iv.unclear.join(' · ')));
+      card.append(f);
+    }
+    return card;
+  }
+
+  function ivLiveDownload() {
+    const txt = IvLive.lines.map(l => '[' + ivClock(l.t) + '] ' + l.text).join('\n');
+    const url = URL.createObjectURL(new Blob([txt], { type: 'text/plain;charset=utf-8' }));
+    const a = el('a');
+    a.href = url;
+    a.download = 'ถ้อยคำดิบ ' + (Iv.rec.data.person.name || 'สอบปากคำ') + '.txt';
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  // แนวคำถามที่ส่งให้ AI (กลุ่มที่เลือก)
+  function ivGuideForAi() {
+    const gs = ivGroups();
+    const g = gs[Math.min(Iv.group, Math.max(0, gs.length - 1))];
+    return g ? g.qs.map(q => q.q) : [];
+  }
+
+  async function ivUploadBlob(blob, name, seconds, marks, quiet) {
+    if (!Iv.rec.id) { const ok = await ivSave(true); if (!ok) return null; }
+    if (blob.size > 10 * 1024 * 1024) { Swal.fire({ icon: 'warning', title: 'ไฟล์เสียงใหญ่เกิน 10 MB', text: 'ตัดไฟล์เป็นช่วงสั้นลง' }); return null; }
+    const type = blob.type || (/\.m4a$/i.test(name) ? 'audio/x-m4a' : /\.wav$/i.test(name) ? 'audio/wav' : 'audio/mpeg');
+    try {
+      const base64 = await readFileBase64(blob);
+      const res = await callApi('apiUploadTestimonyAudio', Iv.rec.id, { fileName: name, mimeType: type, base64, seconds: Math.round(seconds || 0) });
+      if (!res || !res.success) { if (!quiet) showApiError(res, 'ส่งไฟล์เสียงไม่สำเร็จ'); else IvLive.err = 'ส่งเสียงไม่สำเร็จ: ' + (res && res.message); return null; }
+      Iv.rec.audio = res.audio;
+      return res;
+    } catch (error) {
+      if (!quiet) showError(error); else IvLive.err = 'ส่งเสียงไม่สำเร็จ';
+      return null;
+    }
+  }
+
+  async function ivPlay(a) {
+    showLoader(true);
+    try {
+      const res = await callApi('apiGetAttachment', a.id);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'เปิดไฟล์เสียงไม่สำเร็จ');
+      const bytes = Uint8Array.from(atob(res.base64), c => c.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes], { type: res.mimeType }));
+      Swal.fire({ title: res.fileName, html: '<audio controls autoplay style="width:100%" src="' + url + '"></audio>', confirmButtonText: 'ปิด', willClose: () => URL.revokeObjectURL(url) });
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function ivProcessAudio() {
+    const todo = (Iv.rec.audio || []).filter(a => !a.done);
+    if (!todo.length) return;
+    Iv.busy = true;
+    try {
+      for (let i = 0; i < todo.length; i++) {
+        showLoader(true);
+        const res = await callApi('apiProcessTestimonyAudio', Iv.rec.id, todo[i].id, { guide: ivGuideForAi(), open: ivOpenQuestions() });
+        if (!res || !res.success) { showLoader(false); showApiError(res, 'AI ถอดเสียงไม่สำเร็จ'); break; }
+        ivMergeAi(res);
+        Iv.rec.audio = res.audio;
+        await ivSave(true);
+      }
+      showLoader(false);
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2600, showConfirmButton: false, title: 'AI เติมถาม/ตอบแล้ว — ตรวจกับเสียงจริง' });
+    } catch (error) {
+      showError(error);
+    } finally {
+      Iv.busy = false;
+      ivRenderWork();
+    }
+  }
+
+  async function ivFromNotes() {
+    const r = await Swal.fire({ title: 'AI เรียบเรียงจากที่จด', input: 'textarea', inputPlaceholder: 'พิมพ์/วางถ้อยคำหรือบันทึกย่อที่ได้จากการสอบปากคำ (AI เรียบเรียงเป็นถาม/ตอบ ข้าฯ ไม่แต่งเพิ่ม)',
+      inputAttributes: { rows: 8 }, width: 720, showCancelButton: true, confirmButtonText: 'เรียบเรียง', cancelButtonText: 'ยกเลิก' });
+    if (!r.isConfirmed || !r.value) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiAiTestimonyFromNotes', Iv.rec.id || '', r.value, { guide: ivGuideForAi(), kind: Iv.rec.kind, topicId: Iv.rec.topicId, open: ivOpenQuestions() });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'AI เรียบเรียงไม่สำเร็จ');
+      ivMergeAi(res);
+      ivMarkDirty();
+      ivRenderWork();
+    } catch (error) {
+      showError(error);
+    }
+  }
+</script>

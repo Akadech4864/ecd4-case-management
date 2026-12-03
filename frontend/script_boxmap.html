@@ -1,0 +1,136 @@
+<script>
+  /* ================= ผังกล่อง (แบบเดียวกับผังภาพรวมคดี) ใช้ร่วมทุกหน้า =================
+     หน้า หนังสือขอข้อมูล / ออกรายงาน / สถานที่ / บุคคล / เอกสารคดี แสดงเป็นคอลัมน์ซ้าย → ขวา:
+     กล่องหัวคอลัมน์ (ไอคอน ชื่อหมวด สถานะ แถบความคืบหน้า เสร็จ/ทั้งหมด) + กล่องย่อยเรียงลงมา (คลิกเปิด/ไปทำ)
+     กล่องย่อยสถานะ "ขาด" = สิ่งที่ยังต้องทำของหน้านั้น (เช่น เอกสารที่ยังขาด) · ปุ่มเพิ่มท้ายคอลัมน์
+     cfg = { id, start: { icon, title, sub }, columns: [{ key, lvl, icon, title, state, done, total, over, note, onClick, guide,
+             items: [{ state, icon, name, sub, over, recent, onClick, guide }], add: { label, onClick } }] } */
+  const BOXMAP_STATE = {
+    done: { label: 'สำเร็จ', icon: 'fa-circle-check' },
+    active: { label: 'กำลังทำ', icon: 'fa-circle-half-stroke' },
+    todo: { label: 'ยังไม่เริ่ม', icon: 'fa-circle' },
+    locked: { label: 'ยังทำไม่ได้', icon: 'fa-lock' },
+    missing: { label: 'ยังขาด', icon: 'fa-circle-exclamation' },
+    empty: { label: 'ยังไม่มี', icon: 'fa-circle-minus' }
+  };
+  const BoxMap = { collapsed: new Set() };
+
+  // สถานะหัวคอลัมน์จากจำนวน: ไม่มีรายการ = empty, ครบ = done, เริ่มแล้ว = active, ยังไม่เริ่ม = todo
+  function boxMapState(done, total, started) {
+    if (!total) return 'empty';
+    if (done >= total) return 'done';
+    return done || started ? 'active' : 'todo';
+  }
+
+  function hoverGuide(node, guide) {
+    if (!guide) return;
+    const on = () => guideHover(typeof guide === 'function' ? guide() : guide);
+    node.addEventListener('mouseenter', on);
+    node.addEventListener('focus', on);
+    node.addEventListener('mouseleave', guideLeave);
+    node.addEventListener('blur', guideLeave);
+  }
+
+  function renderBoxMap(cfg) {
+    const scroll = el('div', 'qm-scroll bm-scroll');
+    const row = el('div', 'qm');
+    if (cfg.start) {
+      const start = el('div', 'qm-col qm-start-col');
+      const card = el('div', 'qm-start');
+      card.append(el('i', 'fas ' + (cfg.start.icon || 'fa-flag')), el('div', 'qm-start-name', cfg.start.title || ''), el('div', 'qm-start-pct', cfg.start.sub || ''));
+      start.append(card);
+      row.append(start);
+    }
+    cfg.columns.forEach(c => {
+      const st = c.state || boxMapState(c.done || 0, c.total || 0, false);
+      const meta = BOXMAP_STATE[st] || BOXMAP_STATE.todo;
+      const qs = st === 'missing' ? 'todo' : st;
+      const col = el('div', 'qm-col qs-' + qs + (st === 'missing' ? ' is-missing' : '') + (c.recent ? ' is-picked' : ''));
+      const card = el('button', 'qm-stage');
+      card.type = 'button';
+      card.setAttribute('aria-label', c.title + ' — ' + meta.label + (c.total ? ' ' + (c.done || 0) + '/' + c.total : ''));
+      const top = el('div', 'qm-stage-top');
+      top.append(el('span', 'qm-lvl', c.lvl || ''), el('span', 'qm-state', ''));
+      top.lastChild.append(el('i', 'fas ' + meta.icon + ' me-1'), document.createTextNode(c.stateLabel || meta.label));
+      const name = el('div', 'qm-stage-name');
+      name.append(el('i', 'fas ' + (c.icon || 'fa-folder') + ' me-2'), document.createTextNode(c.title));
+      const prog = el('div', 'qm-prog');
+      const fill = el('span');
+      fill.style.width = (c.total ? Math.round((c.done || 0) / c.total * 100) : 0) + '%';
+      prog.append(fill);
+      const foot = el('div', 'qm-stage-foot');
+      foot.append(el('b', 'qm-count', c.total ? (c.done || 0) + '/' + c.total : '–'), el('span', 'small', c.unit || 'รายการ'));
+      if (c.over) foot.append(el('span', 'qm-over', c.over));
+      card.append(top, name, prog, foot);
+      if (c.note) card.append(el('div', 'bm-note', c.note));
+      if (c.onClick) card.addEventListener('click', c.onClick);
+      else card.classList.add('is-static');
+      hoverGuide(card, c.guide);
+      col.append(card);
+      const items = c.items || [];
+      const foldKey = (cfg.id || '') + ':' + c.key;
+      if (items.length) {
+        const collapsed = BoxMap.collapsed.has(foldKey);
+        const fold = el('button', 'qm-fold');
+        fold.type = 'button';
+        fold.setAttribute('aria-expanded', String(!collapsed));
+        fold.append(el('i', 'fas ' + (collapsed ? 'fa-chevron-down' : 'fa-chevron-up') + ' me-1'), document.createTextNode(collapsed ? 'แสดง ' + items.length + ' รายการ' : 'หุบรายการ'));
+        fold.addEventListener('click', () => {
+          if (BoxMap.collapsed.has(foldKey)) BoxMap.collapsed.delete(foldKey); else BoxMap.collapsed.add(foldKey);
+          if (cfg.rerender) cfg.rerender();
+        });
+        col.append(fold);
+        if (!collapsed) {
+          const list = el('ul', 'qm-quests');
+          items.forEach(it => {
+            const s = it.state || 'todo';
+            const li = el('li');
+            const q = el('button', 'qm-quest qs-' + (s === 'missing' ? 'todo' : s) + (s === 'missing' ? ' is-missing' : '') + (it.over ? ' is-over' : '') + (it.recent ? ' is-picked' : ''));
+            q.type = 'button';
+            q.append(el('i', 'fas ' + (it.icon || (BOXMAP_STATE[s] || BOXMAP_STATE.todo).icon) + ' qm-q-icon'));
+            const txt = el('span', 'qm-q-text');
+            txt.append(el('span', 'qm-q-name', it.name));
+            if (it.sub) txt.append(el('span', 'qm-q-sub', it.sub));
+            q.append(txt);
+            q.setAttribute('aria-label', it.name + (it.sub ? ' — ' + it.sub : ''));
+            if (it.onClick) q.addEventListener('click', it.onClick);
+            hoverGuide(q, it.guide);
+            li.append(q);
+            list.append(li);
+          });
+          col.append(list);
+        }
+      }
+      if (c.add) {
+        const add = el('button', 'bm-add');
+        add.type = 'button';
+        add.append(el('i', 'fas fa-plus me-1'), document.createTextNode(c.add.label));
+        add.addEventListener('click', c.add.onClick);
+        col.append(add);
+      }
+      row.append(col);
+    });
+    scroll.append(row);
+    return scroll;
+  }
+
+  // ส่วนหัวผังกล่อง: ชื่อ + คำอธิบาย + ปุ่มหุบ/แสดงทั้งหมด
+  function boxMapSection(title, icon, hint, cfg) {
+    const sec = el('section', (cfg.flat ? '' : 'sheet ') + 'mb-3 bm-sheet');
+    const head = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-1');
+    const h = el('h2', 'sheet-title me-auto', '');
+    h.append(el('i', 'fas ' + icon + ' me-2 text-accent'), document.createTextNode(title));
+    const keys = cfg.columns.filter(c => (c.items || []).length).map(c => (cfg.id || '') + ':' + c.key);
+    const allCollapsed = keys.length && keys.every(k => BoxMap.collapsed.has(k));
+    const toggle = actionButton('btn-sm btn-outline-light', allCollapsed ? 'fa-up-right-and-down-left-from-center' : 'fa-down-left-and-up-right-to-center', allCollapsed ? 'แสดงทั้งหมด' : 'หุบทั้งหมด', () => {
+      keys.forEach(k => { if (allCollapsed) BoxMap.collapsed.delete(k); else BoxMap.collapsed.add(k); });
+      if (cfg.rerender) cfg.rerender();
+    });
+    head.append(h);
+    if (keys.length) head.append(toggle);
+    sec.append(head);
+    if (hint) sec.append(el('p', 'small text-secondary mb-2', hint));
+    sec.append(renderBoxMap(cfg));
+    return sec;
+  }
+</script>

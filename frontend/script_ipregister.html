@@ -1,0 +1,182 @@
+<script>
+  /* ================= ทะเบียน IP (ด่าน Phishing — หลาย IP ครบวงจร) =================
+     หัวข้อย่อยของด่าน: ได้ IP (capture) → ตรวจ ISP ทุก IP (isp) → ออกหนังสือขอข้อมูล (letter) → ระบุสถานที่ใช้งาน (place)
+     ทุกหน้าใช้ตารางเดียวกัน (กรอง เรียงได้) + ปุ่มของหน้านั้นในแต่ละแถว · แก้ข้อมูลของ IP = ฟอร์มเฉพาะหมวดใต้ตาราง
+     server ตรวจซ้ำทุกครั้ง (backend/ipregister.js) */
+  const PHISH_TYPE = 'Phishing (ได้ IP)';
+  const IP_MODE_SCOPE = { capture: 'capture', isp: 'isp', place: 'response' };
+  const IpReg = { caseId: '', data: null, loading: null };
+
+  async function loadIpRegister(force) {
+    const caseId = Cases.detail.caseData.caseId;
+    // ข้อมูลคดีโหลดใหม่ (บันทึก/แก้แล้ว) = โหลดทะเบียนใหม่ด้วย
+    if (!force && IpReg.data && IpReg.caseId === caseId && IpReg.detailRef === Cases.detail) return IpReg.data;
+    if (IpReg.loading && IpReg.caseId === caseId) return IpReg.loading;
+    IpReg.caseId = caseId;
+    IpReg.loading = callApi('apiGetIpRegister', caseId).then(res => {
+      IpReg.loading = null;
+      if (!res || !res.success) throw new Error(res ? res.message : 'โหลดทะเบียน IP ไม่สำเร็จ');
+      IpReg.data = res;
+      IpReg.detailRef = Cases.detail;
+      return res;
+    }, err => { IpReg.loading = null; throw err; });
+    return IpReg.loading;
+  }
+
+  const IP_STATUS_CHIP = { 'ยังไม่ขอ': '', 'ขอแล้ว รอผล': 'part', 'ได้รับข้อมูลแล้ว': 'ok' };
+
+  // หน้าหัวข้อย่อย Phishing: แถบความคืบหน้า (ไอคอน + ตัวเลข) + แถบละ IP — ยังไม่กรอกหัวข้อนี้ = เปิดฟอร์มรอ · กรอกแล้ว = กดขยายแก้ได้เลย
+  // หน้าออกหนังสือ = รวมตามผู้ให้บริการ (ISP ละ 1 ฉบับ)
+  function renderIpRegisterBox(task, mode) {
+    const box = el('div', 'ip-reg rec-list mb-3');
+    const prog = el('div', 'd-flex flex-wrap align-items-center gap-1');
+    const list = el('div', 'rec-list');
+    list.append(el('div', 'small text-secondary', 'กำลังโหลด...'));
+    box.append(prog, list);
+    loadIpRegister().then(d => {
+      const p = d.progress;
+      const pill = (icon, label, n, title) => recChip(icon, label + ' ' + n + '/' + p.total, title, p.total && n >= p.total ? 'ok' : n ? 'part' : '');
+      const t = el('span', 'rec-title me-1');
+      t.append(el('i', 'fas fa-network-wired'), el('span', '', p.total + ' IP'));
+      prog.replaceChildren(t, pill('fa-server', 'ISP', p.isp, 'ตรวจผู้ให้บริการแล้ว'), pill('fa-envelope', 'ขอ', p.requested, 'ออกหนังสือขอข้อมูลแล้ว'),
+        pill('fa-reply', 'ได้', p.received, 'ได้รับข้อมูลจาก ISP แล้ว'), pill('fa-location-dot', 'สถานที่', p.placed, 'ระบุสถานที่ใช้งานแล้ว'));
+      if (!d.ips.length) return list.replaceChildren(el('div', 'small text-secondary', 'ยังไม่มี IP — บันทึกในหัวข้อ "ได้ IP จาก Phishing"'));
+      if (mode === 'letter') return list.replaceChildren(renderIpLetterGroups(d));
+      list.replaceChildren(...d.ips.map(ip => ipRecordBar(ip, task, mode)));
+    }).catch(err => list.replaceChildren(el('div', 'small text-danger', err && err.message ? err.message : String(err))));
+    return box;
+  }
+
+  function ipStepStrip(ip) {
+    const steps = [['ได้ IP', true], ['ISP', !!ip.isp], ['ขอข้อมูล', ip.requestStatus !== 'ยังไม่ขอ'], ['ได้ข้อมูล', ip.requestStatus === 'ได้รับข้อมูลแล้ว' || !!ip.installAddress], ['สถานที่', !!ip.placeId]];
+    const w = el('span', 'ip-steps');
+    const next = steps.findIndex(x => !x[1]);
+    steps.forEach(([label, ok], i) => w.append(el('span', 'ip-step ' + (ok ? 'is-ok' : i === next ? 'is-next' : ''), (ok ? '✓ ' : '') + label)));
+    w.title = next < 0 ? 'ครบทุกขั้นแล้ว' : 'ขั้นต่อไป: ' + steps[next][0];
+    return w;
+  }
+
+  function ipRecordBar(ip, task, mode) {
+    const ev = Cases.detail.baitEvents.find(e => e.eventId === ip.eventId);
+    const canEdit = !!(ev && ev.canManage && Cases.detail.caseData.isMember);
+    const chips = [];
+    if (mode === 'isp') {
+      chips.push(ip.isp ? recChip('fa-server', ip.isp + (ip.connection ? ' · ' + ip.connection : ''), 'ผู้ให้บริการ', 'ok') : recChip('fa-server', 'ยังไม่ตรวจ', 'ยังไม่ตรวจผู้ให้บริการ', 'warn'));
+    } else {
+      chips.push(recChip('fa-envelope', ip.requestStatus, 'ขอข้อมูล' + (ip.requestDate ? ' ' + formatThaiDate(ip.requestDate) : '') + (ip.requestRef ? ' · ' + ip.requestRef : ''), IP_STATUS_CHIP[ip.requestStatus] || ''));
+      chips.push(ip.installAddress ? recChip('fa-house', truncate(ip.subscriberName || 'มีที่อยู่', 22), ip.installAddress, 'ok') : recChip('fa-house', '-', 'ยังไม่ได้ที่อยู่จาก ISP', 'warn'));
+      chips.push(ip.placeId ? recChip('fa-location-dot', '✓', ip.placeName, 'ok') : recChip('fa-location-dot', '-', 'ยังไม่สร้างสถานที่ใช้งาน', ''));
+    }
+    // แถบขั้นของ IP นี้ (เห็นว่าอยู่ขั้นไหนในทุกหัวข้อย่อย): ได้ IP → ISP → ขอข้อมูล → ได้ข้อมูล → สถานที่
+    chips.unshift(ipStepStrip(ip));
+    const pending = mode === 'isp' ? !ip.isp : !ip.installAddress && ip.requestStatus !== 'ยังไม่ขอ';
+    return recordBar({ key: 'ip' + mode + ':' + ip.eventId, icon: 'fa-network-wired', mono: true, chips, defaultOpen: pending && canEdit,
+      title: ip.ip + (ip.port !== '' ? ':' + ip.port : ''), build: () => {
+        const w = el('div');
+        if (mode === 'place' && Cases.detail.caseData.isMember && ip.installAddress) {
+          const tools = el('div', 'd-flex flex-wrap gap-2 mb-2');
+          tools.append(actionButton('btn-sm ' + (ip.placeId ? 'btn-outline-light' : 'btn-success fw-bold'), 'fa-map-location-dot', ip.placeId ? 'อัปเดตสถานที่' : 'สร้างสถานที่ใช้งาน', () => createIpPlace(ip)));
+          if (ip.placeId) tools.append(actionButton('btn-sm btn-link link-accent', 'fa-location-dot', truncate(ip.placeName || 'เปิดสถานที่', 30), async () => {
+            try { await ensureFieldData(); } catch (e) { return showError(e); }
+            const pl = Field.data.places.find(x => x.placeId === ip.placeId);
+            if (pl) openFieldForm('place', pl);
+          }));
+          w.append(tools);
+        }
+        if (canEdit && IP_MODE_SCOPE[mode]) w.append(renderInlineBaitForm(PHISH_TYPE, IP_MODE_SCOPE[mode], task, ev, { inBar: true }));
+        else if (ev) w.append(renderBaitItem(ev, BAIT_SECTION_SCOPE[IP_MODE_SCOPE[mode]] || null, IP_MODE_SCOPE[mode]));
+        return w;
+      } });
+  }
+
+  // หนังสือแยกตามผู้ให้บริการ: ISP ละ 1 ฉบับ (เลือก IP ที่ยังไม่ขอให้อัตโนมัติ)
+  function renderIpLetterGroups(d) {
+    const wrap = el('div', 'mt-3');
+    wrap.append(el('div', 'fw-bold mb-2', 'ออกหนังสือแยกตามผู้ให้บริการ'));
+    const groups = {};
+    d.ips.forEach(ip => { const k = ip.isp || 'ยังไม่ทราบผู้ให้บริการ'; (groups[k] = groups[k] || []).push(ip); });
+    const list = el('div', 'd-flex flex-column gap-2');
+    Object.keys(groups).forEach(isp => {
+      const ips = groups[isp];
+      const pending = ips.filter(i => i.requestStatus === 'ยังไม่ขอ');
+      const row = el('div', 'ip-letter-row');
+      const txt = el('div', 'min-w-0 me-auto');
+      txt.append(el('div', 'fw-bold', isp + ' · ' + ips.length + ' IP'),
+        el('div', 'small text-secondary font-monospace text-break', ips.map(i => i.ip + (i.requestStatus !== 'ยังไม่ขอ' ? ' (' + i.requestStatus + ')' : '')).join(', ')));
+      row.append(txt);
+      if (Cases.detail.caseData.isMember) {
+        const unknown = isp === 'ยังไม่ทราบผู้ให้บริการ';
+        const b = actionButton(unknown ? 'btn-sm btn-outline-warning' : pending.length ? 'btn-sm btn-accent fw-bold' : 'btn-sm btn-outline-light', unknown ? 'fa-triangle-exclamation' : 'fa-envelope-open-text',
+          unknown ? 'ตรวจ ISP ก่อน (' + ips.length + ' IP)' : pending.length ? 'ออกหนังสือถึง ' + isp + ' (' + pending.length + ' IP ที่ยังไม่ขอ)' : 'ขอครบแล้ว — ทำฉบับใหม่', () => { if (unknown) { const t = (Cases.detail.tasks || []).find(x => x.playbookCode === 'H05'); if (t) return goCase('stage', { stage: t.stageCode, task: t.taskId }); } goIpLetter((pending.length ? pending : ips).map(i => i.eventId)); });
+        if (unknown) b.title = 'ต้องรู้ผู้ให้บริการก่อน จึงส่งหนังสือถึงผู้ให้บริการที่ถูกต้อง';
+        row.append(b);
+      }
+      list.append(row);
+    });
+    wrap.append(list);
+    if (d.letters.length) {
+      wrap.append(el('div', 'fw-bold mt-3 mb-1', 'หนังสือที่ทำแล้ว'));
+      d.letters.forEach(l => wrap.append(actionButton('btn-sm btn-link link-accent text-start d-block px-0', 'fa-file-lines', l.title + ' (' + l.reportId + ')', () => {
+        Object.assign(Report, { slotType: 'หนังสือขอข้อมูลผู้ใช้บริการอินเทอร์เน็ต (ISP)', selectedId: l.reportId, view: 'report', data: null });
+        goCase('letters');
+      })));
+    }
+    return wrap;
+  }
+
+  // ไปหน้าเริ่มทำหนังสือ ISP โดยเลือก IP ไว้ให้แล้ว
+  function goIpLetter(eventIds) {
+    Report.pendingIps = eventIds;
+    Report.pendingSlot = 'หนังสือขอข้อมูลผู้ใช้บริการอินเทอร์เน็ต (ISP)';
+    Report.data = null;
+    goCase('letters');
+  }
+
+  async function createIpPlace(ip) {
+    showLoader(true);
+    try {
+      const res = await callApi('apiCreateIpPlace', Cases.detail.caseData.caseId, ip.eventId);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'สร้างสถานที่ไม่สำเร็จ');
+      Field.data = null;
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: res.message });
+      await loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // หน้าเริ่มทำหนังสือ ISP: เลือก IP ที่จะใส่ในฉบับ (ค่าเริ่มต้น = ที่ส่งมาจากทะเบียน หรือ IP ที่ยังไม่ขอ)
+  function renderIpPicker(readiness, genBtn) {
+    const box = el('div', 'place-picker mb-3');
+    box.append(el('div', 'fw-bold mb-1', 'IP ที่จะขอข้อมูลในหนังสือฉบับนี้'));
+    const ips = readiness.ips || [];
+    const preset = Report.pendingIps && Report.pendingIps.length ? Report.pendingIps : ips.filter(i => i.requestStatus === 'ยังไม่ขอ').map(i => i.eventId);
+    Report.pendingIps = null;
+    Report.ipPick = preset.slice();
+    const sync = () => { genBtn.disabled = !Report.ipPick.length || readiness.blocked; };
+    if (!ips.length) {
+      box.append(el('div', 'small text-secondary', 'ยังไม่มี IP — บันทึกในด่าน Phishing ก่อน'));
+      sync();
+      return box;
+    }
+    ips.forEach(ip => {
+      const row = el('label', 'place-pick-row');
+      const cb = Object.assign(el('input', 'form-check-input mt-1'), { type: 'checkbox', value: ip.eventId, checked: Report.ipPick.includes(ip.eventId) });
+      cb.addEventListener('change', () => {
+        Report.ipPick = Report.ipPick.filter(x => x !== ip.eventId);
+        if (cb.checked) Report.ipPick.push(ip.eventId);
+        sync();
+      });
+      const t = el('div', 'min-w-0 flex-grow-1');
+      t.append(el('div', 'fw-bold font-monospace', ip.ip + (ip.port !== '' ? ':' + ip.port : '')),
+        el('div', 'small text-secondary', formatThaiDateTime(ip.at) + ' · ' + (ip.isp ? ip.isp + (ip.connection ? ' (' + ip.connection + ')' : '') : 'ยังไม่ตรวจ ISP') + ' · ' + ip.requestStatus));
+      row.append(cb, t);
+      box.append(row);
+    });
+    const isps = ips.map(i => i.isp).filter((v, k, a) => v && a.indexOf(v) === k);
+    if (isps.length > 1) box.append(el('div', 'small text-warning mt-1', 'มีหลายผู้ให้บริการ — ควรแยกหนังสือ 1 ฉบับต่อ 1 ผู้ให้บริการ'));
+    sync();
+    return box;
+  }
+</script>

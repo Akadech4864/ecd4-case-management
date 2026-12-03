@@ -1,0 +1,794 @@
+<script>
+  /* ================= วิเคราะห์รายการเดินบัญชี (Statement) ในเบราว์เซอร์ — SRS Module 4 ================= */
+  // พอร์ตจากโปรแกรมเดิม MyBankJob/bank_cleaner.py (Bank Statement Auto Clean v1.26) ให้ผลเท่าเดิม:
+  //   อ่านไฟล์ดิบแบบฟอร์ม 33 คอลัมน์ (template04 / หัวไทย / มีหัวเรื่องคั่น / มีคอลัมน์ลำดับนำหน้า)
+  //   -> คลีน: รหัสธนาคารเป็นชื่อย่อ, พ.ศ.เป็น ค.ศ., เลขบัญชีเติม 0 ให้ครบหลัก, ตัดศูนย์เกิน, ถมคู่โอนที่หายไป
+  //      (Self-healing, KBNK 8 หลัก, เทียบชื่อ/ธนาคารทุกไฟล์), สร้างรหัสพิเศษเมื่อไม่ทราบบัญชีปลายทาง
+  //   -> ผลลัพธ์ต่อบัญชี: EDIT / PV in / PV out / Detail / ATM-ADM / BRANCH (ชีทเดียวกับไฟล์เดิม)
+  // พอร์ตครบ: แผนที่บัญชีรวมทุกไฟล์ จับคู่รายการข้ามไฟล์ (Cross-file) ที่อยู่สาขาจาก FI_CODE — ยกเว้นไฟล์ผู้เสียหาย (คดีพนันใช้สายลับแทน)
+  // ไม่มีการส่งรายการดิบทั้งหมดไปเก็บในชีท: ไฟล์ดิบ/ไฟล์ที่คลีนแล้วเก็บใน Drive, ชีทเก็บเฉพาะสรุป
+  const StatementEngine = (() => {
+    // รหัสธนาคาร -> ชื่อย่อ (resources/thai_banks.xlsx ของโปรแกรมเดิม)
+    const BANK_CODE_ABBR = {
+      '002': 'BBL', '004': 'KBNK', '006': 'KTB', '008': 'JPM', '009': 'OCBC', '011': 'TTB', '014': 'SCB', '017': 'CITI',
+      '018': 'SMBC', '020': 'SCBT', '022': 'CIMB', '023': 'RHB', '024': 'UOB', '025': 'BAY', '026': 'MEGA', '027': 'BOA',
+      '029': 'IOB', '030': 'GSB', '031': 'HSBC', '032': 'DB', '033': 'GHB', '034': 'BAAC', '035': 'EXIM', '039': 'MHCB',
+      '045': 'BNP', '052': 'BOC', '066': 'ISBT', '067': 'TISCO', '069': 'KKP', '070': 'ICBC', '071': 'TCRB', '073': 'LHB',
+      '079': 'ANZ', '080': 'SMTB', '098': 'SME Bank'
+    };
+    const BANKS_10 = ['KBNK', 'KBANK', 'BBL', 'SCB', 'KTB', 'BAY', 'TTB', 'TMB', 'TBANK', 'KKP', 'CIMB', 'UOB', 'LHB',
+      '002', '004', '006', '011', '014', '017', '020', '022', '024', '025', '066', '067', '069', '070', '071', '073', '076', '079'];
+    const BANKS_12 = ['GSB', 'BAAC', 'GHB', '030', '033', '034'];
+    const KEY_COLS = ['accountno', 'txdate', 'fromaccountno', 'toaccountno', 'deposit', 'withdrawal'];
+    const TEMPLATE_COLS = ['authorityid', 'setid', 'letterid', 'letterdate', 'searchtype', 'accountno', 'accountname', 'bankcode',
+      'searchstatus', 'checkdate', 'txno', 'txdate', 'txtime', 'txtype', 'fromaccountno', 'fromaccountname', 'frombankcode',
+      'toaccountno', 'toaccountname', 'tobankcode', 'txchannel', 'deposit', 'withdrawal', 'balance', 'chequeno', 'branchcode',
+      'empcode', 'machinecode', 'machineowner', 'ipaddress', 'telephone', 'email', 'note'];
+    // ชื่อย่อ -> รหัสสถาบัน (FI_CODE แผ่น INST) ใช้หาที่อยู่สาขาจากรหัสสาขา
+    const INST_CODE = { BBL: '002', KBNK: '004', KBANK: '004', KTB: '006', JPM: '008', OCBC: '009', TTB: '011', TMB: '011', SCB: '014', CITI: '017',
+      SMBC: '018', SCBT: '020', CIMB: '022', CIMBT: '022', RHB: '023', UOB: '024', UOBT: '024', BAY: '025', MEGA: '026', BOA: '027', IOB: '029',
+      GSB: '030', HSBC: '031', DB: '032', GHB: '033', BAAC: '034', EXIM: '035', MHCB: '039', BNP: '045', BOC: '052', ISBT: '066', TISCO: '067',
+      KKP: '069', ICBC: '070', TCRB: '071', LHB: '073', ANZ: '079', SMTB: '080' };
+    // ค่าที่โปรแกรมเดิม (pandas) อ่านเป็นช่องว่าง
+    const NA_VALUES = new Set(['', '#N/A', '#N/A N/A', '#NA', '-1.#IND', '-1.#QNAN', '-NaN', '-nan', '1.#IND', '1.#QNAN', '<NA>', 'N/A', 'NA', 'NULL', 'NaN', 'None', 'n/a', 'nan', 'null']);
+    const CHAN_ATM = new Set(['ATM']);
+    const CHAN_ADM = new Set(['ADM', 'CDM', 'KIOSK']);
+    const CHAN_BRANCH = new Set(['BRANCH', 'BROTH', 'TELLER', 'COUNTER', 'สาขา']);
+    const CHAN_ONLINE = new Set(['EBANK', 'INTERNET', 'MOBILE', 'PHONE', 'SMS', 'OTHER', 'ATS', 'KPLUS', 'PLUS', 'EDC', 'MYQR', 'SIPI', 'MEWT', 'SYSG', 'BCMS']);
+
+    const str = v => (v === null || v === undefined ? '' : String(v)).trim();
+    const blank = v => { const s = str(v).toLowerCase(); return s === '' || s === 'nan' || s === 'none'; };
+    const num = v => { const n = parseFloat(str(v).replace(/,/g, '')); return isFinite(n) ? n : 0; };
+    const round2 = n => Math.round(n * 100) / 100;
+    const zfill = (s, n) => (s.length >= n ? s : '0'.repeat(n - s.length) + s);
+
+    /* ---------- อ่านไฟล์ ---------- */
+    function normalizeHeader(name) {
+      const s = str(name);
+      const low = s.toLowerCase();
+      if (['accountno', 'fromaccountno', 'toaccountno', 'txdate', 'txtime', 'deposit', 'withdrawal', 'bankcode', 'frombankcode', 'tobankcode'].includes(low)) return low;
+      if (s.includes('วันที่ทำรายการ') && !s.includes('ล่าสุด')) return 'txdate';
+      if (s.includes('เวลาที่ทำรายการ')) return 'txtime';
+      if (s.startsWith('ประเภทรายการ')) return 'txtype';
+      if (s === 'ช่องทาง') return 'txchannel';
+      if (s.includes('ธนาคารต้นทาง') && s.includes('รหัส')) return 'frombankcode';
+      if (s.includes('บัญชีต้นทาง') && s.includes('หมายเลข')) return 'fromaccountno';
+      if (s.includes('บัญชีต้นทาง') && s.includes('ชื่อ')) return 'fromaccountname';
+      if (s.includes('ธนาคารปลายทาง') && s.includes('รหัส')) return 'tobankcode';
+      if (s.includes('บัญชีปลายทาง') && s.includes('หมายเลข')) return 'toaccountno';
+      if (s.includes('บัญชีปลายทาง') && s.includes('ชื่อ')) return 'toaccountname';
+      if (s.startsWith('ถอนเงิน')) return 'withdrawal';
+      if (s.startsWith('ฝากเงิน')) return 'deposit';
+      if (s.startsWith('ยอดเงินคงเหลือ')) return 'balance';
+      if (s.startsWith('เลขที่เช็ค')) return 'chequeno';
+      if (s.includes('รหัสสาขาที่ทำธุรกรรม')) return 'branchcode';
+      if (s.includes('หมายเลขตู้')) return 'machinecode';
+      if (s.includes('ธนาคารเจ้าของตู้')) return 'machineowner';
+      if (s.startsWith('หมายเลขธุรกรรม')) return 'txno';
+      if (s.includes('หมายเลขโทรศัพท์')) return 'telephone';
+      if (low.startsWith('email')) return 'email';
+      if (low === 'ip address') return 'ipaddress';
+      if (low === 'latitude' || low === 'longitude') return low;
+      return low;
+    }
+
+    const hasKeys = cols => KEY_COLS.filter(k => cols.includes(k)).length >= 3;
+
+    // คืน { columns, rows:[{col: value}], rawHeader, rawRows } — หาแถวหัวจริงได้ถึงบรรทัดที่ 8 และตัดคอลัมน์ลำดับที่นำหน้า
+    function readWorkbook(wb) {
+      const sheetName = wb.SheetNames.includes('Worksheet') ? 'Worksheet' : wb.SheetNames[0];
+      const aoa = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, raw: true, defval: '', blankrows: false });
+      let headerRow = 0;
+      let cols = [];
+      for (let h = 0; h < Math.min(8, aoa.length); h++) {
+        const seen = new Set();
+        const candidate = (aoa[h] || []).map(c => {
+          const n = normalizeHeader(c);
+          if (seen.has(n)) return str(c);
+          seen.add(n);
+          return n;
+        });
+        if (hasKeys(candidate)) { headerRow = h; cols = candidate; break; }
+        if (h === 0) cols = candidate;
+      }
+      let rows = aoa.slice(headerRow + 1).filter(r => r.some(v => !blank(v)));
+      // ตัดคอลัมน์ลำดับที่/คอลัมน์ขยะซ้ายสุด (ทำซ้ำได้ไม่เกิน 5 คอลัมน์ และต้องไม่ทำให้คอลัมน์หลักหาย)
+      const STOP = new Set(['authorityid', 'setid', 'letterid', 'accountno', 'txdate', 'txno', 'searchtype']);
+      const IDX = new Set(['no', 'no.', '#', 'ที่', 'seq', 'item', 'running', 'row', 'ลำดับ', 'ลําดับ', 'ลำดับที่', 'ลําดับที่', 'index', 'ลำดับรายการ']);
+      for (let dropped = 0; dropped < 5 && cols.length > KEY_COLS.length && hasKeys(cols); dropped++) {
+        const raw = str(cols[0]);
+        const low = raw.toLowerCase();
+        if (STOP.has(low)) break;
+        const named = low.startsWith('unnamed') || low === '' || IDX.has(low) || raw.includes('ลำดับ') || raw.includes('ลําดับ');
+        const vals = rows.slice(0, 25).map(r => str(r[0])).filter(v => v);
+        const nums = vals.map(v => Math.trunc(parseFloat(v)));
+        const seq = nums.length >= 3 && nums.every((n, i) => !isNaN(n) && (i === 0 || n - nums[i - 1] === 1));
+        if (!(named || seq) || !hasKeys(cols.slice(1))) break;
+        cols = cols.slice(1);
+        rows = rows.map(r => r.slice(1));
+      }
+      const cell = v => (v === undefined || v === null || (typeof v === 'string' && NA_VALUES.has(v.trim())) ? '' : v);
+      const records = rows.map(r => {
+        const o = {};
+        cols.forEach((c, i) => { o[c] = cell(r[i]); });
+        o.__balanceRaw = r[23];   // คอลัมน์ที่ 24 (X) = ยอดคงเหลือจริง -> sumbalance
+        return o;
+      });
+      // ยอดดิบสำหรับตรวจทาน: อ่านจากช่องในไฟล์ตรงๆ คนละทางกับขั้นคลีน ถ้าไม่ตรงกันแปลว่ามีรายการหาย/อ่านตัวเลขผิด
+      const di = cols.indexOf('deposit'), wi = cols.indexOf('withdrawal');
+      const rawNum = v => { if (typeof v === 'number') return v; const n = Number(String(v === null || v === undefined ? '' : v).replace(/[,\s]/g, '')); return isFinite(n) ? n : 0; };
+      const raw = { rows: rows.length, deposit: 0, withdrawal: 0 };
+      rows.forEach(r => { if (di >= 0) raw.deposit += rawNum(cell(r[di])); if (wi >= 0) raw.withdrawal += rawNum(cell(r[wi])); });
+      return { sheetName: sheetName, columns: cols, records: records, ok: hasKeys(cols), raw: raw };
+    }
+
+    // ตรวจตัวเลขก่อนบันทึก: จำนวนรายการ ยอดเข้า/ออก ตรงกับไฟล์ดิบทุกสตางค์ / ผลรวมคู่โอนเท่ากับยอดรวม / เลขบัญชีเจ้าของเดียวกันทุกแถว
+    function verify(parsed, result) {
+      const d = result.detail || {};
+      const close = (a, b) => Math.abs(round2(a) - round2(b)) < 0.005;
+      const money = n => round2(n).toLocaleString('en-US', { maximumFractionDigits: 2 });
+      const sumPv = list => list.reduce((s, p) => s + p.sum, 0);
+      const owners = new Set(result.records.map(r => str(r.accountno)));
+      const items = [
+        { label: 'จำนวนรายการ', ok: parsed.raw.rows === result.rows, text: 'ไฟล์ดิบ ' + parsed.raw.rows + ' / ระบบ ' + result.rows },
+        { label: 'ยอดเงินเข้า', ok: close(parsed.raw.deposit, d.totalIn), text: 'ไฟล์ดิบ ' + money(parsed.raw.deposit) + ' / ระบบ ' + money(d.totalIn) },
+        { label: 'ยอดเงินออก', ok: close(parsed.raw.withdrawal, d.totalOut), text: 'ไฟล์ดิบ ' + money(parsed.raw.withdrawal) + ' / ระบบ ' + money(d.totalOut) },
+        { label: 'ผลรวมคู่โอนเข้า = ยอดเข้า', ok: close(sumPv(result.pvIn), d.totalIn), text: money(sumPv(result.pvIn)) },
+        { label: 'ผลรวมคู่โอนออก = ยอดออก', ok: close(sumPv(result.pvOut), d.totalOut), text: money(sumPv(result.pvOut)) },
+        { label: 'เลขบัญชีเจ้าของเดียวกันทุกรายการ', ok: owners.size === 1 && owners.has(str(d.accountNo)), text: [...owners].slice(0, 3).join(', ') }
+      ];
+      return { ok: items.every(i => i.ok), items: items };
+    }
+
+    /* ---------- เครื่องมือแปลงค่า ---------- */
+    function bankAbbr(v) {
+      if (blank(v)) return '';
+      const s = str(v);
+      const code = /^\d+$/.test(s) ? zfill(String(parseInt(s, 10)), 3) : zfill(s, 3);
+      let abbr = BANK_CODE_ABBR[code] || s;
+      if (abbr.toUpperCase() === 'KBANK') abbr = 'KBNK';
+      return abbr;
+    }
+
+    function padAccount(acc, bank) {
+      if (blank(acc)) return str(acc) === 'nan' ? '' : str(acc);
+      let s = str(acc);
+      const b = str(bank).toUpperCase();
+      const target = BANKS_10.includes(b) ? 10 : BANKS_12.includes(b) ? 12 : 0;
+      if (!target) return s;
+      if (/^\d+$/.test(s) && s.length > target) {
+        const excess = s.length - target;
+        if (s.slice(0, excess) === '0'.repeat(excess)) s = s.slice(excess);
+      }
+      return zfill(s, target);
+    }
+
+    // คืน {y, m, d} (ค.ศ.) หรือ null — รองรับวันที่จริง, เลขวันที่ของ Excel, dd/mm/yyyy, yyyy-mm-dd, ปี พ.ศ.
+    function toAdDate(v) {
+      if (v instanceof Date && !isNaN(v)) return { y: v.getFullYear(), m: v.getMonth() + 1, d: v.getDate() };
+      const s = str(v);
+      if (!s || s.toLowerCase() === 'nan') return null;
+      if (/^\d+(\.\d+)?$/.test(s)) {
+        const val = parseFloat(s);
+        if (val > 30000 && val < 70000) {
+          const dt = new Date(Date.UTC(1899, 11, 30) + Math.round(val * 86400000));
+          return { y: dt.getUTCFullYear(), m: dt.getUTCMonth() + 1, d: dt.getUTCDate() };
+        }
+      }
+      let m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+      let y, mo, d;
+      if (m) { y = +m[1]; mo = +m[2]; d = +m[3]; } else {
+        m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/);
+        if (!m) return null;
+        d = +m[1]; mo = +m[2]; y = +m[3];
+      }
+      if (y > 2400) y -= 543;
+      if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+      return { y: y, m: mo, d: d };
+    }
+    const fmtDate = o => (o ? zfill(String(o.d), 2) + '/' + zfill(String(o.m), 2) + '/' + o.y : '');
+    const dateKey = o => (o ? o.y * 10000 + o.m * 100 + o.d : 0);
+
+    function cleanBranch(v) {
+      let s = str(v);
+      if (s === 'nan' || s === '') return '';
+      while (s.length > 4 && s.startsWith('0')) s = s.slice(1);
+      return zfill(s, 4);
+    }
+
+    /* ---------- ฐานข้อมูลบัญชีจากทุกไฟล์ (เก็บชื่อที่ยาวที่สุด) ---------- */
+    // ใช้ Map เพราะ object ของ JS เรียงคีย์ที่เป็นตัวเลขใหม่ (เลขบัญชีบางเลขจะสลับลำดับแล้วจับคู่ผิด)
+    function buildGlobalMap(fileRecords) {
+      const map = new Map();
+      const add = (acc, name, bank) => {
+        acc = str(acc); name = str(name); bank = blank(bank) ? '' : bankAbbr(bank);
+        if (!acc || acc.toLowerCase() === 'nan') return;
+        if (name.toLowerCase() === 'nan') name = '';
+        const cur = map.get(acc);
+        if (!cur) map.set(acc, { name: name, bank: bank });
+        else {
+          if (name.length > cur.name.length) cur.name = name;
+          if (!cur.bank && bank) cur.bank = bank;
+        }
+      };
+      fileRecords.forEach(records => {
+        records.forEach(r => add(r.accountno, r.accountname, r.bankcode));
+        records.forEach(r => add(r.fromaccountno, r.fromaccountname, r.frombankcode));
+        records.forEach(r => add(r.toaccountno, r.toaccountname, r.tobankcode));
+      });
+      return map;
+    }
+
+    function parseTime(v) {
+      if (typeof v === 'number' && isFinite(v)) {
+        const total = Math.round((v % 1) * 86400);
+        return { h: Math.floor(total / 3600), m: Math.floor((total % 3600) / 60), s: total % 60 };
+      }
+      const m = str(v).match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+      return m ? { h: +m[1], m: +m[2], s: +(m[3] || 0) } : { h: 0, m: 0, s: 0 };
+    }
+
+    // จับคู่รายการโอนข้ามไฟล์: ถอนจากบัญชี A = ฝากเข้าบัญชี B (วันเดียวกัน ชั่วโมง/นาทีเดียวกัน ยอดเท่ากัน)
+    // แล้วถมบัญชีปลายทาง/ต้นทางที่ธนาคารไม่ได้ระบุ (scan_and_match_transactions ของโปรแกรมเดิม)
+    function crossMatch(parsedFiles) {
+      const deps = [], wds = [];
+      parsedFiles.forEach((pf, fileIndex) => {
+        pf.records.forEach((row, idx) => {
+          const date = toAdDate(row.txdate);
+          if (!date) return;
+          const t = parseTime(row.txtime);
+          const dt = Date.UTC(date.y, date.m - 1, date.d, t.h, t.m, t.s);
+          const dep = blank(row.deposit) ? 0 : num(row.deposit);
+          const wd = blank(row.withdrawal) ? 0 : num(row.withdrawal);
+          let refFrom = str(row.fromaccountno), refTo = str(row.toaccountno);
+          if (refFrom.toLowerCase() === 'nan') refFrom = '';
+          if (refTo.toLowerCase() === 'nan') refTo = '';
+          if (refFrom) refFrom = padAccount(refFrom, str(row.frombankcode));
+          if (refTo) refTo = padAccount(refTo, str(row.tobankcode));
+          const base = { file: fileIndex, row: idx, dt: dt, day: date.y * 10000 + date.m * 100 + date.d, hh: t.h, mm: t.m,
+            acc: str(row.accountno), name: str(row.accountname), bank: bankAbbr(row.bankcode) };
+          if (dep > 0) deps.push(Object.assign(base, { amt: dep, sourceRef: refFrom }));
+          else if (wd > 0) wds.push(Object.assign(base, { amt: wd, targetRef: refTo }));
+        });
+      });
+      const index = new Map();
+      deps.forEach(d => {
+        const k = d.day + '|' + d.hh + '|' + d.mm + '|' + d.amt;
+        if (!index.has(k)) index.set(k, []);
+        index.get(k).push(d);
+      });
+      const matches = new Map();   // "file|row" -> { fillType, acc, name, bank }
+      wds.forEach(w => {
+        const candidates = (index.get(w.day + '|' + w.hh + '|' + w.mm + '|' + w.amt) || []).filter(d =>
+          d.acc !== w.acc && !(w.targetRef && w.targetRef !== d.acc) && !(d.sourceRef && d.sourceRef !== w.acc));
+        if (!candidates.length) return;
+        let best = candidates[0];
+        candidates.forEach(d => { if (Math.abs(d.dt - w.dt) < Math.abs(best.dt - w.dt)) best = d; });
+        matches.set(w.file + '|' + w.row, { fillType: 'wd', acc: best.acc, name: best.name, bank: best.bank });
+        matches.set(best.file + '|' + best.row, { fillType: 'dep', acc: w.acc, name: w.name, bank: w.bank });
+      });
+      return matches;
+    }
+
+    // รหัสสาขาที่ต้องหาที่อยู่ (ส่งให้ฝั่ง server หาจากไฟล์ FI_CODE เฉพาะที่ใช้จริง)
+    function branchKeys(parsedFiles) {
+      const keys = new Set();
+      parsedFiles.forEach(pf => pf.records.forEach(r => {
+        const rawBank = str(r.bankcode);
+        const bankC = INST_CODE[rawBank.toUpperCase()] || zfill(rawBank, 3);
+        const rawBr = str(r.branchcode);
+        if (!rawBr) return;
+        keys.add(bankC + '|' + cleanBranch(rawBr));
+        keys.add(bankC + '|' + rawBr);
+      }));
+      return [...keys];
+    }
+
+    /* ---------- คลีน (EDIT) — ลำดับขั้นเหมือน process_edit_sheet ---------- */
+    function cleanse(parsed, fileName, globalMap, matches, fileIndex, branchAddr) {
+      const cols = parsed.columns.slice();
+      const records = parsed.records.map(r => Object.assign({}, r));
+      const accBlank = !cols.includes('accountno') || records.every(r => blank(r.accountno));
+      let ownerAcc = '';
+      const latlong = accBlank && (cols.includes('latitude') || cols.includes('longitude'));
+      if (accBlank) {
+        const m = String(fileName).match(/^\s*(\d{6,})/);
+        ownerAcc = m ? m[1] : '';
+        records.forEach(r => { r.accountno = ownerAcc; });
+      }
+      ['fromaccountno', 'toaccountno', 'accountname', 'bankcode', 'frombankcode', 'tobankcode', 'fromaccountname', 'toaccountname'].forEach(c => {
+        if (!cols.includes(c)) { cols.push(c); records.forEach(r => { if (r[c] === undefined) r[c] = ''; }); }
+      });
+      if (latlong && ownerAcc) records.forEach(r => { r.bankcode = 'KBNK'; });
+
+      records.forEach(r => {
+        r.sumbalance = num(r.__balanceRaw);
+        r.flags = {};
+        // Step 0: เลขบัญชีศูนย์ล้วน = ว่าง
+        ['fromaccountno', 'toaccountno'].forEach(c => {
+          const core = str(r[c]).replace(/[ -]/g, '');
+          if (core && /^0+$/.test(core)) r[c] = '';
+        });
+        // Step A: Self-healing
+        const dep = num(r.deposit), wd = num(r.withdrawal);
+        const myAcc = str(r.accountno), myName = str(r.accountname), myBank = bankAbbr(r.bankcode);
+        if (wd > 0 && blank(r.fromaccountno) && myAcc !== str(r.toaccountno)) {
+          r.fromaccountno = myAcc; r.fromaccountname = myName; r.frombankcode = myBank;
+        }
+        if (dep > 0 && blank(r.toaccountno) && myAcc !== str(r.fromaccountno)) {
+          r.toaccountno = myAcc; r.toaccountname = myName; r.tobankcode = myBank;
+        }
+      });
+
+      // Step B: ถมคู่โอนจากการจับคู่ข้ามไฟล์
+      if (matches) {
+        records.forEach((r, idx) => {
+          const m = matches.get(fileIndex + '|' + idx);
+          if (!m) return;
+          if (m.fillType === 'wd' && blank(r.toaccountno) && m.acc !== str(r.fromaccountno)) {
+            r.toaccountno = m.acc; r.toaccountname = m.name; r.tobankcode = m.bank; r.flags.cross = true;
+          } else if (m.fillType === 'dep' && blank(r.fromaccountno) && m.acc !== str(r.toaccountno)) {
+            r.fromaccountno = m.acc; r.fromaccountname = m.name; r.frombankcode = m.bank; r.flags.cross = true;
+          }
+        });
+      }
+      // KBNK: เลขบัญชีกสิกรที่ถูกตัด ใช้ 8 หลักท้ายจับคู่บัญชีเต็มที่รู้จัก (ตัวหลังทับตัวก่อน เหมือนโปรแกรมเดิม)
+      const kbnk = new Map();
+      globalMap.forEach((info, acc) => {
+        const bank = (info.bank || '').toUpperCase();
+        if (['KBNK', '004', 'KBANK'].includes(bank) && acc.length >= 8) kbnk.set(zfill(acc, 10).slice(-8), acc);
+      });
+      records.forEach(r => {
+        ['from', 'to'].forEach(side => {
+          const key = side + 'accountno';
+          const acc = str(r[key]);
+          if (!acc || acc.toLowerCase() === 'nan') return;
+          const master = kbnk.get(zfill(acc, 10).slice(-8));
+          if (!master) return;
+          if (acc !== master) { r[key] = master; r.flags['kbnk_' + side] = true; }
+          const info = globalMap.get(master);
+          if (info) { r[side + 'accountname'] = info.name; r[side + 'bankcode'] = info.bank; }
+        });
+      });
+      // Step C: ชื่อ/ธนาคารของคู่โอนให้ตรงกันทุกไฟล์
+      records.forEach(r => {
+        ['from', 'to'].forEach(side => {
+          if (r.flags.cross) return;   // แถวที่ได้จากการจับคู่ข้ามไฟล์ไม่ถูกเขียนทับ
+          const acc = str(r[side + 'accountno']);
+          const info = globalMap.get(acc);
+          if (!acc || acc.toLowerCase() === 'nan' || !info) return;
+          if (info.name && str(r[side + 'accountname']) !== info.name) { r[side + 'accountname'] = info.name; r.flags['sync_' + side] = true; }
+          if (info.bank && str(r[side + 'bankcode']) !== info.bank) { r[side + 'bankcode'] = info.bank; r.flags['sync_' + side] = true; }
+        });
+        // รหัสสาขา -> ที่อยู่สาขา (FI_CODE) ใช้ธนาคารเจ้าของบัญชีก่อนแปลงชื่อย่อ
+        const rawBank = str(r.bankcode);
+        const bankC = INST_CODE[rawBank.toUpperCase()] || zfill(rawBank, 3);
+        const rawBr = str(r.branchcode);
+        const cleanBr = cleanBranch(rawBr);
+        r.branchcode = (branchAddr && (branchAddr[bankC + '|' + cleanBr] || branchAddr[bankC + '|' + rawBr])) || cleanBr;
+        ['bankcode', 'frombankcode', 'tobankcode', 'machineowner'].forEach(c => { if (r[c] !== undefined) r[c] = bankAbbr(r[c]); });
+        const date = toAdDate(r.txdate);
+        r.__date = date;
+        if (date) r.txdate = fmtDate(date);
+        r.deposit = round2(num(r.deposit));
+        r.withdrawal = round2(num(r.withdrawal));
+        r.balance = round2(r.deposit + r.withdrawal);
+      });
+      // ถมคู่โอนที่ไม่ทราบด้วยรหัสพิเศษ เช่น ถอน_ATM_BBL_0130653165_ชื่อ
+      records.forEach(r => {
+        if (ownerAcc && accBlank) {
+          if (r.deposit > 0 && blank(r.toaccountno)) { r.toaccountno = ownerAcc; if (blank(r.tobankcode)) r.tobankcode = 'KBNK'; }
+          else if (r.withdrawal > 0 && blank(r.fromaccountno)) { r.fromaccountno = ownerAcc; if (blank(r.frombankcode)) r.frombankcode = 'KBNK'; }
+        }
+        // ช่องว่างไม่นับ (โปรแกรมเดิมอ่านช่องว่างเป็น NaN แล้วตัดทิ้ง)
+        const special = [r.txtype, r.txchannel, r.bankcode, r.accountno, r.accountname].map(str).filter(p => p && p.toLowerCase() !== 'nan').join('_');
+        if (r.deposit > 0) { if (blank(r.fromaccountno)) r.fromaccountno = special; }
+        else if (r.withdrawal > 0) { if (blank(r.toaccountno)) r.toaccountno = special; }
+        r.accountno = padAccount(r.accountno, r.bankcode);
+        r.fromaccountno = padAccount(r.fromaccountno, r.frombankcode);
+        r.toaccountno = padAccount(r.toaccountno, r.tobankcode);
+        ['frombankcode', 'tobankcode', 'fromaccountname', 'toaccountname', 'fromaccountno', 'toaccountno'].forEach(c => {
+          if (str(r[c]).toLowerCase() === 'nan') r[c] = '';
+        });
+        Object.keys(r).forEach(k => { if (typeof r[k] === 'string') r[k] = r[k].replace(/[\r\n]/g, ' ').trim(); });
+      });
+      return { columns: cols, records: records };
+    }
+
+    /* ---------- สรุป ---------- */
+    function classifyChannel(channel, machine) {
+      const ch = str(channel).toUpperCase();
+      if (!ch || ch === 'NAN') return null;
+      const tokens = new Set(ch.split(/[^0-9A-Za-zก-๙]+/).filter(Boolean));
+      if (!tokens.size) return null;
+      const any = set => [...tokens].some(t => set.has(t));
+      const hasBranch = any(CHAN_BRANCH), hasAdm = any(CHAN_ADM), hasAtm = any(CHAN_ATM), mixed = any(CHAN_ONLINE);
+      const hasMachine = !['', 'nan', 'none'].includes(str(machine).toLowerCase());
+      if (hasBranch && !mixed) return 'BRANCH';
+      if (hasAdm || hasAtm) {
+        if (mixed && !hasMachine) return null;
+        return hasAdm ? 'ADM' : 'ATM';
+      }
+      return null;
+    }
+
+    // PV in: ใครโอนเข้า / PV out: โอนออกไปไหน (จำนวนครั้ง ยอดรวม สัดส่วน) เรียงยอดมากก่อน
+    function pivot(records, mode) {
+      const groups = {};
+      records.forEach(r => {
+        const amount = mode === 'in' ? r.deposit : r.withdrawal;
+        if (!(amount > 0)) return;
+        const k = mode === 'in'
+          ? [r.fromaccountno, r.fromaccountname, r.frombankcode, r.accountno, r.accountname, r.bankcode]
+          : [r.accountno, r.accountname, r.bankcode, r.toaccountno, r.toaccountname, r.tobankcode];
+        const key = k.join('\u0001');
+        if (!groups[key]) groups[key] = { key: k, count: 0, sum: 0, dates: [] };
+        groups[key].count++;
+        groups[key].sum += amount;
+      });
+      const list = Object.keys(groups).map(k => groups[k]);
+      const total = list.reduce((s, g) => s + g.sum, 0);
+      return list.map(g => {
+        const cp = mode === 'in' ? { acc: g.key[0], name: g.key[1], bank: g.key[2] } : { acc: g.key[3], name: g.key[4], bank: g.key[5] };
+        return Object.assign(cp, { count: g.count, sum: round2(g.sum), share: total ? g.sum / total : 0, role: counterpartyRole(g.sum, g.count), special: isSpecialId(cp.acc) });
+      }).sort((a, b) => b.sum - a.sum);
+    }
+
+    // บทบาทคู่โอน (SRS Module 4): ผู้เล่น = เฉลี่ยครั้งละ <= 2,000 และรวม <= 200,000 / เครือข่าย = รวม >= 500,000
+    function counterpartyRole(sum, count) {
+      const avg = count ? sum / count : 0;
+      if (avg <= 2000 && sum <= 200000) return 'ผู้เล่น';
+      if (sum >= 500000) return 'เครือข่าย';
+      return 'ยังสรุปไม่ได้';
+    }
+
+    function isSpecialId(acc) {
+      const s = str(acc).toUpperCase();
+      return !/^\d+$/.test(s) && /_|ถอน|ฝาก|โอน|ATM|ADM|CDM|BRANCH|BCMS/.test(s);
+    }
+
+    function durationText(a, b) {
+      if (!a || !b) return '';
+      let months = (b.y - a.y) * 12 + (b.m - a.m);
+      if (b.d < a.d) months -= 1;
+      const anchorMonth = a.m - 1 + months;
+      const ay = a.y + Math.floor(anchorMonth / 12);
+      const am = ((anchorMonth % 12) + 12) % 12;
+      const dim = new Date(Date.UTC(ay, am + 1, 0)).getUTCDate();
+      const anchor = Date.UTC(ay, am, Math.min(a.d, dim));
+      const days = Math.round((Date.UTC(b.y, b.m - 1, b.d) - anchor) / 86400000);
+      const parts = [];
+      if (Math.floor(months / 12) > 0) parts.push(Math.floor(months / 12) + ' ปี');
+      if (months % 12 > 0) parts.push((months % 12) + ' เดือน');
+      if (days > 0) parts.push(days + ' วัน');
+      return parts.length ? parts.join(' ') : '0 วัน';
+    }
+
+    function detail(records) {
+      if (!records.length) return null;
+      const dated = records.filter(r => r.__date);
+      const keys = dated.map(r => dateKey(r.__date));
+      const start = dated.length ? dated[keys.indexOf(Math.min(...keys))].__date : null;
+      const end = dated.length ? dated[keys.indexOf(Math.max(...keys))].__date : null;
+      const sumIn = records.reduce((s, r) => s + r.deposit, 0);
+      const sumOut = records.reduce((s, r) => s + r.withdrawal, 0);
+      const countIn = records.filter(r => r.deposit > 0).length;
+      const countOut = records.filter(r => r.withdrawal > 0).length;
+      const cash = { atmCount: 0, atmAmount: 0, branchCount: 0, branchAmount: 0 };
+      records.forEach(r => {
+        const kind = classifyChannel(r.txchannel, r.machinecode);
+        if (!kind || !(r.withdrawal > 0)) return;
+        if (kind === 'BRANCH') { cash.branchCount++; cash.branchAmount += r.withdrawal; } else { cash.atmCount++; cash.atmAmount += r.withdrawal; }
+      });
+      const first = records[0];
+      return {
+        bank: first.bankcode, accountNo: first.accountno, accountName: first.accountname,
+        start: fmtDate(start), end: fmtDate(end), duration: durationText(start, end),
+        totalIn: round2(sumIn), totalOut: round2(sumOut), net: round2(sumIn - sumOut),
+        countIn: countIn, countOut: countOut,
+        avgIn: countIn ? round2(sumIn / countIn) : 0, avgOut: countOut ? round2(sumOut / countOut) : 0,
+        lastBalance: round2(records[records.length - 1].sumbalance || 0), turnover: round2(sumIn + sumOut),
+        atmCount: cash.atmCount, atmAmount: round2(cash.atmAmount), branchCount: cash.branchCount, branchAmount: round2(cash.branchAmount)
+      };
+    }
+
+    /* ---------- ความผิดปกติต่อคู่โอน (แผ่น Suspect) — พอร์ตจาก analyze_suspects ของ bank_cleaner.py ---------- */
+    const SUSPECT_COLS = ['บัญชีเป้าหมาย', 'ชื่อบัญชีเป้าหมาย', 'ธนาคารเป้าหมาย', 'บัญชีที่มีความสัมพันธ์', 'ชื่อบัญชีที่มีความสัมพันธ์',
+      'ธนาคารที่มีความสัมพันธ์', 'ความสัมพันธ์', 'ประเภทความผิดปกติ', 'รายละเอียดความผิดปกติ', 'ยอดเงินรวม', 'จำนวนครั้ง'];
+    const SUSPECT_PLACEHOLDERS = ['_ATM_', '_CDM_', '_ADM_', '_BRANCH_', '_TELLER_', '_COUNTER_', '_BCMS_', 'BCMS', 'ถอน_', 'ฝาก_', 'โอน_', 'CASH', 'เงินสด'];
+    const TH_WEEKDAYS = ['จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์', 'อาทิตย์'];
+    const money2 = n => Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+    function isPlaceholderAccount(acc) {
+      const u = str(acc).toUpperCase();
+      if (!u || u === 'NAN') return true;
+      return SUSPECT_PLACEHOLDERS.some(p => u.indexOf(p) !== -1);
+    }
+
+    function suspectChecks(rows, amountKey, dirWord) {
+      const out = [];
+      const total = rows.reduce((s, r) => s + r[amountKey], 0);
+      const max = Math.max(...rows.map(r => r[amountKey]));
+      const count = rows.length;
+      const word = dirWord === 'in' ? 'เข้า' : 'ออก';
+      if (max >= 100000 || total >= 300000) {
+        out.push({ type: 'ยอดเงิน' + word + 'จำนวนมาก', desc: 'ยอดเงินโอน' + word + 'รวม ' + money2(total) + ' บาท (มีรายการสูงสุด ' + money2(max) + ' บาท)' });
+      }
+      // วันเรียงตามวันที่ (เหมือน groupby ของ pandas) — วันแรกที่มีจำนวนรายการสูงสุด
+      const perDay = {};
+      rows.forEach(r => { const k = dateKey(r.__date); perDay[k] = (perDay[k] || 0) + 1; });
+      const dayKeys = Object.keys(perDay).map(Number).sort((a, b) => a - b);
+      let maxPerDay = 0, peak = null;
+      dayKeys.forEach(k => { if (perDay[k] > maxPerDay) { maxPerDay = perDay[k]; peak = k; } });
+      const keyDate = k => { const y = Math.floor(k / 10000), m = Math.floor(k / 100) % 100, d = k % 100; return { y, m, d }; };
+      if (count >= 10 || maxPerDay >= 4) {
+        out.push({ type: 'โอน' + word + 'ถี่บ่อยครั้ง', desc: 'ทำรายการรวม ' + count + ' ครั้ง (สูงสุด ' + maxPerDay + ' ครั้งในวันเดียวกันเมื่อ ' + fmtDate(keyDate(peak)) + ')' });
+      }
+      if (dayKeys.length >= 2) {
+        const utc = k => { const d = keyDate(k); return Date.UTC(d.y, d.m - 1, d.d); };
+        if (dayKeys.length >= 3) {
+          const runs = [];
+          let run = 1;
+          for (let i = 0; i < dayKeys.length - 1; i++) {
+            if (Math.round((utc(dayKeys[i + 1]) - utc(dayKeys[i])) / 86400000) === 1) run++;
+            else { if (run >= 3) runs.push(run); run = 1; }
+          }
+          if (run >= 3) runs.push(run);
+          if (runs.length) out.push({ type: 'โอน' + word + 'สม่ำเสมอรายวัน', desc: 'ทำรายการติดต่อกันทุกวันสูงสุด ' + Math.max(...runs) + ' วัน' });
+        }
+        // รายสัปดาห์: วันเดียวกันของสัปดาห์ อย่างน้อย 3 วัน ห่างกันตั้งแต่ 14 วัน (จันทร์ = 0 เหมือน Python)
+        for (let w = 0; w < 7; w++) {
+          const days = dayKeys.filter(k => (new Date(utc(k)).getUTCDay() + 6) % 7 === w);
+          if (days.length >= 3 && Math.round((utc(days[days.length - 1]) - utc(days[0])) / 86400000) >= 14) {
+            out.push({ type: 'โอน' + word + 'สม่ำเสมอรายสัปดาห์', desc: 'ทำรายการทุกวัน' + TH_WEEKDAYS[w] + ' รวม ' + days.length + ' สัปดาห์' });
+          }
+        }
+        // รายเดือน: ช่วงวันที่เดียวกัน (±2 วัน) อย่างน้อย 2 เดือน — เจอช่วงแรกแล้วหยุด
+        const months = new Set(rows.map(r => r.__date.y * 100 + r.__date.m));
+        if (months.size >= 2) {
+          for (let d = 1; d <= 31; d++) {
+            const lo = Math.max(1, d - 2), hi = Math.min(31, d + 2);
+            const sub = rows.filter(r => r.__date.d >= lo && r.__date.d <= hi);
+            if (!sub.length) continue;
+            const subMonths = new Set(sub.map(r => r.__date.y * 100 + r.__date.m));
+            const subDates = new Set(sub.map(r => dateKey(r.__date)));
+            if (subMonths.size >= 2 && subDates.size >= 2) {
+              out.push({ type: 'โอน' + word + 'สม่ำเสมอรายเดือน', desc: 'ทำรายการช่วงวันที่ ' + d + ' (±2 วัน) ของเดือน รวม ' + subMonths.size + ' เดือน' });
+              break;
+            }
+          }
+        }
+      }
+      return { anomalies: out, total: total, count: count };
+    }
+
+    // คืนแถวแผ่น Suspect (เรียงยอดเงินรวมมาก -> น้อย) — ไม่พบ = 1 แถว "ไม่พบรายการผิดปกติ"
+    function suspects(records) {
+      if (!records.length) return [];
+      const first = records[0];
+      const target = [str(first.accountno), str(first.accountname), str(first.bankcode)];
+      const dated = records.filter(r => r.__date);
+      const rows = [];
+      [['deposit', 'fromaccountno', 'fromaccountname', 'frombankcode', 'in', 'เงินเข้า (เงินฝาก)'],
+       ['withdrawal', 'toaccountno', 'toaccountname', 'tobankcode', 'out', 'เงินออก (รับโอน)']].forEach(([amt, accF, nameF, bankF, dir, relText]) => {
+        const groups = {};
+        const order = [];
+        dated.forEach(r => {
+          if (!(r[amt] > 0)) return;
+          const key = str(r[accF]) + '\u0001' + str(r[nameF]) + '\u0001' + str(r[bankF]);
+          if (!groups[key]) { groups[key] = []; order.push(key); }
+          groups[key].push(r);
+        });
+        order.sort().forEach(key => {
+          const [acc, name, bank] = key.split('\u0001');
+          if (isPlaceholderAccount(acc)) return;
+          const res = suspectChecks(groups[key], amt, dir);
+          res.anomalies.forEach(a => rows.push({
+            'บัญชีเป้าหมาย': target[0], 'ชื่อบัญชีเป้าหมาย': target[1], 'ธนาคารเป้าหมาย': target[2],
+            'บัญชีที่มีความสัมพันธ์': acc, 'ชื่อบัญชีที่มีความสัมพันธ์': name.toLowerCase() === 'nan' ? '' : name,
+            'ธนาคารที่มีความสัมพันธ์': bank.toLowerCase() === 'nan' ? '' : bank, 'ความสัมพันธ์': relText,
+            'ประเภทความผิดปกติ': a.type, 'รายละเอียดความผิดปกติ': a.desc, 'ยอดเงินรวม': round2(res.total), 'จำนวนครั้ง': res.count, __dir: dir
+          }));
+        });
+      });
+      if (!rows.length) {
+        return [{ 'บัญชีเป้าหมาย': target[0], 'ชื่อบัญชีเป้าหมาย': target[1], 'ธนาคารเป้าหมาย': target[2], 'บัญชีที่มีความสัมพันธ์': '-',
+          'ชื่อบัญชีที่มีความสัมพันธ์': '-', 'ธนาคารที่มีความสัมพันธ์': '-', 'ความสัมพันธ์': '-', 'ประเภทความผิดปกติ': 'ไม่พบรายการผิดปกติ',
+          'รายละเอียดความผิดปกติ': 'ไม่พบบัญชีที่มีพฤติกรรมผิดปกติตามเงื่อนไขที่กำหนด', 'ยอดเงินรวม': 0, 'จำนวนครั้ง': 0, __none: true }];
+      }
+      return rows.sort((a, b) => b['ยอดเงินรวม'] - a['ยอดเงินรวม']);
+    }
+
+    // แบบย่อส่งเก็บในระบบ (เรียงยอดมาก -> น้อย 150 แถวแรก) + จำนวนทั้งหมด
+    function compactSuspects(rows) {
+      const list = (rows || []).filter(x => !x.__none);
+      return {
+        count: list.length,
+        list: list.slice(0, 150).map(x => ({ acc: x['บัญชีที่มีความสัมพันธ์'], name: x['ชื่อบัญชีที่มีความสัมพันธ์'], bank: x['ธนาคารที่มีความสัมพันธ์'], dir: x.__dir,
+          type: x['ประเภทความผิดปกติ'], desc: x['รายละเอียดความผิดปกติ'], total: x['ยอดเงินรวม'], count: x['จำนวนครั้ง'] }))
+      };
+    }
+
+    // จุดถอนเงินสด: รวมตามตู้/สาขา (เครื่อง + ที่ตั้ง) เพื่อชี้พื้นที่ลงสืบ
+    function cashPoints(records) {
+      const points = {};
+      records.forEach(r => {
+        const kind = classifyChannel(r.txchannel, r.machinecode);
+        if (!kind || !(r.withdrawal > 0)) return;
+        const key = kind + '|' + str(r.machinecode) + '|' + str(r.branchcode);
+        if (!points[key]) points[key] = { kind: kind, machine: str(r.machinecode), place: str(r.branchcode), count: 0, sum: 0, first: r.txdate, last: r.txdate };
+        const p = points[key];
+        p.count++;
+        p.sum = round2(p.sum + r.withdrawal);
+        p.last = r.txdate;
+      });
+      return Object.keys(points).map(k => points[k]).sort((a, b) => b.sum - a.sum);
+    }
+
+    // พิกัดที่ทำธุรกรรม (บางธนาคารให้ latitude/longitude) รวมจุดเดียวกัน (ทศนิยม 4 ตำแหน่ง ≈ 11 ม.)
+    function geoPoints(records) {
+      const points = {};
+      records.forEach(r => {
+        const lat = Number(str(r.latitude).replace(/,/g, ''));
+        const lng = Number(str(r.longitude).replace(/,/g, ''));
+        if (!isFinite(lat) || !isFinite(lng) || !lat || !lng || Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
+        const key = lat.toFixed(4) + ',' + lng.toFixed(4);
+        if (!points[key]) points[key] = { lat: Number(lat.toFixed(5)), lng: Number(lng.toFixed(5)), count: 0, sum: 0, first: r.txdate, last: r.txdate, channel: str(r.txchannel) };
+        const p = points[key];
+        p.count++;
+        p.sum = round2(p.sum + (Number(r.deposit) || 0) + (Number(r.withdrawal) || 0));
+        p.last = r.txdate;
+      });
+      return Object.keys(points).map(k => points[k]).sort((a, b) => b.count - a.count);
+    }
+
+    // IP ที่ใช้ทำธุรกรรม (คอลัมน์ IP Address) — ใช้ประกอบหนังสือขอข้อมูล ISP
+    function ipPoints(records) {
+      const points = {};
+      records.forEach(r => {
+        const ip = str(r.ipaddress).replace(/[^0-9a-fA-F:.]/g, '');
+        if (!ip || !/[.:]/.test(ip)) return;
+        const when = (str(r.txdate) + ' ' + str(r.txtime)).trim();
+        if (!points[ip]) points[ip] = { ip: ip, count: 0, first: when, last: when };
+        points[ip].count++;
+        points[ip].last = when;
+      });
+      return Object.keys(points).map(k => points[k]).sort((a, b) => b.count - a.count);
+    }
+
+    // เวลาในไฟล์: "HH:MM[:SS]" หรือเศษของวันแบบ Excel -> "HH:MM"
+    function timeText(v) {
+      if (typeof v === 'number' && v >= 0 && v < 1) { const t = Math.round(v * 1440); return zfill(String(Math.floor(t / 60) % 24), 2) + ':' + zfill(String(t % 60), 2); }
+      const m = str(v).match(/(\d{1,2})[:.](\d{2})/);
+      return m && +m[1] < 24 && +m[2] < 60 ? zfill(m[1], 2) + ':' + m[2] : '';
+    }
+
+    // รายการที่ระบุที่ใช้งานได้ (พิกัด / IP / เบอร์ / ตู้ / สาขา) ทีละรายการ พร้อมวันเวลา — ผังเครือข่ายในหน้าผังเส้นเงิน
+    // บัญชีที่ถือพิกัดจริง: ปกติ = เจ้าของ Statement · เงินโอนเข้าจาก KBANK ด้วยกัน (ไฟล์ KBANK) = บัญชีผู้โอน (หลักเดียวกับโปรแกรม KPLUS)
+    function geoEvents(records, d) {
+      const kb = b => ['KBNK', 'KBANK'].includes(str(b).toUpperCase());
+      const ownerKb = kb(d && d.bank);
+      const ownerNo = str(d && d.accountNo).replace(/^0+/, '');
+      const out = [];
+      records.some(r => {
+        if (out.length >= 20000) return true;
+        const date = toAdDate(r.txdate);
+        if (!date) return false;
+        const tm = timeText(r.txtime);
+        const e = { t: date.y + '-' + zfill(String(date.m), 2) + '-' + zfill(String(date.d), 2) + (tm ? ' ' + tm : '') };
+        const lat = Number(str(r.latitude).replace(/,/g, '')), lng = Number(str(r.longitude).replace(/,/g, ''));
+        if (isFinite(lat) && isFinite(lng) && lat && lng && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) { e.la = Math.round(lat * 1e6) / 1e6; e.lo = Math.round(lng * 1e6) / 1e6; }
+        const ip = str(r.ipaddress).replace(/[^0-9a-fA-F:.]/g, '');
+        if (ip && /[.:]/.test(ip) && !blank(ip)) e.ip = ip;
+        let ph = str(r.telephone).replace(/\D/g, '');
+        if (ph.length === 9) ph = '0' + ph;
+        if (ph.length >= 9) e.ph = ph;
+        const kind = classifyChannel(r.txchannel, r.machinecode);
+        if (kind) e.ch = kind;
+        if ((kind === 'ATM' || kind === 'ADM') && !blank(r.machinecode)) e.m = str(r.machinecode);
+        if (kind === 'BRANCH' && !blank(r.branchcode)) e.b = str(r.branchcode);
+        const dep = num(r.deposit), wd = num(r.withdrawal);
+        if (dep > 0) { e.a = round2(dep); e.d = 'in'; } else if (wd > 0) { e.a = round2(wd); e.d = 'out'; }
+        const from = str(r.fromaccountno);
+        if (dep > 0 && ownerKb && kb(r.frombankcode) && !blank(from) && from.replace(/^0+/, '') !== ownerNo && /\d{6,}/.test(from)) e.pa = ['KBNK', from, str(r.fromaccountname)];
+        if (e.la === undefined && !e.ip && !e.ph && !e.m && !e.b) return false;
+        out.push(e);
+        return false;
+      });
+      return out;
+    }
+
+    // ลายนิ้วมือข้อมูล ใช้ตรวจไฟล์ซ้ำ (ข้อมูลเหมือนกันแม้ชื่อไฟล์ต่างกัน)
+    function fingerprint(records) {
+      let h = 2166136261;
+      const text = records.map(r => [r.txdate, r.txtime, r.deposit, r.withdrawal, r.accountno].map(str).join('|')).join('\n');
+      for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+      return (h >>> 0).toString(16) + '-' + records.length;
+    }
+
+    /* ---------- ไฟล์ผลลัพธ์ (ชีทเดียวกับโปรแกรมเดิม) ---------- */
+    function buildWorkbook(parsed, cleaned, result) {
+      const wb = XLSX.utils.book_new();
+      const outCols = cleaned.columns.filter(c => !c.startsWith('__')).concat(['sumbalance']);
+      const rawSheet = XLSX.utils.aoa_to_sheet([parsed.columns].concat(parsed.records.map(r => parsed.columns.map(c => r[c]))));
+      XLSX.utils.book_append_sheet(wb, rawSheet, 'Worksheet');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([outCols].concat(cleaned.records.map(r => outCols.map(c => r[c])))), 'EDIT');
+      const pvRows = (list, mode) => [mode === 'in'
+        ? ['fromaccountno', 'fromaccountname', 'frombankcode', 'Count of fromaccountno', 'Sum of deposit', 'สัดส่วน', 'บทบาท']
+        : ['toaccountno', 'toaccountname', 'tobankcode', 'Count of toaccountno', 'Sum of withdrawal', 'สัดส่วน', 'บทบาท']]
+        .concat(list.map(p => [p.acc, p.name, p.bank, p.count, p.sum, Math.round(p.share * 10000) / 100 + '%', p.role]));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(pvRows(result.pvIn, 'in')), 'PV in');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(pvRows(result.pvOut, 'out')), 'PV out');
+      const d = result.detail || {};
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+        ['ชื่อธนาคาร', 'หมายเลขบัญชี', 'ชื่อบัญชี', 'เริ่มต้น', 'สิ้นสุด', 'จำนวนวัน', 'เงินเข้า', 'เงินออก', 'ผลต่าง', 'เงินเข้า(ครั้ง)', 'เงินออก(ครั้ง)',
+          'ค่าเฉลี่ยเงินเข้า', 'ค่าเฉลี่ยเงินออก', 'ยอดเงินคงเหลือ', 'ยอดเงินหมุนเวียน', 'ถอน ATM/ADM (ครั้ง)', 'ถอน ATM/ADM (บาท)', 'ถอน BRANCH (ครั้ง)', 'ถอน BRANCH (บาท)'],
+        [d.bank, d.accountNo, d.accountName, d.start, d.end, d.duration, d.totalIn, d.totalOut, d.net, d.countIn, d.countOut,
+          d.avgIn, d.avgOut, d.lastBalance, d.turnover, d.atmCount, d.atmAmount, d.branchCount, d.branchAmount]]), 'Detail');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([SUSPECT_COLS].concat((result.suspects || []).map(r => SUSPECT_COLS.map(c => r[c])))), 'Suspect');
+      const chanSheet = wanted => {
+        const rows = cleaned.records.filter(r => wanted.includes(classifyChannel(r.txchannel, r.machinecode)));
+        return XLSX.utils.aoa_to_sheet([['ประเภทช่องทาง'].concat(outCols)].concat(rows.map(r => [classifyChannel(r.txchannel, r.machinecode)].concat(outCols.map(c => r[c])))));
+      };
+      XLSX.utils.book_append_sheet(wb, chanSheet(['ATM', 'ADM']), 'ATM-ADM');
+      XLSX.utils.book_append_sheet(wb, chanSheet(['BRANCH']), 'BRANCH');
+      return wb;
+    }
+
+    function outputName(d, fallback) {
+      if (!d) return String(fallback || 'statement').replace(/\.[^.]+$/, '') + ' (ไม่มีรายการธุรกรรม).xlsx';
+      const dash = s => s.replace(/\//g, '-');
+      return (d.bank + ' ' + d.accountNo + ' ' + d.accountName + ' (' + dash(d.start) + '-' + dash(d.end) + ').xlsx').replace(/[\\/:*?"<>|]/g, '_');
+    }
+
+    // วิเคราะห์ไฟล์ทั้งชุดพร้อมกัน (ใช้ชื่อ/ธนาคาร และจับคู่รายการข้ามไฟล์ เหมือนโปรแกรมเดิม)
+    // options.lookupBranches(keys) -> Promise<{ "002|0030": "ที่อยู่สาขา" }>  หรือ options.branchAddr (ทั้งชุด)
+    async function analyzeFiles(files, options) {
+      const opts = options || {};
+      const parsed = files.map(f => ({ name: f.name, parsed: readWorkbook(f.workbook) }));
+      const okFiles = parsed.filter(p => p.parsed.ok);
+      const globalMap = buildGlobalMap(okFiles.map(p => p.parsed.records));
+      const matches = crossMatch(okFiles.map(p => p.parsed));
+      let branchAddr = opts.branchAddr || null;
+      if (!branchAddr && opts.lookupBranches) branchAddr = await opts.lookupBranches(branchKeys(okFiles.map(p => p.parsed)));
+      const seen = {};
+      return parsed.map(p => {
+        if (!p.parsed.ok) return { name: p.name, error: 'อ่านไฟล์นี้ไม่ได้: ไม่พบตารางรายการเดินบัญชี (วันที่ / ฝาก / ถอน) — ตรวจว่าเป็นไฟล์ Statement ที่ธนาคารส่งมา และยังไม่ได้แก้ไขหัวตาราง' };
+        const cleaned = cleanse(p.parsed, p.name, globalMap, matches, okFiles.indexOf(p), branchAddr);
+        const fp = fingerprint(cleaned.records);
+        if (seen[fp]) return { name: p.name, duplicateOf: seen[fp] };
+        seen[fp] = p.name;
+        const result = {
+          name: p.name,
+          fingerprint: fp,
+          rows: cleaned.records.length,
+          records: cleaned.records,
+          detail: detail(cleaned.records),
+          pvIn: pivot(cleaned.records, 'in'),
+          pvOut: pivot(cleaned.records, 'out'),
+          cashPoints: cashPoints(cleaned.records),
+          geoPoints: geoPoints(cleaned.records),
+          ipPoints: ipPoints(cleaned.records),
+          suspects: suspects(cleaned.records)
+        };
+        // ไฟล์รูปแบบเฉพาะธนาคาร (ไม่มีคอลัมน์เลขบัญชีเจ้าของ) ระบุไม่ได้ว่าเป็นบัญชีใคร
+        if (result.detail && (!str(result.detail.accountNo) || !str(result.detail.bank))) {
+          return { name: p.name, error: 'ไฟล์นี้ไม่มีเลขบัญชีเจ้าของ จึงไม่รู้ว่าเป็นของบัญชีไหน — ใช้ไฟล์ Excel ที่ธนาคารส่งมาตอบหนังสือขอข้อมูล (แบบที่มีคอลัมน์เลขบัญชี)' };
+        }
+        result.check = verify(p.parsed, result);
+        result.events = geoEvents(cleaned.records, result.detail);
+        result.outputName = outputName(result.detail, p.name);
+        // สร้างไฟล์ผลลัพธ์เมื่อจะบันทึกเท่านั้น ทีละไฟล์ (สร้างพร้อมกันทุกไฟล์หน่วยความจำไม่พอ เคสจริง 26 ไฟล์ใช้เกิน 4 GB)
+        result.buildWorkbook = () => buildWorkbook(p.parsed, cleaned, result);
+        return result;
+      });
+    }
+
+    return {
+      analyzeFiles: analyzeFiles, readWorkbook: readWorkbook, cleanse: cleanse, buildGlobalMap: buildGlobalMap,
+      pivot: pivot, detail: detail, verify: verify, classifyChannel: classifyChannel, padAccount: padAccount, bankAbbr: bankAbbr,
+      toAdDate: toAdDate, durationText: durationText, counterpartyRole: counterpartyRole, cashPoints: cashPoints, TEMPLATE_COLS: TEMPLATE_COLS,
+      suspects: suspects, SUSPECT_COLS: SUSPECT_COLS, compactSuspects: compactSuspects, geoEvents: geoEvents
+    };
+  })();
+</script>

@@ -1,0 +1,201 @@
+<script>
+  /* ================= ช่องภาพแบบกล่อง "+ เพิ่มรูป" (ชื่อใต้กล่อง) + กรอบสีแยกหัวข้อ + แผนภาพหัวข้อด้านบน =================
+     - ภาพอยู่ในหัวข้อที่สัมพันธ์กับข้อมูลที่กรอก (ต้องตรงกับ backend/photoslots.js baitPhotoSlots_)
+     - กล่องละ 1 รูป: กดกล่อง = เลือก/ถ่ายรูป, เห็นภาพย่อ, ✕ เอาออก · "+ เพิ่มอีก 4 รูป" = ช่องภาพเพิ่มเติม
+     - ภาพที่อัปโหลดแล้วแสดงในช่องเดิม (กดดู / ลบ) */
+  const BAIT_PHOTO_SLOTS = {
+    'ตรวจสอบเว็บไซต์': {
+      about: [['home', 'หน้าแรกเว็บ (URL + วันเวลา)'], ['promo', 'โฆษณา / โปรโมชั่น'], ['games', 'หน้ารวมเกม'], ['found', 'ที่มาที่พบเว็บ']],
+      admin: [['line', 'LINE / ช่องทางแอดมิน'], ['friend', 'ลิงก์ / QR เพิ่มเพื่อน']],
+      whois: [['whois', 'ผลตรวจ WHOIS'], ['ip', 'ผลตรวจ IP / Hosting']]
+    },
+    'ลง ปจว.': { main: [['log', 'หน้าบันทึกประจำวัน'], ['order', 'คำสั่งมอบหมาย']] },
+    'สมัครสมาชิก': { main: [['form', 'ฟอร์มสมัคร'], ['done', 'สมัครสำเร็จ (Username)'], ['profile', 'โปรไฟล์ / เครดิตเริ่มต้น']] },
+    'ฝากเงิน': { main: [['qr', 'QR / บัญชีปลายทาง'], ['slip', 'สลิปโอนเงิน'], ['credit', 'เครดิตเข้าในเว็บ']] },
+    'เล่นพนัน': { main: [['before', 'เครดิตก่อนเล่น'], ['bet', 'หน้าวางเดิมพัน'], ['result', 'ผลแพ้ / ชนะ'], ['after', 'เครดิตคงเหลือ']] },
+    'ถอนเงิน': { main: [['order', 'คำสั่งถอน'], ['done', 'แจ้งถอนสำเร็จ'], ['income', 'เงินเข้าบัญชีสายลับ']] },
+    'ติดต่อแอดมิน (LINE)': { main: [['chat', 'แชต / โปรไฟล์แอดมิน'], ['friend', 'ลิงก์เพิ่มเพื่อน']] },
+    'Phishing (ได้ IP)': {
+      send: [['chat', 'แชตที่ส่งลิงก์ให้แอดมิน'], ['lure', 'ลิงก์ / ข้อความที่ใช้ล่อ']],
+      result: [['log', 'Log ที่ได้ IP + วันเวลา'], ['device', 'รายละเอียดอุปกรณ์']],
+      isp: [['whois', 'ผลตรวจ IP (ISP)']],
+      response: [['reply', 'หนังสือตอบจาก ISP'], ['site', 'ภาพสถานที่ใช้งาน']]
+    },
+    'ตรวจ IP / ISP': { main: [['whois', 'ผลตรวจ IP (ISP)'], ['type', 'เน็ตบ้าน / มือถือ']] }
+  };
+  // สีกรอบของหัวข้อ เรียงตามลำดับ (ใช้ tone ของธีม — ไม่ใช้สีเดียวบอกความหมาย มีเลขและชื่อหัวข้อเสมอ)
+  const FORM_SEC_TONES = ['blue', 'violet', 'amber', 'green', 'red'];
+  const PhotoThumbs = {};
+
+  function baitPhotoSlotsOf(type) {
+    return BAIT_PHOTO_SLOTS[type] || { main: [['proof', 'ภาพหลักฐาน']] };
+  }
+
+  // ภาพย่อของไฟล์ที่อัปโหลดแล้ว (โหลดเมื่อแสดงครั้งแรก เก็บไว้ในหน่วยความจำของหน้า)
+  async function loadThumb(att, img) {
+    if (!/^image\//.test(att.mimeType || '')) return;
+    if (PhotoThumbs[att.attachmentId]) { img.src = PhotoThumbs[att.attachmentId]; return; }
+    try {
+      const res = await callApi('apiGetAttachment', att.attachmentId);
+      if (!res || !res.success) return;
+      const bytes = Uint8Array.from(atob(res.base64), c => c.charCodeAt(0));
+      PhotoThumbs[att.attachmentId] = URL.createObjectURL(new Blob([bytes], { type: res.mimeType }));
+      img.src = PhotoThumbs[att.attachmentId];
+    } catch (e) { /* แสดงไอคอนแทน */ }
+  }
+
+  /* opts: { key, slots: [[key, label]], existing: [att], extraLabel, perPage, accept, maxBytes, onDelete(att), canDelete(att), onChange() }
+     คืน { node, items() -> [{ file, slot }], count() -> { filled, total }, tooBig() } */
+  function photoSlotGrid(opts) {
+    const o = Object.assign({ perPage: 4, extraLabel: 'ภาพเพิ่มเติม', accept: 'image/*,application/pdf', maxBytes: 10 * 1024 * 1024 }, opts || {});
+    const wrap = el('div', 'ps-wrap');
+    const grid = el('div', 'ps-grid');
+    const chosen = {};          // slotKey -> File
+    const existing = {};        // slotKey -> att
+    const named = o.slots.map(s => s[0]);
+    let extraCount = 0;
+    const leftovers = [];
+    (o.existing || []).forEach(att => {
+      const k = String(att.slot || '').split('.')[1];
+      if (k && named.includes(k) && !existing[k]) existing[k] = att;
+      else if (k && /^x\d+$/.test(k) && !existing[k]) { existing[k] = att; extraCount = Math.max(extraCount, Number(k.slice(1))); }
+      else leftovers.push(att);
+    });
+    // ภาพเดิมที่ยังไม่ระบุช่อง ใส่ช่องเพิ่มเติมถัดไป
+    leftovers.forEach(att => { extraCount++; existing['x' + extraCount] = att; });
+    if (!o.slots.length && !extraCount) extraCount = o.perPage;
+    extraCount = Math.ceil(extraCount / o.perPage) * o.perPage;
+
+    const slotBox = (key, label) => {
+      const cell = el('div', 'ps-cell');
+      const box = el('button', 'ps-slot');
+      box.type = 'button';
+      const input = Object.assign(el('input', 'visually-hidden'), { type: 'file', accept: o.accept });
+      input.tabIndex = -1;
+      const caption = el('div', 'ps-label', label);
+      const draw = () => {
+        box.replaceChildren();
+        box.classList.remove('is-filled', 'is-saved', 'is-invalid');
+        const f = chosen[key];
+        const att = existing[key];
+        if (f) {
+          box.classList.add('is-filled');
+          if (f.size > o.maxBytes) box.classList.add('is-invalid');
+          if (/^image\//.test(f.type)) {
+            const img = el('img');
+            img.alt = label;
+            img.src = URL.createObjectURL(f);
+            box.append(img);
+          } else box.append(el('i', 'fas ' + docIcon(f.type) + ' fa-2x'));
+          box.append(el('span', 'ps-tag', f.size > o.maxBytes ? 'ใหญ่เกิน 10 MB' : 'รออัปโหลด'));
+          const x = el('span', 'ps-x');
+          x.setAttribute('role', 'button');
+          x.setAttribute('aria-label', 'เอารูป ' + label + ' ออก');
+          x.append(el('i', 'fas fa-xmark'));
+          x.addEventListener('click', ev => { ev.stopPropagation(); delete chosen[key]; input.value = ''; draw(); if (o.onChange) o.onChange(); });
+          box.append(x);
+          box.setAttribute('aria-label', label + ' — เลือกไว้ ' + f.name);
+        } else if (att) {
+          box.classList.add('is-saved');
+          if (/^image\//.test(att.mimeType || '')) {
+            const img = el('img');
+            img.alt = label;
+            box.append(img);
+            loadThumb(att, img);
+          } else box.append(el('i', 'fas ' + docIcon(att.mimeType) + ' fa-2x'));
+          box.append(el('span', 'ps-tag is-ok', '✓ แนบแล้ว'));
+          if (o.onDelete && (!o.canDelete || o.canDelete(att))) {
+            const x = el('span', 'ps-x');
+            x.setAttribute('role', 'button');
+            x.setAttribute('aria-label', 'ลบรูป ' + label);
+            x.append(el('i', 'fas fa-trash'));
+            x.addEventListener('click', ev => { ev.stopPropagation(); o.onDelete(att); });
+            box.append(x);
+          }
+          box.setAttribute('aria-label', label + ' — แนบแล้ว ' + att.fileName + ' (กดเพื่อดู)');
+        } else {
+          box.append(el('i', 'fas fa-plus ps-plus'), el('span', 'ps-add', 'เพิ่มรูป'));
+          box.setAttribute('aria-label', 'เพิ่มรูป ' + label);
+        }
+      };
+      box.addEventListener('click', () => {
+        if (!chosen[key] && existing[key]) return viewAttachment(existing[key]);
+        input.click();
+      });
+      input.addEventListener('change', () => {
+        if (input.files && input.files[0]) chosen[key] = input.files[0];
+        draw();
+        if (o.onChange) o.onChange();
+      });
+      draw();
+      cell.append(box, caption, input);
+      return cell;
+    };
+
+    o.slots.forEach(([k, label]) => grid.append(slotBox(k, label)));
+    for (let i = 1; i <= extraCount; i++) grid.append(slotBox('x' + i, o.slots.length ? o.extraLabel + ' ' + i : 'รูปที่ ' + i));
+    const more = el('button', 'ps-more');
+    more.type = 'button';
+    more.append(el('i', 'fas fa-plus me-1'), document.createTextNode('เพิ่มอีก ' + o.perPage + ' รูป'));
+    more.addEventListener('click', () => {
+      for (let i = 1; i <= o.perPage; i++) { extraCount++; grid.append(slotBox('x' + extraCount, o.slots.length ? o.extraLabel + ' ' + extraCount : 'รูปที่ ' + extraCount)); }
+      if (o.onChange) o.onChange();
+    });
+    wrap.append(grid, more);
+    return {
+      node: wrap,
+      items: () => Object.keys(chosen).map(k => ({ file: chosen[k], slot: o.key ? o.key + '.' + k : k })),
+      // filled = ช่องที่มีชื่อซึ่งมีรูปแล้ว / total = จำนวนช่องที่มีชื่อ / extra = รูปในช่องเพิ่มเติม
+      count: () => ({ filled: named.filter(k => chosen[k] || existing[k]).length, total: named.length,
+        extra: Object.keys(Object.assign({}, chosen, existing)).filter(k => /^x\d+$/.test(k)).length }),
+      tooBig: () => { const k = Object.keys(chosen).find(x => chosen[x].size > o.maxBytes); return k ? { file: chosen[k] } : null; }
+    };
+  }
+
+  /* ---------- กรอบสีของหัวข้อ + แผนภาพหัวข้อด้านบน ---------- */
+  // def = { key, title, icon }, index -> สีตามลำดับ · คืน { node, body, setCount(text, state) }
+  function formSection(def, index) {
+    const tone = def.tone || FORM_SEC_TONES[index % FORM_SEC_TONES.length];
+    const sec = el('section', 'form-sec tone-' + tone);
+    sec.id = 'fsec-' + def.key + '-' + Math.random().toString(36).slice(2, 7);
+    const head = el('div', 'form-sec-head');
+    head.append(el('span', 'form-sec-no', String(index + 1)), el('i', 'fas ' + (def.icon || 'fa-pen') + ' me-2'), el('span', 'form-sec-title', def.title));
+    const badge = el('span', 'form-sec-count ms-auto');
+    head.append(badge);
+    const body = el('div', 'form-sec-body');
+    sec.append(head, body);
+    return {
+      node: sec, body: body, def: def, tone: tone,
+      setCount: (text, state) => { badge.textContent = text; badge.className = 'form-sec-count ms-auto is-' + (state || 'todo'); }
+    };
+  }
+
+  // แผนภาพหัวข้อ: กล่องเรียงซ้าย→ขวา มีลูกศร บอก "ข้อมูล x/y · ภาพ a/b" คลิกเลื่อนไปหัวข้อนั้น
+  // sections = [{ sec (จาก formSection), status() -> { text, state } }] · คืน { node, refresh() }
+  function formSectionMap(sections) {
+    const map = el('nav', 'form-map');
+    map.setAttribute('aria-label', 'หัวข้อในการกรอก');
+    const nodes = sections.map((s, i) => {
+      if (i) map.append(el('span', 'form-map-arrow', ''));
+      const b = el('button', 'form-map-node tone-' + s.sec.tone);
+      b.type = 'button';
+      const no = el('span', 'form-map-no', String(i + 1));
+      const t = el('span', 'form-map-title');
+      t.append(el('i', 'fas ' + (s.sec.def.icon || 'fa-pen') + ' me-1'), document.createTextNode(s.sec.def.title));
+      const st = el('span', 'form-map-state');
+      b.append(no, t, st);
+      b.addEventListener('click', () => scrollCenterTo(s.sec.node));
+      map.append(b);
+      return { b, st, s };
+    });
+    const refresh = () => nodes.forEach(n => {
+      const r = n.s.status();
+      n.st.textContent = r.text;
+      n.b.classList.remove('is-done', 'is-part', 'is-todo');
+      n.b.classList.add('is-' + r.state);
+      n.s.sec.setCount(r.text, r.state);
+    });
+    refresh();
+    return { node: map, refresh };
+  }
+</script>

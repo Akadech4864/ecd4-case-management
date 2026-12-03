@@ -1,0 +1,70 @@
+<script>
+  /* ================= รอบ 69: เอกสารที่เคยทำ — หน้าแปลงเอกสาร / เกษียนหนังสือ (backend/officedocs.js) =================
+     รายการของฉัน (Admin เห็นทั้งหมด) ใหม่สุดก่อน · เปิดต่อ · ลบ · บันทึกจากหน้าแปลงเอกสาร (ปุ่ม "บันทึก" และบันทึกให้เองตอนดาวน์โหลด/พิมพ์)
+     และหน้าเกษียนหนังสือ (บันทึกให้เองทุกครั้งที่แก้การเกษียน) · ต้นฉบับ PDF/ภาพเก็บใน Drive เปิดได้เฉพาะคนที่ทำและ Admin */
+  const OD = { lists: {}, open: {} };
+  const OD_KIND = { internal: 'บันทึกข้อความ', external: 'หนังสือภายนอก', file: 'หนังสือที่รับมา', template: 'แบบฟอร์มจากคลัง' };
+
+  async function odRenderList(hostId, page, onOpen) {
+    const host = document.getElementById(hostId);
+    if (!host) return;
+    let res;
+    try { res = await callApi('apiListOfficeDocs', page); } catch (e) { res = null; }
+    if (!res || !res.success) { host.replaceChildren(); return; }
+    OD.lists[page] = res.docs;
+    const box = el('details', 'od-saved');
+    box.open = OD.open[page] !== undefined ? OD.open[page] : res.docs.length > 0 && res.docs.length <= 6;
+    box.addEventListener('toggle', () => { OD.open[page] = box.open; });
+    const sum = el('summary', 'small fw-bold');
+    sum.append(el('i', 'fas fa-folder-open me-1'), document.createTextNode((page === 'endorse' ? 'หนังสือที่เคยเกษียน' : 'เอกสารที่เคยทำ') + ' (' + res.docs.length + ')'));
+    box.append(sum);
+    if (!res.docs.length) box.append(el('div', 'small text-secondary py-2', page === 'endorse' ? 'ยังไม่มี — เปิดหนังสือแล้วเกษียน ระบบเก็บให้เอง' : 'ยังไม่มี — กด "บันทึก" หรือดาวน์โหลด Word ระบบเก็บให้เอง'));
+    const list = el('div', 'od-list');
+    res.docs.forEach(d => {
+      const row = el('div', 'od-row');
+      const open = el('button', 'od-open');
+      open.type = 'button';
+      open.append(el('span', 'od-kind is-' + d.kind, OD_KIND[d.kind] || d.kind), el('b', '', d.title || '(ไม่มีชื่อ)'),
+        el('small', 'text-secondary', [d.endorse ? 'เกษียน ' + d.endorse + ' ระดับ' : '', d.hasFile ? 'มีต้นฉบับ' : '', String(d.updatedAt || '').slice(0, 16), d.by].filter(Boolean).join(' · ')));
+      open.addEventListener('click', () => odOpen(d.id, onOpen));
+      const del = el('button', 'btn btn-sm btn-outline-danger');
+      del.type = 'button';
+      del.title = 'ลบ';
+      del.setAttribute('aria-label', 'ลบ ' + (d.title || ''));
+      del.append(el('i', 'fas fa-trash'));
+      del.addEventListener('click', async () => {
+        const ok = await Swal.fire({ icon: 'warning', title: 'ลบ "' + (d.title || '') + '"?', text: 'ลบออกจากรายการ (ต้นฉบับใน Drive ยังอยู่)', showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก' });
+        if (!ok.isConfirmed) return;
+        const r = await callApi('apiDeleteOfficeDoc', d.id);
+        if (!r || !r.success) return showApiError(r, 'ลบไม่สำเร็จ');
+        odRenderList(hostId, page, onOpen);
+      });
+      row.append(open, del);
+      list.append(row);
+    });
+    box.append(list);
+    host.replaceChildren(box);
+  }
+
+  async function odOpen(id, onOpen) {
+    showLoader(true);
+    try {
+      const res = await callApi('apiGetOfficeDoc', id);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'เปิดไม่สำเร็จ');
+      onOpen(res.doc, res.file);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // บันทึก: { id, page, kind, title, data, orig ({ name, mime, base64 } ส่งครั้งแรกครั้งเดียว) } → id
+  async function odSave(x, quiet) {
+    const payload = { id: x.id || '', page: x.page, kind: x.kind, title: x.title, data: x.data };
+    if (x.orig && !x.hasFile) payload.file = { fileName: x.orig.name, mimeType: x.orig.mime, base64: x.orig.base64 };
+    const res = await callApi('apiSaveOfficeDoc', payload);
+    if (!res || !res.success) { if (!quiet) showApiError(res, 'บันทึกไม่สำเร็จ'); return ''; }
+    if (!quiet) Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1600, showConfirmButton: false, title: res.message });
+    return res.id;
+  }
+</script>

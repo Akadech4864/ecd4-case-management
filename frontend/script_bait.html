@@ -1,0 +1,569 @@
+<script>
+  /* ================= บันทึกการล่อเล่น + บัญชีที่พบ + ไฟล์แนบ (Step 5a) ================= */
+  // ฟอร์มแสดงเฉพาะช่องที่ใช้ตามประเภทรายการ (server ตรวจซ้ำอีกครั้ง)
+  const BAIT_META = {
+    'ลง ปจว.': { icon: 'fa-book', fields: ['ref', 'detail'], refLabel: 'เลข ปจว.' },
+    'ตรวจสอบเว็บไซต์': { icon: 'fa-globe', fields: ['detail'] },
+    'สมัครสมาชิก': { icon: 'fa-user-plus', fields: ['detail'] },
+    'ฝากเงิน': {
+      icon: 'fa-money-bill-transfer', fields: ['amount', 'account', 'ref', 'detail'],
+      amountLabel: 'ยอดฝาก (บาท) *', accountLabel: 'บัญชีรับเงินของเว็บ (ปลายทางที่สายลับโอนเข้า)', refLabel: 'เลขอ้างอิงสลิป'
+    },
+    'เล่นพนัน': { icon: 'fa-dice', fields: ['game', 'amount', 'detail'], amountLabel: 'ยอดเดิมพัน (บาท)' },
+    'ถอนเงิน': {
+      icon: 'fa-hand-holding-dollar', fields: ['amount', 'account', 'ref', 'detail'],
+      amountLabel: 'ยอดถอน (บาท) *', accountLabel: 'บัญชีจ่ายเงินของเว็บ (ต้นทางที่โอนคืนสายลับ)', refLabel: 'เลขอ้างอิงสลิป'
+    },
+    'อื่นๆ': { icon: 'fa-note-sticky', fields: ['detail'] },
+    'ติดต่อแอดมิน (LINE)': { icon: 'fa-comment-dots', fields: ['ref', 'detail'], refLabel: 'LINE ID / ชื่อบัญชี LINE' },
+    'Phishing (ได้ IP)': { icon: 'fa-crosshairs', fields: ['ref', 'detail'], refLabel: 'IP ที่ได้ (เช่น 203.0.113.5)' },
+    'ตรวจ IP / ISP': { icon: 'fa-network-wired', fields: ['detail'] }
+  };
+  // สัญลักษณ์สถานะขอข้อมูล ชุดเดียวกับแผนภาพเส้นเงิน (Module 2): ยังไม่ขอ = จาง
+  const REQUEST_META = {
+    'ยังไม่ขอ': { icon: 'fa-circle', color: '#8fa1bb', faded: true },
+    'ขอแล้ว รอผล': { icon: 'fa-hourglass-half', color: '#fab219' },
+    'ได้รับข้อมูลแล้ว': { icon: 'fa-circle-check', color: '#0ca30c' }
+  };
+  const MAX_UPLOAD_MB = 10;
+  const Bait = { editing: null, type: '', lastType: '', picker: null };
+
+  document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('baitForm').addEventListener('submit', submitBaitForm);
+    // ร่างอัตโนมัติ: พิมพ์ค้างไว้แล้วออกไปหน้าอื่น กลับมากด "ทำต่อ" ได้
+    let draftTimer = null;
+    ['input', 'change'].forEach(name => document.getElementById('baitForm').addEventListener(name, () => {
+      clearTimeout(draftTimer);
+      draftTimer = setTimeout(saveBaitDraft, 400);
+    }));
+    Bait.picker = createFilePicker('bfNewFiles', 'bfNewList', { maxBytes: MAX_UPLOAD_MB * 1024 * 1024 });
+  });
+
+  // แสดงส่วนของคดีตาม Cases.tab (เมนูซ้าย/script_shell เป็นผู้ตั้งค่า)
+  function showCaseTab() {
+    // หน้า "บันทึกล่อเล่นทั้งหมด" เลิกใช้ (ผู้ใช้ขอเอาออก) -> ไปด่านล่อเล่นแทน
+    if (Cases.tab === 'bait' || Cases.tab === 'baitlog') { Cases.tab = 'stage'; Cases.stage = 'ST02'; }
+    // ทะเบียนบัญชีอยู่ใต้ผังเส้นเงินแล้ว -> เปิดหน้าผังแล้วเลื่อนลงไปที่ทะเบียน
+    if (Cases.tab === 'register') { Cases.tab = 'accounts'; Cases.stage = 'ST04'; Cases.scrollRegister = true; }
+    if (Cases.tab === 'tasks' || !Cases.tab) Cases.tab = 'overview';
+    if (Cases.tab === 'places' || Cases.tab === 'persons') { Field.hubFocus = Cases.tab; Cases.tab = 'stage'; Cases.stage = 'ST05'; }
+    const tab = Cases.tab;
+    const paneKey = tab === 'letters' ? 'report' : tab;
+    document.querySelectorAll('.case-pane').forEach(pane => pane.classList.toggle('d-none', pane.dataset.pane !== paneKey));
+    if (!Cases.detail) return;
+    renderStageHead();
+    if (tab === 'overview') renderOverview();
+    if (tab === 'stage') renderStagePage();
+    // หน้าออกรายงาน: คอลัมน์หมายค้นใช้ไฟล์หมายที่ศาลออก (โหลดคลังไฟล์ด้วย)
+    if (tab === 'report') { Report.scope = 'main'; loadReportPane(); loadHubPane(); renderReportGuide(); }
+    if (tab === 'letters') { Report.scope = 'request'; Report.view = 'slots'; loadReportPane(); renderLettersGuide(); }
+    if (tab === 'accounts') {
+      renderMoneyTaskBar();
+      if (Cases.detail.canSeeBait) loadMoneyChart('caseChart', Cases.detail.caseData.caseId);
+      renderRegisterPane().then(() => {
+        if (!Cases.scrollRegister) return;
+        Cases.scrollRegister = false;
+        const reg = document.getElementById('registerPane');
+        const center = document.getElementById('shellCenter');
+        if (!reg) return;
+        // เลื่อนเฉพาะกล่องกลาง (scrollIntoView จะเลื่อนทั้งหน้า แถบบนหลุด)
+        if (center && center.scrollHeight > center.clientHeight) center.scrollTop += reg.getBoundingClientRect().top - center.getBoundingClientRect().top - 12;
+        else window.scrollTo(0, reg.getBoundingClientRect().top + window.scrollY - 70);
+      });
+      renderAccountsGuide();
+    }
+    // เอกสารคดี: ผังไฟล์ + ตารางเอกสารที่กำลังทำ/ผลิตแล้ว (ใช้ข้อมูลรายงานด้วย)
+    if (tab === 'docs') { loadHubPane(); loadReportPane(); renderDocsGuide(); }
+    if (tab === 'field') { loadFieldOpsPane(); renderFieldOpsGuide(); }
+    if (tab === 'places' || tab === 'persons') {
+      const kind = tab === 'persons' ? 'person' : 'place';
+      loadFieldPane(kind, true);
+      renderFieldPageGuide(kind);
+    }
+  }
+
+  /* ================= ไทม์ไลน์ ================= */
+  function renderBaitPane() {
+    const detail = Cases.detail;
+    const timeline = document.getElementById('baitTimeline');
+    if (!timeline) return;   // หน้าไทม์ไลน์รวมเลิกใช้แล้ว
+    document.getElementById('addBaitBtn').classList.toggle('d-none', !detail.canSeeBait);
+    if (!detail.canSeeBait) {
+      document.getElementById('baitSummary').replaceChildren();
+      timeline.replaceChildren(el('div', 'empty-state', 'ข้อมูลล่อเล่นมีข้อมูลสายลับ เห็นได้เฉพาะ Admin และทีมของคดีนี้'));
+      return;
+    }
+    const events = detail.baitEvents;
+    renderBaitSummary(events);
+    if (!events.length) {
+      timeline.replaceChildren(el('div', 'empty-state', 'ยังไม่มีรายการ — ทำตามกล่องขั้นตอน ST01 หรือกด "เพิ่มรายการ"'));
+      return;
+    }
+    timeline.replaceChildren(...events.map(renderBaitItem));
+  }
+
+  function renderBaitSummary(events) {
+    const sum = type => events.filter(e => e.eventType === type).reduce((acc, e) => ({ n: acc.n + 1, total: acc.total + (e.amount || 0) }), { n: 0, total: 0 });
+    const dep = sum('ฝากเงิน');
+    const wd = sum('ถอนเงิน');
+    const pills = [countPill('fa-money-bill-transfer', 'ฝาก ' + dep.n + ' ครั้ง · ' + formatBaht(dep.total), '')];
+    pills.push(countPill('fa-hand-holding-dollar', 'ถอน ' + wd.n + ' ครั้ง · ' + formatBaht(wd.total), ''));
+    pills.push(countPill('fa-building-columns', 'บัญชีเว็บ ' + Cases.detail.accounts.length + ' บัญชี', ''));
+    document.getElementById('baitSummary').replaceChildren(...pills);
+  }
+
+  // scope = หมวดที่จะแสดง (หน้าหัวข้อย่อย) — ไม่ระบุ = ทุกหมวด
+  function renderBaitItem(e, scope, hint) {
+    const meta = BAIT_META[e.eventType] || BAIT_META['อื่นๆ'];
+    const item = el('div', 'bait-item is-clickable');
+    item.tabIndex = 0;
+    item.setAttribute('role', 'button');
+    item.addEventListener('click', () => openBaitForm(e, null, '', hint));
+    item.addEventListener('keydown', ev => { if (ev.key === 'Enter') openBaitForm(e, null, '', hint); });
+
+    const icon = el('div', 'bait-icon');
+    icon.append(el('i', 'fas ' + meta.icon));
+    const body = el('div', 'flex-grow-1 min-w-0');
+    const top = el('div', 'd-flex justify-content-between gap-2 flex-wrap');
+    top.append(el('div', 'fw-bold', e.eventType + (e.amount !== null && e.amount !== undefined ? ' · ' + formatBaht(e.amount) : '') + (e.game ? ' · ' + e.game : '')),
+      el('div', 'small text-secondary', formatThaiDateTime(e.eventAt)));
+    body.append(top);
+    if (e.accountNo) body.append(el('div', 'task-meta font-monospace', [e.bank, formatAccountDisplay(e.bank, e.accountNo), e.accountName].filter(Boolean).join(' · ')));
+    if (e.refNo) body.append(el('div', 'task-meta', (meta.refLabel || 'อ้างอิง') + ': ' + e.refNo));
+    const sectioned = baitExtraDetails(e.eventType, e.extra, scope);   // ตรวจเว็บ: แสดงแยกหมวด บอกหมวดที่ยังไม่กรอก
+    const extraText = sectioned ? '' : baitExtraSummary(e.eventType, e.extra);
+    if (sectioned) body.append(sectioned);
+    if (extraText) body.append(el('div', 'task-meta', extraText));
+    if (e.detail && !scope) body.append(el('div', 'task-note text-pre', (sectioned ? 'หมายเหตุ: ' : '') + e.detail));
+    const pics = scope ? e.attachments.filter(a => scope.includes(String(a.slot || '').split('.')[0])) : e.attachments;
+    if (pics.length) {
+      const files = el('div', 'small text-secondary mt-1');
+      files.append(el('i', 'fas fa-paperclip me-1'), document.createTextNode(pics.length + ' ภาพ' + (scope ? 'ในหัวข้อนี้' : '')));
+      body.append(files);
+    }
+    item.append(icon, body);
+    // ปุ่มแก้ไข / ลบ ท้ายรายการ (ลบต้องยืนยันอีกครั้ง)
+    if (e.canManage) {
+      const tools = el('div', 'd-flex flex-column gap-1 flex-shrink-0 bait-tools');
+      const editBtn = actionButton('btn-sm btn-outline-light', 'fa-pen', 'แก้ไข', ev => { ev.stopPropagation(); openBaitForm(e, null, '', hint); });
+      const delBtn = actionButton('btn-sm btn-outline-danger', 'fa-trash', 'ลบ', ev => { ev.stopPropagation(); deleteBaitEvent(e, false); });
+      editBtn.setAttribute('aria-label', 'แก้ไขรายการ ' + e.eventId);
+      delBtn.setAttribute('aria-label', 'ลบรายการ ' + e.eventId);
+      tools.append(editBtn, delBtn);
+      item.append(tools);
+    }
+    return item;
+  }
+
+  /* ================= บัญชีที่พบ ================= */
+  function renderAccountsPane() {
+    const detail = Cases.detail;
+    const legend = document.getElementById('requestLegend');
+    if (!legend) return;   // ย้ายไปหน้า "ทะเบียนบัญชี" แล้ว
+    legend.replaceChildren(...Object.keys(REQUEST_META).map(status => {
+      const span = el('span', 'legend-item');
+      span.append(requestIcon(status), document.createTextNode(status));
+      return span;
+    }));
+    const list = document.getElementById('accountList');
+    if (!detail.canSeeBait) {
+      list.replaceChildren(el('div', 'empty-state', 'เห็นได้เฉพาะ Admin และทีมของคดีนี้'));
+      return;
+    }
+    if (!detail.accounts.length) {
+      list.replaceChildren(el('div', 'empty-state', 'ยังไม่มีบัญชี — บันทึกรายการฝาก/ถอนพร้อมเลขบัญชี ระบบจะเพิ่มให้เอง'));
+      return;
+    }
+    list.replaceChildren(...detail.accounts.map(renderAccountCard));
+  }
+
+  function renderAccountCard(a) {
+    const meta = REQUEST_META[a.requestStatus] || REQUEST_META['ยังไม่ขอ'];
+    const card = el('div', 'user-card' + (meta.faded ? ' is-faded' : ''));
+    const top = el('div', 'd-flex justify-content-between align-items-start gap-2');
+    const names = el('div', 'min-w-0');
+    names.append(el('div', 'fw-bold font-monospace text-break', [a.bank, formatAccountDisplay(a.bank, a.accountNo)].filter(Boolean).join(' ')),
+      el('div', 'small text-secondary text-break', a.accountName || 'ไม่ทราบชื่อบัญชี'));
+    const status = el('div', 'flex-shrink-0');
+    status.append(requestIcon(a.requestStatus));
+    top.append(names, status);
+
+    const roles = el('div', 'd-flex flex-wrap gap-1 mt-2');
+    a.roles.forEach(role => roles.append(el('span', 'dept-chip', role)));
+    if (a.level) roles.append(el('span', 'dept-chip is-plain', 'แถว ' + a.level));
+
+    const select = el('select', 'form-select form-select-sm mt-3');
+    select.setAttribute('aria-label', 'สถานะขอข้อมูล');
+    Cases.lookups.requestStatuses.forEach(s => {
+      const option = el('option', '', s);
+      option.value = s;
+      option.selected = s === a.requestStatus;
+      select.append(option);
+    });
+    select.addEventListener('change', () => setAccountRequestStatus(a, select.value));
+    card.append(top, roles, el('div', 'task-meta', a.sourceEventIds.length ? 'จากรายการล่อเล่น ' + a.sourceEventIds.join(', ') : 'ที่มา: ' + (a.source || '-')), select);
+    return card;
+  }
+
+  async function setAccountRequestStatus(account, status) {
+    showLoader(true);
+    try {
+      const result = await callApi('apiSetAccountRequestStatus', account.accountId, status);
+      showLoader(false);
+      if (!result || !result.success) showApiError(result, 'เปลี่ยนสถานะไม่สำเร็จ');
+      loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function requestIcon(status) {
+    const meta = REQUEST_META[status] || REQUEST_META['ยังไม่ขอ'];
+    const icon = el('i', 'fas ' + meta.icon + ' me-1');
+    icon.style.color = toneVar(meta.color);
+    icon.title = status;
+    return icon;
+  }
+
+  /* ================= ฟอร์มรายการ ================= */
+  // กรอก/แก้ไขในหน้าภารกิจของชนิดนั้นเลย (ไม่เปิดหน้าต่างแยกซ้ำกับการกรอกหลัก)
+  // หน้าต่างแยกเหลือใช้เฉพาะชนิดที่ไม่มีภารกิจในคู่มือ (เช่น "อื่นๆ")
+  function baitTaskFor(type, eventId, hint) {
+    const tasks = (Cases.detail.tasks || []).filter(t => t.status !== 'ยกเลิก' && String(t.action || '').indexOf('bait:') === 0);
+    const ev = Cases.detail.stepEvidence || {};
+    return (hint && tasks.find(t => t.action === 'bait:' + type + '|' + hint)) ||
+      (eventId && tasks.find(t => ((ev[t.playbookCode] || {}).eventIds || []).includes(eventId))) ||
+      tasks.find(t => t.action.slice(5).split('|')[0] === type) ||
+      tasks.find(t => (BAIT_STEP_TYPES[t.playbookCode] || []).includes(type)) || null;
+  }
+
+  // presetType/presetDetail: มาจากปุ่ม "ทำเลย" ของคำเตือน (เปิดฟอร์มตรงชนิดที่ขาด)
+  function openBaitForm(event, presetType, presetDetail, hint) {
+    const type = event ? event.eventType : presetType;
+    const task = type && Cases.detail ? baitTaskFor(type, event && event.eventId, hint) : null;
+    if (task && (!event || event.canManage)) {
+      const key = event ? 'bait:' + event.eventId + '|' + (String(task.action || '').slice(5).split('|')[1] || '') : '';
+      if (key) StepView.rec[key] = true;
+      StepView.adding = event ? '' : task.taskId + '|' + type;
+      goCase('stage', { stage: task.stageCode, task: task.taskId });
+      setTimeout(() => {
+        const node = (key && document.querySelector('#stageBody details[data-rec-key="' + key + '"]')) || document.querySelector('#stageBody .inline-form[data-bait]');
+        if (node) node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+      return;
+    }
+    return openBaitModal(event, presetType, presetDetail);
+  }
+
+  function openBaitModal(event, presetType, presetDetail) {
+    const e = event || null;
+    const isNew = !e;
+    const canEdit = isNew || e.canManage;
+    Bait.editing = e;
+    document.getElementById('baitModalTitle').textContent = isNew ? 'เพิ่มรายการล่อเล่น' : (canEdit ? 'แก้ไขรายการ ' + e.eventId : 'รายการ ' + e.eventId);
+
+    const defaultType = presetType || Bait.lastType || (Cases.detail.baitEvents.length ? 'ฝากเงิน' : 'ลง ปจว.');
+    renderBaitTypes(isNew ? defaultType : e.eventType, canEdit);
+    document.getElementById('bfAt').value = isNew ? nowLocalInput() : e.eventAt;
+    document.getElementById('bfAmount').value = !isNew && e.amount !== null ? e.amount : '';
+    document.getElementById('bfGame').value = isNew ? '' : e.game;
+    fillSelect('bfBank', Cases.lookups.banks.map(b => [b.abbr, b.abbr + ' — ' + b.name]), isNew ? '' : e.bank, '— ธนาคาร —');
+    if (!isNew && e.bank && !Cases.lookups.banks.some(b => b.abbr === e.bank)) {
+      const option = el('option', '', e.bank);
+      option.value = e.bank;
+      option.selected = true;
+      document.getElementById('bfBank').append(option);
+    }
+    document.getElementById('bfAccountNo').value = isNew ? '' : e.accountNo;
+    document.getElementById('bfAccountName').value = isNew ? '' : e.accountName;
+    document.getElementById('bfRef').value = isNew ? '' : e.refNo;
+    document.getElementById('bfDetail').value = isNew ? (presetDetail || '') : e.detail;
+    Bait.picker.clear();
+    document.querySelectorAll('#baitForm input, #baitForm select, #baitForm textarea').forEach(input => {
+      if (input.type !== 'radio') input.disabled = !canEdit && input.id !== 'bfNewFiles';
+    });
+    renderEventFiles(isNew ? [] : e.attachments);
+
+    document.getElementById('bfDeleteBtn').classList.toggle('d-none', isNew || !e.canManage);
+    renderBaitDraftBanner(isNew);
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('baitModal')).show();
+  }
+
+  /* ---------- ร่างรายการล่อเล่น (เก็บใน sessionStorage: ปิดแท็บแล้วหาย ไม่ค้างในเครื่องที่ใช้ร่วมกัน) ---------- */
+  const BAIT_DRAFT_KEY = 'ccib1_bait_draft';
+  const BAIT_DRAFT_FIELDS = ['bfAt', 'bfAmount', 'bfGame', 'bfBank', 'bfAccountNo', 'bfAccountName', 'bfRef', 'bfDetail'];
+
+  function readBaitDraft() {
+    try {
+      const d = JSON.parse(sessionStorage.getItem(BAIT_DRAFT_KEY) || 'null');
+      return d && Cases.detail && d.caseId === Cases.detail.caseData.caseId ? d : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function clearBaitDraft() {
+    try { sessionStorage.removeItem(BAIT_DRAFT_KEY); } catch (e) {}
+  }
+
+  function saveBaitDraft() {
+    if (Bait.editing || !Cases.detail || !document.getElementById('baitModal').classList.contains('show')) return;
+    const fields = {};
+    BAIT_DRAFT_FIELDS.forEach(id => { fields[id] = document.getElementById(id).value; });
+    const meaningful = ['bfAmount', 'bfGame', 'bfAccountNo', 'bfAccountName', 'bfRef', 'bfDetail'].some(id => String(fields[id] || '').trim());
+    if (!meaningful) return;
+    try {
+      sessionStorage.setItem(BAIT_DRAFT_KEY, JSON.stringify({ caseId: Cases.detail.caseData.caseId, type: Bait.type, fields, savedAt: Date.now() }));
+    } catch (e) {}
+  }
+
+  function renderBaitDraftBanner(isNew) {
+    const box = document.getElementById('bfDraft');
+    const d = isNew ? readBaitDraft() : null;
+    if (!d) return box.replaceChildren();
+    const t = new Date(d.savedAt);
+    const banner = el('div', 'draft-banner');
+    const icon = el('span', 'draft-icon');
+    icon.append(el('i', 'fas fa-file-pen'));
+    const text = el('div', 'min-w-0 me-auto');
+    text.append(el('div', 'fw-bold', 'มีร่างรายการค้างอยู่'),
+      el('div', 'small', 'ชนิด "' + d.type + '"' + (d.fields.bfAmount ? ' · ' + d.fields.bfAmount + ' บาท' : '') +
+        ' · บันทึกร่างเมื่อ ' + t.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) + ' น. (ไฟล์แนบต้องเลือกใหม่)'));
+    const drop = actionButton('btn-sm btn-link text-secondary', '', 'ทิ้งร่าง', () => { clearBaitDraft(); box.replaceChildren(); });
+    const resume = actionButton('btn-sm btn-warning fw-bold', 'fa-arrow-right', 'ทำต่อ', () => {
+      const radio = [...document.querySelectorAll('#bfTypes input')].find(r => r.value === d.type);
+      if (radio) { radio.checked = true; applyBaitType(d.type); }
+      BAIT_DRAFT_FIELDS.forEach(id => { if (d.fields[id] !== undefined) document.getElementById(id).value = d.fields[id]; });
+      box.replaceChildren();
+    });
+    banner.append(icon, text, drop, resume);
+    box.replaceChildren(banner);
+  }
+
+  function renderBaitTypes(selected, enabled) {
+    const box = document.getElementById('bfTypes');
+    box.replaceChildren(...Cases.lookups.baitEventTypes.map((type, i) => {
+      const input = el('input', 'btn-check');
+      input.type = 'radio';
+      input.name = 'bfType';
+      input.id = 'bfType' + i;
+      input.value = type;
+      input.checked = type === selected;
+      input.disabled = !enabled;
+      input.addEventListener('change', () => applyBaitType(type));
+      const label = el('label', 'btn btn-sm btn-outline-primary');
+      label.htmlFor = input.id;
+      label.append(el('i', 'fas ' + (BAIT_META[type] || BAIT_META['อื่นๆ']).icon + ' me-1'), document.createTextNode(type));
+      return [input, label];
+    }).flat());
+    applyBaitType(selected);
+  }
+
+  function applyBaitType(type) {
+    Bait.type = type;
+    const guideHost = document.getElementById('bfPhotoGuide');
+    if (guideHost) guideHost.replaceChildren(renderPhotoGuide(PHOTO_GUIDE.bait[type] || PHOTO_GUIDE.bait['อื่นๆ'], 'ภาพที่ควรแนบสำหรับ "' + type + '"', !(Bait.editing && Bait.editing.attachments && Bait.editing.attachments.length)));
+    const meta = BAIT_META[type] || BAIT_META['อื่นๆ'];
+    document.querySelectorAll('#baitForm .bf-field').forEach(field => field.classList.toggle('d-none', !meta.fields.includes(field.dataset.field)));
+    document.getElementById('bfAmountLabel').textContent = meta.amountLabel || 'จำนวนเงิน (บาท)';
+    document.getElementById('bfAccountLabel').textContent = meta.accountLabel || 'บัญชี';
+    document.getElementById('bfRefLabel').textContent = meta.refLabel || 'เลขอ้างอิง';
+    // ช่องเฉพาะชนิด (WHOIS / ผลเล่นรายตา) — ค่าเดิมเมื่อแก้รายการชนิดเดียวกัน
+    const extraHost = document.getElementById('bfExtra');
+    if (extraHost) {
+      const same = Bait.editing && Bait.editing.eventType === type;
+      Bait.extra = baitExtraFields(type, same ? Bait.editing.extra : null, false);
+      extraHost.replaceChildren(...(Bait.extra.node ? [Bait.extra.node] : []));
+    }
+  }
+
+  // ไฟล์เดิมของรายการ: ใครอัปโหลด เมื่อไร, เปิดดู / ลบ
+  function renderEventFiles(files) {
+    const box = document.getElementById('bfFiles');
+    if (!files.length) {
+      box.replaceChildren(el('div', 'small text-secondary', 'ยังไม่มีไฟล์'));
+      return;
+    }
+    const caseData = Cases.detail.caseData;
+    box.replaceChildren(...files.map(f => {
+      const row = el('div', 'file-row');
+      const info = el('div', 'min-w-0 flex-grow-1');
+      const name = el('div', 'text-break');
+      name.append(el('i', 'fas ' + (f.mimeType === 'application/pdf' ? 'fa-file-pdf' : 'fa-file-image') + ' me-2 text-secondary'), document.createTextNode(f.fileName));
+      info.append(name, el('div', 'small text-secondary', f.uploadedBy + ' · ' + formatThaiStamp(f.uploadedAt) + ' · ' + formatFileSize(f.sizeBytes)));
+      const actions = el('div', 'd-flex gap-1 flex-shrink-0');
+      actions.append(actionButton('btn-sm btn-outline-light', 'fa-eye', 'ดู', () => viewAttachment(f)));
+      const canDelete = Cases.me.isAdmin || caseData.leadId === Cases.me.userId || f.uploadedById === Cases.me.userId;
+      if (canDelete) actions.append(actionButton('btn-sm btn-outline-danger', 'fa-trash', '', () => deleteAttachment(f)));
+      row.append(info, actions);
+      return row;
+    }));
+  }
+
+  async function submitBaitForm(event) {
+    event.preventDefault();
+    const e = Bait.editing;
+    const files = Bait.picker.items.map(item => item.file);
+    const tooBig = Bait.picker.tooBig();
+    if (tooBig) {
+      Swal.fire({ icon: 'warning', title: 'ไฟล์ใหญ่เกิน ' + MAX_UPLOAD_MB + ' MB', text: tooBig.file.name + ' — กด ✕ เพื่อเอาออก' });
+      return;
+    }
+    const value = id => document.getElementById(id).value;
+    const form = {
+      caseId: Cases.detail.caseData.caseId,
+      eventId: e ? e.eventId : '',
+      eventType: Bait.type,
+      eventAt: value('bfAt'),
+      amount: value('bfAmount'),
+      game: value('bfGame'),
+      bank: value('bfBank'),
+      accountNo: value('bfAccountNo'),
+      accountName: value('bfAccountName'),
+      refNo: value('bfRef'),
+      detail: value('bfDetail'),
+      extra: Bait.extra ? Bait.extra.read() : null
+    };
+    if (!form.eventAt) {
+      Swal.fire({ icon: 'warning', title: 'กรุณาระบุวันเวลา' });
+      return;
+    }
+
+    showLoader(true);
+    try {
+      let eventId = form.eventId;
+      if (!e || e.canManage) {
+        const result = await callApi('apiSaveBaitEvent', form);
+        if (!result || !result.success) return showApiError(result, 'บันทึกรายการไม่สำเร็จ');
+        eventId = result.eventId;
+        Bait.lastType = Bait.type;
+      }
+      const failed = [];
+      for (const file of files) {
+        const result = await callApi('apiUploadAttachment', {
+          caseId: form.caseId, refType: 'BAIT_EVENT', refId: eventId,
+          fileName: file.name, mimeType: file.type, base64: await readFileBase64(file)
+        });
+        if (!result || !result.success) failed.push(file.name + ': ' + (result ? result.message : 'ไม่สำเร็จ'));
+      }
+      showLoader(false);
+      if (!e) clearBaitDraft();
+      bootstrap.Modal.getInstance(document.getElementById('baitModal')).hide();
+      if (failed.length) Swal.fire({ icon: 'warning', title: 'บันทึกแล้ว แต่แนบไฟล์ไม่สำเร็จบางไฟล์', text: failed.join('\n') });
+      loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function deleteCurrentBaitEvent() {
+    return deleteBaitEvent(Bait.editing, true);
+  }
+
+  // ลบรายการล่อเล่น: ยืนยันอีกครั้งก่อนลบ (ภาพแนบยังเก็บใน Drive)
+  async function deleteBaitEvent(e, fromForm) {
+    const confirm = await Swal.fire({
+      icon: 'warning', title: 'ยืนยันการลบรายการนี้?',
+      html: '<b>' + escapeHtml(e.eventType + (e.amount !== null && e.amount !== undefined ? ' · ' + formatBaht(e.amount) : '')) + '</b><br>' + escapeHtml(formatThaiDateTime(e.eventAt)) +
+        (e.detail ? '<br><span class="small text-secondary">' + escapeHtml(String(e.detail).slice(0, 120)) + '</span>' : '') +
+        '<br><br><span class="small">ลบแล้วรายงานที่ร่างใหม่จะไม่ใช้รายการนี้ (ภาพแนบยังเก็บใน Drive)</span>',
+      showCancelButton: true, confirmButtonText: 'ลบรายการ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b', focusCancel: true
+    });
+    if (!confirm.isConfirmed) return;
+    showLoader(true);
+    try {
+      const result = await callApi('apiDeleteBaitEvent', e.eventId);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'ลบรายการไม่สำเร็จ');
+      if (fromForm) bootstrap.Modal.getInstance(document.getElementById('baitModal')).hide();
+      Swal.fire({ icon: 'success', title: 'ลบรายการแล้ว', timer: 1400, showConfirmButton: false });
+      loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= ไฟล์แนบ ================= */
+  async function viewAttachment(f) {
+    showLoader(true);
+    try {
+      const result = await callApi('apiGetAttachment', f.attachmentId);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'เปิดไฟล์ไม่สำเร็จ');
+      const bytes = Uint8Array.from(atob(result.base64), c => c.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes], { type: result.mimeType }));
+      const body = document.getElementById('fileViewerBody');
+      if (result.mimeType.startsWith('image/')) {
+        const img = el('img', 'img-fluid rounded');
+        img.src = url;
+        img.alt = result.fileName;
+        body.replaceChildren(img);
+      } else {
+        const frame = el('iframe', 'file-frame');
+        frame.src = url;
+        frame.title = result.fileName;
+        body.replaceChildren(frame);
+      }
+      const download = el('a', 'btn btn-sm btn-outline-light mt-3', 'ดาวน์โหลด');
+      download.href = url;
+      download.download = result.fileName;
+      body.append(el('br'), download);
+      document.getElementById('fileViewerTitle').textContent = result.fileName;
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('fileViewerModal')).show();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function deleteAttachment(f) {
+    const confirm = await Swal.fire({
+      icon: 'warning', title: 'ลบไฟล์นี้?', text: f.fileName + ' (ไฟล์จริงยังเก็บใน Drive กู้คืนได้)',
+      showCancelButton: true, confirmButtonText: 'ลบไฟล์', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b'
+    });
+    if (!confirm.isConfirmed) return;
+    showLoader(true);
+    try {
+      const result = await callApi('apiDeleteAttachment', f.attachmentId);
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'ลบไฟล์ไม่สำเร็จ');
+      Bait.editing.attachments = Bait.editing.attachments.filter(x => x.attachmentId !== f.attachmentId);
+      renderEventFiles(Bait.editing.attachments);
+      loadCaseDetail();
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ================= เครื่องมือ ================= */
+  function readFileBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function nowLocalInput() {
+    const d = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  function formatThaiDateTime(value) {
+    const date = new Date(value);
+    return isNaN(date.getTime()) ? value : date.toLocaleString('th-TH', { day: 'numeric', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit' }) + ' น.';
+  }
+
+  function formatBaht(amount) {
+    return Number(amount || 0).toLocaleString('th-TH', { minimumFractionDigits: 0, maximumFractionDigits: 2 }) + ' บาท';
+  }
+
+</script>
+
+<script>
+  // ไทม์ไลน์ล่อเล่นทั้งหมด = แถบสุดท้ายของหน้าขั้นตอนที่ 1 (ล่อซื้อ)
+  function openBaitLog() {
+    goCase('stage', { stage: 'ST02' });
+  }
+</script>

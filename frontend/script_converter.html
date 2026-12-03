@@ -1,0 +1,545 @@
+<script>
+  /* ================= แปลงเอกสาร / ร่างหนังสือราชการ (เมนูหลัก ไม่ผูกกับคดี) — backend/converter.js =================
+     - ชนิดเอกสาร: บันทึกข้อความ (หนังสือภายใน) | หนังสือภายนอก — เลือกเอง หรือระบบตรวจจากไฟล์/ข้อความที่นำเข้าอัตโนมัติ
+     - นำเข้า: อัปโหลด/ลากไฟล์ (Word / PDF / ภาพ) หรือวางข้อความ · หรือเริ่มร่างใหม่ทั้งสองแบบ
+     - สลับชนิด = แปลงเนื้อหา: ภายใน → ภายนอก (ส่วนราชการ → ส่วนราชการเจ้าของหนังสือ · "จึงเรียน…" เป็นภาคสรุป · ลงชื่อ → ผู้ลงนาม/ตำแหน่ง)
+       และภายนอก → ภายใน (กลับกัน · โทร. จากส่วนราชการเจ้าของเรื่องไปต่อท้ายส่วนราชการ)
+     - บันทึกข้อความ: แก้ในฟอร์ม + ตัวอย่างกระดาษ A4 (buildReportDocx_) · หนังสือภายนอก: แก้ในหน้ากระดาษ A4 โดยตรง (ตัวแก้เดียวกับหน้าเอกสารที่ร่าง)
+       Word หนังสือภายนอกตามระเบียบงานสารบรรณ (buildExternalLetterDocx_) · พิมพ์ได้
+     รอบ 71 ขั้น 3: หน้า "สร้าง / แปลงเอกสาร" — 3 ทางเข้า (จากไฟล์/ข้อความ · คลังแบบฟอร์ม · ให้ AI ร่าง) → ตัวแก้เดียว + Action Bar เดียว (script_docpage)
+       Conv.type = 'internal' | 'external' | 'template' (ตัวกรอกแม่แบบจากคลัง: Conv.tpl = { id, data, title })
+     ไม่เก็บไฟล์หรือข้อความไว้ในระบบ (ยกเว้นกด "บันทึก" = เอกสารที่เคยทำ) */
+  const Conv = { doc: null, ext: null, tpl: null, type: 'internal', fileName: '', timer: 0, extDigits: 'thai', savedId: '', savedFile: false, tab: 'file', entryOpen: false };
+  const CONV_TABS = [['file', 'fa-file-import', 'จากไฟล์ / ข้อความ'], ['library', 'fa-table-cells-large', 'คลังแบบฟอร์ม'], ['ai', 'fa-wand-magic-sparkles', 'ให้ AI ร่าง']];
+  const CONV_TARGETS = [['auto', 'ตรวจชนิดให้อัตโนมัติ'], ['internal', 'บันทึกข้อความ (หนังสือภายใน)'], ['external', 'หนังสือภายนอก'], ['report', 'รายงานการสืบสวน (4 หัวข้อ)']];
+  // รอบ 62: หนังสือภายในมีเฉพาะ ส่วนราชการ ที่ วันที่ เรื่อง เรียน (อ้างถึง/สิ่งที่ส่งมาด้วยเขียนในเนื้อหา)
+  const CONV_FIELDS = [['department', 'ส่วนราชการ'], ['docNumber', 'ที่'], ['date', 'วันที่'], ['subject', 'เรื่อง'], ['to', 'เรียน']];
+  const CONV_TYPES = { internal: 'บันทึกข้อความ (หนังสือภายใน)', external: 'หนังสือภายนอก' };
+
+  /* ---------- รอบ 69: เอกสารที่เคยทำ (script_officedocs) ---------- */
+  function convRenderSaved() { if (typeof odRenderList === 'function') odRenderList('convSaved', 'convert', convOpenSaved); }
+  function convOpenSaved(doc, file) {
+    const d = doc.data || {};
+    // รอบ 71: แบบฟอร์มจากคลัง → ตัวกรอกแม่แบบ
+    if (d.type === 'template') {
+      if (!dtFind(d.tpl)) return Swal.fire({ icon: 'warning', title: 'ไม่พบแม่แบบของเอกสารนี้ในคลัง' });
+      tplOpen(d.tpl, d.values || {}, { savedId: doc.id, title: d.title || doc.title, note: 'เปิด "' + doc.title + '" ที่บันทึกไว้ (แก้ล่าสุด ' + String(doc.updatedAt || '').slice(0, 16) + ') — แก้แล้วกด "บันทึก"' });
+      return;
+    }
+    Conv.tpl = null;
+    Conv.entryOpen = false;
+    Conv.doc = d.doc ? Object.assign({ digits: 'arabic' }, d.doc) : null;
+    Conv.ext = d.ext || null;
+    if (!Conv.doc && Conv.ext) Conv.doc = convToInternal(Conv.ext);
+    if (!Conv.ext && Conv.doc) Conv.ext = convToExternal(Conv.doc);
+    Conv.type = d.type === 'external' ? 'external' : 'internal';
+    Conv.extDigits = d.extDigits || 'thai';
+    Conv.endorse = Array.isArray(d.endorse) ? d.endorse : [];
+    Conv.fileName = d.fileName || '';
+    Conv.orig = file || null;
+    Conv.edState = { page: 0 };
+    Conv.savedId = doc.id;
+    Conv.savedFile = !!file;
+    Conv.note = 'เปิด "' + doc.title + '" ที่บันทึกไว้ (แก้ล่าสุด ' + String(doc.updatedAt || '').slice(0, 16) + ') — แก้แล้วกด "บันทึก"';
+    renderConverter();
+    window.scrollTo(0, 0);
+  }
+  // บันทึกฉบับนี้ (ปุ่มบันทึก · ดาวน์โหลด Word · พิมพ์) — quiet = ไม่แจ้งเตือน
+  async function convSave(quiet) {
+    if (Conv.type === 'template' && Conv.tpl) {
+      const T = Conv.tpl;
+      const tid = await odSave({ id: Conv.savedId, page: 'convert', kind: 'template', title: String(T.title || '').trim() || dtFind(T.id).title,
+        data: { type: 'template', tpl: T.id, values: T.data, title: T.title } }, quiet);
+      if (!tid) return;
+      const first = !Conv.savedId;
+      Conv.savedId = tid;
+      convRenderSaved();
+      if (first && !quiet) renderConverter();
+      return;
+    }
+    if (!Conv.doc && !Conv.ext) return;
+    const h = Conv.type === 'external' ? (Conv.ext || {}) : ((Conv.doc || {}).header || {});
+    const title = String(h.subject || '').trim() || String(Conv.fileName || '').replace(/\.[a-z0-9]+$/i, '') || (Conv.type === 'external' ? 'หนังสือภายนอก' : 'บันทึกข้อความ');
+    const id = await odSave({ id: Conv.savedId, page: 'convert', kind: Conv.type, title: title, orig: Conv.orig, hasFile: Conv.savedFile,
+      data: { type: Conv.type, doc: Conv.doc, ext: Conv.ext, extDigits: Conv.extDigits, endorse: Conv.endorse || [], fileName: Conv.fileName } }, quiet);
+    if (!id) return;
+    Conv.savedId = id;
+    if (Conv.orig) Conv.savedFile = true;
+    convRenderSaved();
+  }
+
+  function loadConverterPage() {
+    const host = document.getElementById('convBody');
+    if (!host || host.dataset.ready) return;
+    host.dataset.ready = '1';
+    const input = document.getElementById('convFile');
+    input.addEventListener('change', () => { if (input.files[0]) convReadFile(input.files[0]); input.value = ''; });
+    const drop = document.getElementById('convDrop');
+    drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('is-over'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('is-over'));
+    drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('is-over'); if (e.dataTransfer.files[0]) convReadFile(e.dataTransfer.files[0]); });
+    // รอบ 68: วางข้อความหนังสือทั้งฉบับ → แยกส่วนให้ทันที (ไม่ต้องกดปุ่ม)
+    const paste = document.getElementById('convPaste');
+    if (paste) paste.addEventListener('paste', () => setTimeout(() => { if (paste.value.trim().length >= 60) convReadText(); }, 60));
+    // รอบ 70: วิธีแยก — อัตโนมัติ / ตามต้นฉบับ / AI (จำไว้ในเครื่องนี้)
+    let mode = 'auto';
+    try { mode = localStorage.getItem('conv_paste_mode') || 'auto'; } catch (e) { /* ไม่มี storage */ }
+    document.querySelectorAll('input[name="convPasteMode"]').forEach(r => {
+      r.checked = r.value === mode;
+      r.addEventListener('change', () => { try { localStorage.setItem('conv_paste_mode', r.value); } catch (e) { /* ไม่มี storage */ } });
+    });
+    // รอบ 71: แปลงลงแบบฟอร์ม (ตรวจอัตโนมัติ / ภายใน / ภายนอก / รายงานการสืบสวน) + แท็บที่เปิดล่าสุด (จำไว้ในเครื่องนี้)
+    const target = document.getElementById('convTarget');
+    if (target) {
+      target.replaceChildren(...CONV_TARGETS.map(([v, t]) => Object.assign(el('option', '', t), { value: v })));
+      // รอบ 71 ขั้น 4: แม่แบบอื่นในคลัง — AI จัดข้อความที่อ่านได้ลงช่องของแม่แบบ (ค่า tpl:<id>)
+      if (typeof DT_TEMPLATES !== 'undefined') {
+        const g = el('optgroup');
+        g.label = 'แม่แบบในคลัง (AI จัดลงช่อง)';
+        DT_TEMPLATES.filter(t => t.kind !== 'link' && t.id !== 'inv_report4').forEach(t => g.append(Object.assign(el('option', '', t.title + (t.code ? ' (' + t.code + ')' : '')), { value: 'tpl:' + t.id })));
+        target.append(g);
+      }
+      try { target.value = localStorage.getItem('conv_target') || 'auto'; } catch (e) { target.value = 'auto'; }
+      if (!target.value) target.value = 'auto';
+      target.addEventListener('change', () => { try { localStorage.setItem('conv_target', target.value); } catch (e) { /* ไม่มี storage */ } convTargetLabel(); });
+      convTargetLabel();
+    }
+    try { const t = localStorage.getItem('conv_tab'); if (CONV_TABS.some(x => x[0] === t)) Conv.tab = t; } catch (e) { /* ไม่มี storage */ }
+    renderConverter();
+    convRenderSaved();
+  }
+
+  async function convReadFile(file) {
+    if (file.size > 10 * 1024 * 1024) return Swal.fire({ icon: 'warning', title: 'ไฟล์ใหญ่เกิน 10 MB' });
+    const mime = file.type || mimeFromName(file.name);
+    if (!/wordprocessingml|pdf|^image\//.test(mime)) return Swal.fire({ icon: 'warning', title: 'รองรับไฟล์ Word (.docx), PDF และภาพ', text: 'ไฟล์ .doc แบบเก่าให้เปิดใน Word แล้วบันทึกเป็น .docx ก่อน' });
+    showLoader(true);
+    try {
+      const b64 = await readFileBase64(file);
+      const result = await callApi('apiConvertReadFile', { fileName: file.name, mimeType: mime, base64: b64 });
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'อ่านไฟล์ไม่สำเร็จ');
+      // รอบ 63.2: เก็บต้นฉบับ PDF/ภาพไว้ (ในเครื่องเท่านั้น) สำหรับเกษียนลงหนังสือเดิม
+      Conv.orig = /pdf|^image\//.test(mime) ? { name: file.name, mime: mime, base64: b64 } : null;
+      Conv.edState = { page: 0 };
+      convLoaded(result, file.name, result.method === 'AI' ? 'ถอดข้อความจาก PDF/ภาพด้วย AI — ตรวจตัวเลขและชื่อกับต้นฉบับก่อนใช้' : '');
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function convReadText() {
+    const text = document.getElementById('convPaste').value.trim();
+    if (!text) return Swal.fire({ icon: 'warning', title: 'วางข้อความก่อน' });
+    const picked = document.querySelector('input[name="convPasteMode"]:checked');
+    const mode = picked ? picked.value : 'auto';
+    showLoader(true);
+    try {
+      const result = await callApi('apiConvertReadFile', { text: text, mode: mode });
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, mode === 'ai' ? 'AI แยกส่วนไม่สำเร็จ' : 'แยกส่วนไม่สำเร็จ');
+      Conv.orig = null;
+      convLoaded(result, '', '');
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // ผลอ่านไฟล์: ใช้ชนิดที่ระบบตรวจพบ (สลับเองได้ภายหลัง)
+  /* รอบ 63.2: จำการเกษียนของแต่ละหนังสือไว้ในเครื่องนี้ (ไม่เก็บไฟล์) — เปิดไฟล์เดิมอีกครั้งแล้วนำกลับมาให้แก้ต่อ */
+  function convEdKey() {
+    const o = Conv.orig;
+    if (o) return 'f:' + o.name + ':' + o.base64.length;
+    const h = Conv.type === 'external' ? (Conv.ext || {}) : ((Conv.doc || {}).header || {});
+    return 'd:' + (h.subject || '') + ':' + (h.docNumber || h.no || '');
+  }
+  function convEdAll() { try { return JSON.parse(localStorage.getItem('ed_saved') || '{}') || {}; } catch (e) { return {}; } }
+  function convEdSave() {
+    if (Conv.savedId) { clearTimeout(Conv.saveTimer); Conv.saveTimer = setTimeout(() => convSave(true), 2500); }
+    try {
+      const all = convEdAll();
+      const k = convEdKey();
+      if ((Conv.endorse || []).length) all[k] = { at: Date.now(), list: Conv.endorse }; else delete all[k];
+      const keep = Object.keys(all).sort((a, b) => all[b].at - all[a].at).slice(0, 40);
+      localStorage.setItem('ed_saved', JSON.stringify(keep.reduce((o, x) => { o[x] = all[x]; return o; }, {})));
+    } catch (e) { /* ไม่มี storage */ }
+  }
+  function convEdRestore() {
+    const s = convEdAll()[convEdKey()];
+    if (!s || !Array.isArray(s.list) || !s.list.length) return '';
+    Conv.endorse = s.list;
+    return 'นำการเกษียนที่บันทึกไว้ของหนังสือนี้กลับมาแล้ว (' + s.list.length + ' ระดับ)';
+  }
+
+  function convLoaded(result, fileName, note) {
+    // รอบ 71: เลือก "รายงานการสืบสวน" = จัดลงโครงรายงาน 4 หัวข้อ (ตัวกรอกแม่แบบ) · เลือกชนิดเอง = แปลงเป็นชนิดนั้นหลังอ่าน
+    const target = convTarget();
+    if (target === 'report') return convToReport(Object.assign({ digits: 'arabic' }, result.doc), note);
+    if (target.indexOf('tpl:') === 0 && dtFind(target.slice(4))) return convToTemplate(result, target.slice(4), note);
+    Conv.tpl = null;
+    Conv.entryOpen = false;
+    Conv.endorse = [];
+    Conv.savedId = '';
+    Conv.savedFile = false;
+    Conv.doc = Object.assign({ digits: 'arabic' }, result.doc);
+    Conv.ext = result.ext ? convExtFromParsed(result.ext) : convToExternal(Conv.doc);
+    Conv.type = result.type === 'external' ? 'external' : 'internal';
+    Conv.fileName = fileName;
+    // รอบ 68: บอกเหตุผลที่ตรวจพบชนิดนี้ + สิ่งที่ระบบซ่อมจากข้อความที่คัดลอกมา
+    const why = (result.typeWhy || []).slice(0, 3).join(' · ');
+    Conv.note = [note, 'ระบบตรวจพบว่าเป็น' + CONV_TYPES[Conv.type] + (why ? ' (' + why + ')' : '') + ' — ไม่ตรงให้สลับชนิดด้านบน (แปลงเนื้อหาให้)']
+      .concat(result.notes || [], [convEdRestore()]).filter(Boolean).join(' · ');
+    renderConverter();
+    if ((target === 'internal' || target === 'external') && target !== Conv.type) convSwitch(target);
+  }
+  function convTarget() {
+    const t = document.getElementById('convTarget');
+    return t && t.value ? t.value : 'auto';
+  }
+  function convTargetLabel() {
+    const b = document.getElementById('convNewBtn');
+    if (!b) return;
+    const t = convTarget();
+    const tp = t.indexOf('tpl:') === 0 ? dtFind(t.slice(4)) : null;
+    b.lastChild.textContent = tp ? 'สร้างแบบฟอร์มนี้เปล่า' : t === 'external' ? 'ร่างหนังสือภายนอกใหม่' : t === 'report' ? 'ร่างรายงานการสืบสวนใหม่' : 'ร่างบันทึกข้อความใหม่';
+  }
+  // ร่างใหม่จากหน้าเปล่า ตามชนิดที่เลือกใน "แปลงลงแบบฟอร์ม" (ตรวจอัตโนมัติ = บันทึกข้อความ)
+  function convNewFromTarget() {
+    const t = convTarget();
+    if (t === 'report') return tplOpen('inv_report4');
+    if (t.indexOf('tpl:') === 0 && dtFind(t.slice(4))) return tplOpen(t.slice(4));
+    convNew(t === 'external' ? 'external' : 'internal');
+  }
+  // บันทึกข้อความที่อ่านได้ → โครงรายงานการสืบสวน 4 หัวข้อ: หัวบันทึกและผู้ลงนามตามต้นฉบับ · เนื้อหาเดิมไว้ใต้ข้อ 3 (แยกไปข้ออื่นเองได้)
+  function convToReport(doc, note) {
+    const h = doc.header || {};
+    const dept = String(h.department || '');
+    const m = dept.match(/^(.*?)\s*โทร\.?\s*(.*)$/);
+    const lines = String(doc.closing || '').split('\n').map(x => x.trim()).filter(Boolean).filter(x => !/^จึง/.test(x));
+    const nameAt = lines.findIndex(x => /^\(.+\)$/.test(x));
+    const data = Object.assign(dtDefaults('inv_report4'), { unit: m ? m[1].trim() : dept.trim(), phone: m ? m[2].trim() : '', docNo: h.docNumber || '', date: h.date || '', to: h.to || '',
+      facts: String(doc.body || '').trim(), digits: doc.digits === 'thai' ? 'thai' : 'arabic' });
+    if (nameAt !== -1) {
+      data.signName = lines[nameAt].replace(/^\(|\)$/g, '').trim();
+      data.signRank = nameAt > 0 ? lines[nameAt - 1] : '';
+      data.signPos = lines.slice(nameAt + 1).join(' ');
+    }
+    tplOpen('inv_report4', data, { note: [note, 'จัดลงโครงรายงานการสืบสวน 4 หัวข้อแล้ว — เนื้อหาเดิมอยู่ใต้ข้อ 3 ข้อเท็จจริง ย้ายส่วนที่เป็นเรื่องเดิม / ข้อสั่งการ / ข้อพิจารณา ไปช่องของข้อนั้น · ต้องการแก้ถ้อยคำอิสระ กด ⋯ → เปิดในตัวแก้บันทึกข้อความ'].filter(Boolean).join(' · ') });
+  }
+  function convExtFromParsed(x) {
+    return { no: x.no || '', office: x.office || '', date: x.date || '', subject: x.subject || '', to: x.to || '', refs: x.refs || '', attach: x.attach || '',
+      body: (x.body || []).length ? x.body : [{ t: 'p', text: '' }], closing: x.closing || 'ขอแสดงความนับถือ', signName: x.signName || '', signPos: x.signPos || '', owner: x.owner || '', annex: null };
+  }
+
+  // ร่างใหม่ (ไม่มีไฟล์)
+  function convNew(type) {
+    Conv.tpl = null;
+    Conv.entryOpen = false;
+    const head = typeof cmdHead === 'function' ? cmdHead() : { no: 'ตช ', office: '', signName: '', signPos: '', owner: '' };
+    const today = typeof cmdThaiDate === 'function' ? cmdThaiDate(new Date()) : '';
+    Conv.fileName = '';
+    Conv.endorse = [];
+    Conv.orig = null;
+    Conv.savedId = '';
+    Conv.savedFile = false;
+    Conv.note = 'ร่างใหม่ — หัวหนังสือดึงจากที่จำไว้ในหน้าเอกสารที่ร่าง (แก้ได้)';
+    Conv.ext = { no: head.no, office: head.office, date: today, subject: '', to: '', refs: '', attach: '',
+      body: [{ t: 'p', text: 'ด้วย ' }, { t: 'p', text: 'จึงเรียนมาเพื่อโปรดพิจารณา' }], closing: 'ขอแสดงความนับถือ', signName: head.signName, signPos: head.signPos, owner: head.owner, annex: null };
+    Conv.doc = convToInternal(Conv.ext);
+    Conv.doc.body = '';
+    // หนังสือภายใน: ไม่เติมรหัส "ตช" ให้เอง (ที่ = รหัสและเลขทะเบียนหนังสือของหน่วยงานเจ้าของเรื่อง)
+    if (/^ตช\s*$/.test(Conv.doc.header.docNumber || '')) Conv.doc.header.docNumber = '';
+    Conv.type = type;
+    renderConverter();
+  }
+
+  /* ---------- แปลงชนิด ---------- */
+  const CONV_SIGN_START = /^\(|^ลงชื่อ|^\(ลงชื่อ\)/;
+  // บันทึกข้อความ → หนังสือภายนอก
+  function convToExternal(d) {
+    const h = d.header || {};
+    const dept = String(h.department || '');
+    const phone = (dept.match(/โทร\.?\s*([0-9๐-๙\s-]{6,})/) || [])[1] || '';
+    const office = dept.replace(/\s*โทร\.?.*$/, '').trim();
+    const paras = String(d.body || '').split(/\n\s*\n/).map(s => s.trim()).filter(Boolean);
+    const body = paras.map(t => ({ t: /^(\(?[0-9๐-๙]+[.)]\s?[0-9๐-๙]*)/.test(t) && !/^[0-9๐-๙]+\.\s*(เรื่องเดิม|ข้อเท็จจริง|ข้อพิจารณา|ข้อกฎหมาย|ข้อเสนอ)/.test(t) ? 'i' : 'p', text: t }));
+    const cl = String(d.closing || '').split('\n').map(s => s.trim()).filter(Boolean);
+    const signAt = cl.findIndex(l => CONV_SIGN_START.test(l));
+    const concl = signAt === -1 ? cl : cl.slice(0, signAt);
+    concl.forEach(t => body.push({ t: 'p', text: t }));
+    const signLines = signAt === -1 ? [] : cl.slice(signAt);
+    const nameLine = signLines.find(l => /^\((?!ลงชื่อ).+\)$/.test(l)) || signLines.find(l => /^\(?ลงชื่อ\)?/.test(l)) || '';
+    const signName = nameLine.replace(/^\(?ลงชื่อ\)?\s*/, '').replace(/^\(|\)$/g, '').trim();
+    const pos = signLines.slice(signLines.indexOf(nameLine) + 1).filter(l => !/^\(?ลงชื่อ/.test(l));
+    return { no: h.docNumber || '', office, date: h.date || '', subject: h.subject || '', to: h.to || '', refs: h.refer || '', attach: h.enclosure || '',
+      body: body.length ? body : [{ t: 'p', text: '' }], closing: 'ขอแสดงความนับถือ', signName, signPos: pos.join('\n'), owner: office + (phone ? '\nโทร. ' + phone.trim() : ''), annex: null };
+  }
+  // หนังสือภายนอก → บันทึกข้อความ
+  function convToInternal(x) {
+    const phone = (String(x.owner || '').match(/โทร\.?\s*([0-9๐-๙\s-]{6,})/) || [])[1] || '';
+    const body = (x.body || []).filter(b => String(b.text || '').trim());
+    const last = body[body.length - 1];
+    const concl = last && /^จึง/.test(last.text) ? body.pop().text : '';
+    const sign = [];
+    if (x.signName) sign.push('(' + x.signName + ')');
+    String(x.signPos || '').split('\n').map(s => s.trim()).filter(Boolean).forEach(l => sign.push(l));
+    return { header: { department: String(x.office || '').split('\n')[0] + (phone ? ' โทร. ' + phone.trim() : ''), docNumber: String(x.no || '').replace(/^\s*ตช\.?\s*/, ''), date: x.date || '', subject: x.subject || '', to: x.to || '',
+      refer: String(x.refs || '').replace(/\n/g, ' '), enclosure: String(x.attach || '').replace(/\n/g, ' ') },
+      body: body.map(b => b.text).join('\n\n'), closing: [concl].concat(sign).filter(Boolean).join('\n'), digits: (Conv.doc && Conv.doc.digits) || 'arabic' };
+  }
+  // รอบ 68: แปลงที่เซิร์ฟเวอร์ (apiConvertSwitch) — ภายนอกใช้ชื่อเต็มของหน่วยงาน/ตำแหน่ง/ยศ/เดือน ภายในใช้ตัวย่อ ตามระเบียบงานสารบรรณ
+  //         ใช้ไม่ได้ (ออฟไลน์) → แปลงโครงอย่างเดียวในเครื่อง
+  async function convSwitch(type) {
+    if (type === Conv.type) return;
+    if (Conv.doc || Conv.ext) {
+      const check = type === 'external' ? 'ส่วนราชการเจ้าของหนังสือ/ที่ตั้ง ผู้ลงนาม และส่วนราชการเจ้าของเรื่อง' : 'ส่วนราชการ และบรรทัดลงชื่อ';
+      let msg = '';
+      showLoader(true);
+      try {
+        const r = await callApi('apiConvertSwitch', type === 'external' ? { to: 'external', doc: Conv.doc } : { to: 'internal', ext: Conv.ext, digits: (Conv.doc && Conv.doc.digits) || 'arabic' });
+        if (!r || !r.success) throw new Error((r && r.message) || 'แปลงไม่สำเร็จ');
+        if (type === 'external') Conv.ext = Object.assign({ annex: null }, r.ext); else Conv.doc = r.doc;
+        msg = r.message;
+      } catch (e) {
+        if (type === 'external') Conv.ext = convToExternal(Conv.doc); else Conv.doc = convToInternal(Conv.ext);
+        msg = 'แปลงเป็น' + CONV_TYPES[type] + 'แล้ว (ยังไม่แปลงตัวย่อ/ตัวเต็ม — เชื่อมต่อระบบไม่ได้)';
+      }
+      showLoader(false);
+      Conv.note = msg + ' — ตรวจ' + check;
+    }
+    Conv.type = type;
+    renderConverter();
+  }
+
+  /* ---------- วาดหน้า ---------- */
+  // รอบ 71: แท็บ 3 ทางเข้า — มีเอกสารเปิดอยู่ = ซ่อนแผงทางเข้า (กดแท็บเพื่อเริ่มเอกสารใหม่)
+  function convHasDoc() { return Conv.type === 'template' ? !!Conv.tpl : !!(Conv.doc || Conv.ext); }
+  function convShowEntry(tab) {
+    Conv.tab = tab;
+    Conv.entryOpen = true;
+    try { localStorage.setItem('conv_tab', tab); } catch (e) { /* ไม่มี storage */ }
+    convRenderTabs();
+    const p = document.getElementById('convTabs');
+    if (p) p.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  function convRenderTabs() {
+    const bar = document.getElementById('convTabs');
+    if (!bar) return;
+    const has = convHasDoc();
+    const open = !has || Conv.entryOpen;
+    const seg = el('div', 'doc-tabs-seg');
+    seg.setAttribute('role', 'tablist');
+    seg.setAttribute('aria-label', 'วิธีเริ่มเอกสาร');
+    CONV_TABS.forEach(([k, icon, label]) => {
+      const b = el('button', 'doc-tab' + (Conv.tab === k && open ? ' is-on' : ''));
+      b.type = 'button';
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', String(Conv.tab === k && open));
+      b.setAttribute('aria-controls', 'convEntry-' + k);
+      b.append(el('i', 'fas ' + icon), document.createTextNode(' ' + label));
+      b.addEventListener('click', () => {
+        if (has && open && Conv.tab === k) { Conv.entryOpen = false; return convRenderTabs(); }
+        convShowEntry(k);
+      });
+      seg.append(b);
+    });
+    const parts = [seg];
+    if (has && !open) parts.push(el('span', 'small text-secondary', 'กำลังแก้เอกสารด้านล่าง · กดแท็บเพื่อเริ่มเอกสารใหม่'));
+    bar.replaceChildren(...parts);
+    document.querySelectorAll('#convertPage .conv-entry').forEach(sec => sec.classList.toggle('d-none', !open || sec.dataset.entry !== Conv.tab));
+    if (open && Conv.tab === 'library') dtlRender();
+    if (open && Conv.tab === 'ai') convAiRender();
+  }
+
+  function renderConverter() {
+    const host = document.getElementById('convBody');
+    convRenderTabs();
+    if (!host) return;
+    if (!convHasDoc()) return host.replaceChildren();
+    const note = Conv.note ? el('div', 'app-notice mb-2', Conv.note) : '';
+    if (Conv.type === 'template') return host.replaceChildren(...[note, tplEditor()].filter(Boolean));
+    const top = el('div', 'conv-type');
+    top.append(el('span', 'small fw-bold', 'ชนิดเอกสาร:'));
+    // สลับชนิด = แปลงเนื้อหา (ตัวเลือกเดียว — ไม่มีปุ่ม "แปลงเป็น..." ซ้ำในแถบคำสั่ง)
+    top.append(docSeg([['internal', CONV_TYPES.internal], ['external', CONV_TYPES.external]], Conv.type, k => convSwitch(k), 'ชนิดเอกสาร'));
+    if (Conv.type === 'external') return host.replaceChildren(...[top, note, convExternalView(), convEndorse()].filter(Boolean));
+    host.replaceChildren(...[top, note].filter(Boolean), ...convInternalView(), convEndorse());
+    convPreview();
+  }
+
+  // คำสั่งรองที่ใช้ร่วมกันของบันทึกข้อความ / หนังสือภายนอก (เมนู ⋯)
+  function convMoreCommon() {
+    const paste = document.getElementById('convPaste');
+    return (paste && paste.value.trim() ? [['fa-scissors', 'แยกส่วนจากข้อความที่วางอีกครั้ง', convReadText]] : [])
+      .concat(['-', ['fa-rotate-left', 'เริ่มใหม่', convReset, 'is-danger']]);
+  }
+  // PDF = พิมพ์หน้ากระดาษ A4 (ในเบราว์เซอร์มีฟอนต์ไทยครบ) — แบบข้อความต้องสลับเป็นหน้ากระดาษก่อน
+  function convPdf() {
+    convSave(true);
+    if (Conv.type === 'internal' && Conv.textMode) { Conv.textMode = false; renderConverter(); }
+    setTimeout(() => docPrint(document.querySelector('#convBody .cmd-sheets')), 30);
+  }
+  function convCopy() {
+    if (Conv.type === 'external') {
+      const x = Conv.ext;
+      return docCopy(['ที่ ' + (x.no || ''), x.office, x.date, 'เรื่อง ' + (x.subject || ''), 'เรียน ' + (x.to || '')]
+        .concat(x.refs ? ['อ้างถึง ' + x.refs] : [], x.attach ? ['สิ่งที่ส่งมาด้วย ' + x.attach] : [], [''], (x.body || []).map(b => b.text || (b.rows ? b.rows.map(r => r.join(' | ')).join('\n') : '')),
+          ['', x.closing, '', x.signName ? '(' + x.signName + ')' : '', x.signPos, '', x.owner]).filter(v => v != null).join('\n'));
+    }
+    const d = Conv.doc || {};
+    const h = d.header || {};
+    docCopy(['บันทึกข้อความ', 'ส่วนราชการ ' + (h.department || ''), 'ที่ ' + (h.docNumber || '') + ' วันที่ ' + (h.date || ''), 'เรื่อง ' + (h.subject || ''), 'เรียน ' + (h.to || ''), '', d.body || '', '', d.closing || ''].join('\n'));
+  }
+
+  // รอบ 63: เกษียนหนังสือ (หนังสือที่นำเข้า/ร่าง) ต่อให้ผู้บังคับบัญชา — ไม่เก็บในระบบ (ดาวน์โหลด Word / พิมพ์)
+  function convEndorse() {
+    Conv.endorse = Array.isArray(Conv.endorse) ? Conv.endorse : [];
+    const ext = () => Conv.type === 'external' && Conv.ext;
+    // ต้นฉบับ PDF/ภาพ = เกษียนบนหน้าต้นฉบับ · อื่น ๆ = บนหน้ากระดาษที่แก้ (Word มีกล่องตามตำแหน่ง)
+    return edPanel({ list: Conv.endorse, state: Conv.edState = Conv.edState || { page: 0 }, orig: () => Conv.orig || null, onChange: convEdSave,
+      saveNote: 'บันทึกการเกษียนไว้ในเครื่องนี้อัตโนมัติ (เปิดหนังสือเดิมอีกครั้งแล้วแก้ต่อได้)',
+      page: box => (box && box.parentElement ? box.parentElement.querySelector('.cmd-sheets .cmd-page') : null),
+      digits: () => (ext() ? Conv.extDigits : ((Conv.doc || {}).digits || 'arabic')),
+      ref: () => { if (ext()) { const x = Conv.ext; return { subject: x.subject || '', no: x.no || '', date: x.date || '', from: String(x.office || '').split('\n')[0] }; }
+        const h = (Conv.doc || {}).header || {}; return { subject: h.subject || '', no: h.docNumber || '', date: h.date || '', from: h.department || '' }; },
+      text: () => ext() ? [Conv.ext.subject].concat((Conv.ext.body || []).map(b => b.text || '')).filter(Boolean).join('\n\n')
+        : [((Conv.doc || {}).header || {}).subject, (Conv.doc || {}).body, String((Conv.doc || {}).closing || '').split('\n')[0]].filter(Boolean).join('\n\n') });
+  }
+
+  function convInternalView() {
+    const d = Conv.doc;
+    // รอบ 59: แก้บนหน้ากระดาษ (เหมือนไฟล์ Word) — ตาราง · ขึ้นหน้าใหม่ · ลบหัวข้ออ้างถึง/สิ่งที่ส่งมาด้วย · ยศแยกบรรทัด
+    // รอบ 71: Action Bar เดียว (หน้ากระดาษ / แบบข้อความ) · ข้อความยาว → บันทึกข้อความ อยู่แท็บ "ให้ AI ร่าง" · สลับชนิดใช้ตัวเลือกด้านบน
+    const tools = docBar({ save: () => convSave(false), saveLabel: Conv.savedId ? 'บันทึก' : 'บันทึกเก็บไว้',
+      exports: { word: convDownload, pdf: convPdf, copy: convCopy },
+      digits: { value: d.digits || 'arabic', options: [['arabic', 'อารบิก'], ['thai', 'ไทย'], ['keep', 'ตามต้นฉบับ']], onChange: v => { d.digits = v; if (Conv.textMode) convQueuePreview(); else renderConverter(); } },
+      more: [['fa-spell-check', 'ตรวจหลักการเขียนหนังสือราชการ', () => cmdGovdocCheck('internal', d)],
+        Conv.textMode ? ['fa-file-lines', 'แก้บนหน้ากระดาษ', () => { Conv.textMode = false; renderConverter(); }] : ['fa-keyboard', 'แก้แบบข้อความ (ช่องกรอก + ตัวอย่างกระดาษ)', () => { Conv.textMode = true; renderConverter(); }]]
+        .concat(convMoreCommon()) });
+    if (!Conv.textMode) {
+      return [tools, el('div', 'small text-secondary mb-2', 'คลิกข้อความในหน้ากระดาษเพื่อแก้ · ชี้ที่ย่อหน้า: เพิ่ม/แปลงเป็นตาราง/ขึ้นหน้าใหม่/ลบ · ตารางจากไฟล์ต้นฉบับคงไว้ · หนังสือภายในไม่มีหัวข้ออ้างถึง/สิ่งที่ส่งมาด้วย (เขียนในย่อหน้าแรก/เนื้อหา)'),
+        cmdMemoSheet({ data: d })];
+    }
+    const form = el('div', 'conv-form');
+    const grid = el('div', 'conv-head');
+    CONV_FIELDS.forEach(([key, label]) => {
+      const wrap = el('label', 'conv-field' + (key === 'subject' || key === 'department' ? ' is-wide' : ''));
+      const inp = el('input', 'form-control form-control-sm');
+      inp.value = d.header[key] || '';
+      inp.addEventListener('input', () => { d.header[key] = inp.value; convQueuePreview(); });
+      wrap.append(el('span', 'small text-secondary', label), inp);
+      grid.append(wrap);
+    });
+    const area = (label, key, rows, hint) => {
+      const wrap = el('label', 'd-block mt-2');
+      const t = el('textarea', 'form-control report-editor');
+      t.rows = rows;
+      t.value = d[key] || '';
+      t.addEventListener('input', () => { d[key] = t.value; convQueuePreview(); });
+      wrap.append(el('span', 'small fw-bold', label), hint ? el('span', 'small text-secondary ms-2', hint) : '', t);
+      return wrap;
+    };
+    form.append(el('div', 'small fw-bold mb-1', 'หัวบันทึก'), grid,
+      area('เนื้อหา', 'body', 16, 'เว้นบรรทัดว่างระหว่างย่อหน้า · หัวข้อ 1. / 1.1 / 1.1.1 / 1) ระบบจัดเยื้องให้'),
+      area('ลงท้าย / ลงชื่อ', 'closing', 7, '"จึงเรียนมา..." แล้วบรรทัดลงชื่อ บรรทัดละ 1 รายการ'));
+    const preview = el('div', 'a4-wrap conv-preview');
+    preview.id = 'convPreview';
+    return [tools, form, el('div', 'small fw-bold mt-4 mb-2', 'ตัวอย่างกระดาษ (ตรงกับไฟล์ Word)'), preview];
+  }
+
+  // หนังสือภายนอก: แก้ในหน้ากระดาษ A4 (ตัวแก้เดียวกับหน้าเอกสารที่ร่าง)
+  function convExternalView() {
+    const box = el('div', 'conv-ext');
+    const tools = docBar({ save: () => convSave(false), saveLabel: Conv.savedId ? 'บันทึก' : 'บันทึกเก็บไว้',
+      exports: { word: convDownloadExternal, pdf: convPdf, copy: convCopy },
+      digits: { value: Conv.extDigits, options: [['thai', 'ไทย'], ['arabic', 'อารบิก'], ['keep', 'ตามที่พิมพ์']], onChange: v => { Conv.extDigits = v; renderConverter(); } },
+      more: [['fa-spell-check', 'ตรวจหลักการเขียนหนังสือราชการ', () => cmdGovdocCheck('external', Conv.ext)],
+        ['fa-id-card', 'ใช้หัวหนังสือที่จำไว้', () => {
+          const h = cmdHead();
+          Object.assign(Conv.ext, { no: Conv.ext.no || h.no, office: h.office, signName: h.signName, signPos: h.signPos, owner: h.owner });
+          renderConverter();
+        }],
+        ['fa-bookmark', 'จำหัวหนังสือนี้ (ใช้ฉบับต่อไป)', () => { cmdSaveHead(Conv.ext); Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1400, showConfirmButton: false, title: 'จำหัวหนังสือ / ผู้ลงนามแล้ว' }); }]]
+        .concat(convMoreCommon()) });
+    box.append(tools, el('div', 'small text-secondary mb-2', 'คลิกข้อความในหน้ากระดาษเพื่อแก้ · ชี้ที่ย่อหน้าเพื่อเพิ่มย่อหน้า/ข้อย่อย/ลบ · ไฟล์ Word จัดรูปแบบหนังสือภายนอกตามระเบียบงานสารบรรณ (ครุฑ 3 ซม. TH SarabunPSK 16)'),
+      cmdSheet({ data: Conv.ext, digits: Conv.extDigits }));
+    return box;
+  }
+
+  function convReset() {
+    if (Conv.type === 'template') Conv.type = 'internal';
+    Conv.tpl = null;
+    Conv.entryOpen = false;
+    Conv.savedId = '';
+    Conv.savedFile = false;
+    Conv.endorse = [];
+    Conv.orig = null;
+    Conv.doc = null;
+    Conv.ext = null;
+    Conv.note = '';
+    renderConverter();
+  }
+
+  function convQueuePreview() {
+    clearTimeout(Conv.timer);
+    Conv.timer = setTimeout(convPreview, 400);
+  }
+
+  const convThai = t => String(t).replace(/[0-9]/g, n => String.fromCharCode(0x0E50 + Number(n)));
+  const convArabic = t => String(t).replace(/[๐-๙]/g, n => String(n.charCodeAt(0) - 0x0E50));
+
+  // ใช้ตัววาดกระดาษ A4 เดียวกับหน้าออกรายงาน (คัดลอกโหนดเพื่อตัดการแตะแก้หัวข้อของหน้าออกรายงาน)
+  function convPreview() {
+    const host = document.getElementById('convPreview');
+    if (!host || !Conv.doc) return;
+    const d = Conv.doc;
+    const h = d.header;
+    const lay = t => (d.digits === 'keep' ? t : convArabic(t));
+    cmdMemoFoldRefs(d);
+    const head = ['ส่วนราชการ ' + (h.department || ''), 'ที่ ' + (h.docNumber || '') + ' วันที่ ' + (h.date || ''), 'เรื่อง ' + (h.subject || ''), 'เรียน ' + (h.to || '')];
+    const sec = (key, content) => ({ key: key, title: '', content: lay(content), humanEdited: true, source: '', updatedBy: '' });
+    const paper = renderA4Paper({ sections: [sec('header', head.join('\n')), sec('body', d.body || ''), sec('closing', d.closing || '')] }).cloneNode(true);
+    paper.querySelectorAll('.report-badge').forEach(b => b.remove());
+    paper.querySelectorAll('.report-section').forEach(s => { s.removeAttribute('role'); s.removeAttribute('tabindex'); s.classList.remove('report-section'); });
+    // หัวข้อระดับ 1 ที่สั้น (เช่น "1. เรื่องเดิม") ตัวหนา เหมือนไฟล์ Word
+    paper.querySelectorAll('p.a4-body').forEach(p => {
+      const n = p.querySelector('.a4-num');
+      if (n && /^\d+\.$/.test(n.textContent) && p.textContent.length <= 66) p.classList.add('a4-section-title');
+    });
+    if (d.digits === 'thai') {
+      const walker = document.createTreeWalker(paper, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) node.nodeValue = convThai(node.nodeValue);
+    }
+    host.replaceChildren(paper);
+  }
+
+  async function convDownload() {
+    const d = Conv.doc;
+    if (!d || !String(d.body || '').trim()) return Swal.fire({ icon: 'warning', title: 'ยังไม่มีเนื้อหา' });
+    showLoader(true);
+    try {
+      const result = await callApi('apiConvertBuildDocx', { header: d.header, body: d.body, closing: d.closing, digits: d.digits, fileName: Conv.fileName, endorse: Conv.endorse || [] });
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'สร้างไฟล์ไม่สำเร็จ');
+      downloadBase64(result.base64, result.mimeType, result.fileName);
+      convSave(true);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function convDownloadExternal() {
+    const x = Conv.ext;
+    if (!x || !x.body.some(b => String(b.text || '').trim())) return Swal.fire({ icon: 'warning', title: 'ยังไม่มีเนื้อหาหนังสือ' });
+    showLoader(true);
+    try {
+      const result = await callApi('apiConvertBuildExternalDocx', { data: Object.assign({}, x, { endorse: Conv.endorse || [] }), digits: Conv.extDigits, fileName: Conv.fileName });
+      showLoader(false);
+      if (!result || !result.success) return showApiError(result, 'สร้างไฟล์ไม่สำเร็จ');
+      downloadBase64(result.base64, result.mimeType, result.fileName);
+      convSave(true);
+    } catch (error) {
+      showError(error);
+    }
+  }
+</script>

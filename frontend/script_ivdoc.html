@@ -1,0 +1,698 @@
+<script>
+  /* ================= กรอกคำให้การแบบเอกสาร (รอบ 58) =================
+     แสดงแบบพิมพ์ ส 56-4 / ส 56-5 เหมือนหน้ากระดาษที่จะพิมพ์ · จุดที่ต้องเติม = ช่องเส้นประในบรรทัด (กดพิมพ์ได้ทันที)
+     - ข้อความของแบบพิมพ์ (ป้าย/ข้อความในเนื้อ) แก้ได้: กด "แก้ข้อความแบบฟอร์ม" → แก้ → "ยืนยันแก้ไขเทมเพลต" เลือก เฉพาะครั้งนี้ (data.tpl) / ตลอดไป (ค่าของผู้ใช้)
+       รีเซ็ตกลับเป็นข้อความเดิมได้เสมอ · Word ใช้ข้อความเดียวกัน (testimonytext.js)
+     - ช่องที่ AI กรอกล่วงหน้าจากเหตุการณ์/เอกสาร = พื้นเหลืองอ่อนจนกว่าจะแก้ (ตรวจทานก่อนพิมพ์)
+     - ยังสลับไปแบบช่องกรอกเดิมได้ (ivFormFields) */
+  const IvDoc = { tpl: null, edit: false, draft: {}, ai: new Set() };
+  const IV_THAI_MONTHS = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+
+  // เลขไทย ⇄ อารบิก (รอบ 58.2): ค่าเริ่ม = เลขไทยตามแบบพิมพ์ · เลือกแล้วแปลงข้อมูลทั้งฉบับ ทั้งหน้าเว็บและ Word ตรงกัน
+  const IV_TH_DIGITS = '๐๑๒๓๔๕๖๗๘๙';
+  function ivDigitText(v, mode) {
+    const s = String(v == null ? '' : v);
+    return mode === 'arabic' ? s.replace(/[๐-๙]/g, c => String(IV_TH_DIGITS.indexOf(c))) : s.replace(/[0-9]/g, c => IV_TH_DIGITS[c]);
+  }
+  function ivDigitMode() { const d = Iv.rec && Iv.rec.data; return d && d.digits === 'arabic' ? 'arabic' : 'thai'; }
+  // แปลงทุกข้อความในคำให้การ (ยกเว้นรหัสฐานความผิด/คำถามแนะนำ/ฎีกา)
+  function ivApplyDigits(D, mode) {
+    const skip = { topicIds: 1, digits: 1, tailored: 1, rulings: 1, brief: 1 };
+    const walk = (o, top) => {
+      Object.keys(o).forEach(k => {
+        if (top && skip[k]) return;
+        const v = o[k];
+        if (typeof v === 'string') o[k] = ivDigitText(v, mode);
+        else if (v && typeof v === 'object') walk(v, false);
+      });
+    };
+    walk(D, true);
+  }
+
+  async function ivEnsureTpl() {
+    if (IvDoc.tpl) return;
+    try { const res = await callApi('apiTestimonyTemplate'); if (res && res.success) IvDoc.tpl = { labels: res.labels, texts: res.texts, mine: res.mine || {}, garuda: res.garuda || '' }; } catch (e) { /* ใช้ข้อความในหน้าจอแทน */ }
+  }
+  function ivDocView() { try { return localStorage.getItem('iv_view') === 'fields' ? 'fields' : 'doc'; } catch (e) { return 'doc'; } }
+  function ivSetDocView(v) { try { localStorage.setItem('iv_view', v); } catch (e) { /* ไม่มี storage */ } ivRenderWork(); }
+
+  // ข้อความเดิมของแบบพิมพ์
+  function ivTplDefault(key) {
+    const T = IvDoc.tpl;
+    if (!T) return key.replace(/#\d+$/, '').replace(/^@/, '');
+    if (key.charAt(0) === '@') return ((T.texts[Iv.rec.kind] || T.texts.witness)[key]) || '';
+    const l = T.labels.find(x => x.key === key);
+    return l ? l.text : key.replace(/#\d+$/, '');
+  }
+  // ข้อความที่ใช้: เฉพาะครั้งนี้ → ตลอดไป → เดิม
+  function ivTx(key) {
+    const own = (Iv.rec.data.tpl || {})[key];
+    if (own) return own;
+    const mine = IvDoc.tpl && IvDoc.tpl.mine[key];
+    return mine || ivTplDefault(key);
+  }
+  function ivTplCustom(key) { return !!((Iv.rec.data.tpl || {})[key] || (IvDoc.tpl && IvDoc.tpl.mine[key])); }
+
+  // ข้อมูลเดิมที่เคยเก็บเป็นช่องกรอก (คำถามแรก/ท้ายคำให้การ/สิทธิ) → ข้อความแบบฟอร์มเฉพาะครั้งนี้
+  function ivDocMigrate(D) {
+    D.tpl = D.tpl && typeof D.tpl === 'object' ? D.tpl : {};
+    [['introQ', '@introQ'], ['closing', '@closing'], ['rights', '@rights']].forEach(([f, k]) => { if (D[f]) { if (!D.tpl[k]) D.tpl[k] = D[f]; D[f] = ''; } });
+  }
+
+  // AI กรอกล่วงหน้า: เติมเฉพาะช่องที่ยังว่าง · จำช่องที่ AI เติมไว้เพื่อไฮไลต์
+  function ivApplyPrefill(form) {
+    if (!form || !Iv.rec) return 0;
+    const D = Iv.rec.data;
+    D.person = D.person || {};
+    let n = 0;
+    Object.keys(form.person || {}).forEach(k => { if (!D.person[k] && form.person[k]) { D.person[k] = form.person[k]; IvDoc.ai.add('person.' + k); n++; } });
+    ['accuser', 'suspect', 'station', 'khet', 'province', 'at', 'relation', 'facts', 'charge', 'intro'].forEach(k => { if (!D[k] && form[k]) { D[k] = form[k]; IvDoc.ai.add(k); n++; } });
+    D.qa = Array.isArray(D.qa) ? D.qa : [];
+    (form.qa || []).forEach(r => {
+      if (!r.q) return;
+      // ข้อที่คล้ายของเดิม: ยังไม่มีคำตอบ = เติมคำตอบ · มีแล้ว = ไม่เพิ่มซ้ำ · ข้อใหม่ = ต่อท้าย
+      const at = ivFindQ(r.q);
+      if (at !== -1) { if (ivUnanswered(D.qa[at]) && r.a) { D.qa[at].a = ivNormAnswer(r.a); IvDoc.ai.add('qa.' + at + '.a'); n++; } return; }
+      D.qa.push({ q: r.q, a: ivNormAnswer(r.a) });
+      const i = D.qa.length - 1;
+      IvDoc.ai.add('qa.' + i + '.q');
+      IvDoc.ai.add('qa.' + i + '.a');
+      n++;
+    });
+    return n;
+  }
+
+  /* ---------- ส่วนประกอบหน้ากระดาษ ---------- */
+  // ข้อความของแบบพิมพ์ (แก้ได้ในโหมดแก้ข้อความแบบฟอร์ม)
+  function ivL(key, cls) {
+    const s = el('span', 'iv-lbl' + (cls ? ' ' + cls : '') + (ivTplCustom(key) ? ' is-custom' : ''));
+    s.dataset.key = key;
+    s.textContent = key in IvDoc.draft ? IvDoc.draft[key] : IvDoc.edit ? ivTx(key) : ivDigitText(ivTx(key), ivDigitMode());
+    if (IvDoc.edit) {
+      s.contentEditable = 'true';
+      s.spellcheck = false;
+      s.title = 'แก้ข้อความของแบบฟอร์ม';
+      s.addEventListener('input', () => { IvDoc.draft[key] = s.innerText.replace(/ /g, ' '); });
+    } else if (ivTplCustom(key)) s.title = 'ข้อความที่แก้ไว้ (ข้อความเดิม: ' + ivTplDefault(key) + ')';
+    return s;
+  }
+  // ช่องเติมคำในบรรทัด (กว้างตามข้อความ) · path ใช้จำช่องที่ AI เติม และซิงก์ช่องที่ผูกค่าเดียวกัน
+  function ivB(obj, key, path, opts) {
+    const o = opts || {};
+    const inp = el('input', 'iv-blank' + (o.grow ? ' is-grow' : '') + (IvDoc.ai.has(path) ? ' is-ai' : ''));
+    inp.type = 'text';
+    inp.value = obj[key] || '';
+    inp.placeholder = o.ph || '..................';
+    inp.dataset.bind = path;
+    inp.setAttribute('aria-label', o.label || key);
+    // กว้างตามข้อความ (field-sizing: content) · ขั้นต่ำตามชนิดช่อง
+    inp.style.minWidth = Math.round((o.min || 8) * 0.55 * 10) / 10 + 'em';
+    const fit = () => { inp.size = Math.max(4, Math.ceil((inp.value || inp.placeholder).length * 0.8) + 1); };
+    fit();
+    if (IvDoc.ai.has(path)) inp.title = 'AI กรอกจากเหตุการณ์/เอกสาร — ตรวจทาน';
+    if (IvDoc.edit) inp.readOnly = true;
+    inp.addEventListener('change', () => { const v = ivDigitText(inp.value, ivDigitMode()); if (v !== inp.value) { inp.value = v; obj[key] = v; } });
+    inp.addEventListener('input', () => {
+      obj[key] = inp.value;
+      fit();
+      IvDoc.ai.delete(path);
+      inp.classList.remove('is-ai');
+      document.querySelectorAll('.iv-paper [data-bind="' + path + '"]').forEach(x => { if (x !== inp) { x.value = inp.value; if (x.size) x.size = inp.size; } });
+      ivMarkDirty();
+    });
+    return inp;
+  }
+  // คำตอบ (รอบ 61): บรรทัดเดี่ยวรวมเป็นย่อหน้าเดียว · บรรทัดว่าง = ย่อหน้าใหม่ · ย่อหน้ายาวเกิน ~900 อักษรแบ่งที่ช่องว่างใกล้ 650 อักษร
+  function ivNormAnswer(v) {
+    const out = [];
+    String(v || '').replace(/\r/g, '').split(/\n\s*\n/).map(p => p.replace(/\s*\n\s*/g, ' ').replace(/[ \t]{2,}/g, ' ').trim()).filter(Boolean).forEach(p => {
+      let rest = p;
+      while (rest.replace(/[ัิ-ฺ็-๎]/g, '').length > 900) {
+        let cut = rest.indexOf(' ', 650);
+        if (cut === -1 || cut > 1000) cut = rest.lastIndexOf(' ', 900);
+        if (cut <= 0) break;
+        out.push(rest.slice(0, cut).trim());
+        rest = rest.slice(cut).trim();
+      }
+      if (rest) out.push(rest);
+    });
+    return out.join('\n\n');
+  }
+  // แสดงในช่อง: ย่อหน้าใหม่ขึ้นบรรทัดและเยื้องด้วยช่องว่าง 3 em (≈ 1.25 ซม. เหมือนไฟล์ Word) · เก็บจริงเป็นบรรทัดว่างคั่น
+  const IV_PARA_INDENT = '   ';
+  function ivAnsToDisplay(v) { return String(v || '').split(/\n\s*\n/).map(p => p.replace(/\s*\n\s*/g, ' ')).join('\n' + IV_PARA_INDENT); }
+  function ivAnsFromDisplay(v) { return String(v || '').split('\n').map(l => l.replace(/^[ \s]+/, '').trim()).join('\n\n'); }
+
+  // ช่องข้อความยาว (ถาม/ตอบ/ข้อเท็จจริง) — ขยายตามข้อความ
+  function ivA(obj, key, path, ph) {
+    const ta = el('textarea', 'iv-blank-area' + (IvDoc.ai.has(path) ? ' is-ai' : ''));
+    const para = /\.a$|^intro$|^facts$/.test(path);   // คำตอบ/เรื่องเล่า = ย่อหน้าแบบ Word
+    ta.rows = 1;
+    ta.value = para ? ivAnsToDisplay(obj[key]) : obj[key] || '';
+    ta.placeholder = ph || '........................................................................';
+    ta.dataset.bind = path;
+    ta.setAttribute('aria-label', ph || key);
+    if (IvDoc.ai.has(path)) ta.title = 'AI กรอกจากเหตุการณ์/เอกสาร — ตรวจทาน';
+    if (IvDoc.edit) ta.readOnly = true;
+    // สูงเป็นจำนวนบรรทัดเต็มพอดีเส้นบรรทัด (ปัดตามความสูงบรรทัด ไม่ให้เหลือเศษจนดูเหมือนบรรทัดว่าง)
+    const grow = () => {
+      ta.style.height = 'auto';
+      const lh = parseFloat(getComputedStyle(ta).lineHeight) || 34;
+      ta.style.height = Math.max(1, Math.round((ta.scrollHeight - 2) / lh)) * lh + 'px';
+    };
+    ta.addEventListener('input', () => { obj[key] = para ? ivAnsFromDisplay(ta.value) : ta.value; grow(); IvDoc.ai.delete(path); ta.classList.remove('is-ai'); ivMarkDirty(); });
+    ta.addEventListener('change', () => {
+      if (para) {
+        obj[key] = ivNormAnswer(ivDigitText(ivAnsFromDisplay(ta.value), ivDigitMode()));
+        const shown = ivAnsToDisplay(obj[key]);
+        if (shown !== ta.value) { ta.value = shown; grow(); }
+        return;
+      }
+      const v = ivDigitText(ta.value, ivDigitMode());
+      if (v !== ta.value) { ta.value = v; obj[key] = v; }
+    });
+    requestAnimationFrame(grow);
+    return ta;
+  }
+  function ivLine(cls, ...kids) { const d = el('div', 'iv-line' + (cls ? ' ' + cls : '')); kids.forEach(k => d.append(typeof k === 'string' ? document.createTextNode(k) : k)); return d; }
+
+  // วันที่ (วัน เดือน พ.ศ.) ↔ data.date "19 ตุลาคม 2569"
+  function ivDateBlanks(D) {
+    // อ่านได้ทั้งเลขไทย/อารบิก · แสดงและเก็บตามโหมดตัวเลข
+    const mode = ivDigitMode();
+    const m = ivDigitText(D.date || '', 'arabic').match(/^\s*(\d{1,2})?\s*([ก-๏.]+)?\s*(\d{4})?/) || [];
+    const parts = { day: ivDigitText(m[1] || '', mode), month: m[2] || '', year: m[3] ? ivDigitText(m[3].slice(-2), mode) : '' };
+    const sync = () => { const y = ivDigitText(parts.year, 'arabic'); D.date = ivDigitText([ivDigitText(parts.day, 'arabic'), parts.month, y ? (y.length === 2 ? '25' + y : y) : ''].filter(Boolean).join(' '), mode); };
+    const day = ivB(parts, 'day', 'date.day', { min: 3, ph: '....', label: 'วันที่' });
+    const mon = ivB(parts, 'month', 'date.month', { min: 9, ph: '..............', label: 'เดือน', grow: true });
+    const yr = ivB(parts, 'year', 'date.year', { min: 3, ph: '....', label: 'พ.ศ. (2 หลักท้าย)' });
+    const dl = el('datalist');
+    dl.id = 'ivMonths';
+    IV_THAI_MONTHS.forEach(x => { const o = el('option'); o.value = x; dl.append(o); });
+    mon.setAttribute('list', 'ivMonths');
+    [day, mon, yr].forEach(x => x.addEventListener('input', sync));
+    return [day, mon, yr, dl];
+  }
+
+  /* ---------- แบ่งหน้าแบบ Word (รอบ 58.2) ----------
+     ใช้กติกาเดียวกับ testimonyform.js: หน้าแรกช่องตาราง 5 บรรทัด · หน้าต่อ 35 บรรทัด = เนื้อหา 31 + ลงชื่อ 2 + เว้น 2 · หน้าคี่บรรทัดแรก "ใบต่อคำให้การ"
+     วัดความสูงจริงของแต่ละข้อ (บรรทัดละ --lh) แล้วย้ายไปไว้ในแผ่นที่ถูกต้อง · ย้ายแล้วคืนเคอร์เซอร์ให้ช่องที่กำลังพิมพ์ */
+  const IV_PAGE = { cell: 5, lines: 35, sig: 2, buf: 2 };
+  function ivLayoutSheets(L) {
+    if (!L.cell.isConnected) return;
+    const act = document.activeElement;
+    const sel = act && act.tagName === 'TEXTAREA' ? [act.selectionStart, act.selectionEnd] : null;
+    const lh = parseFloat(getComputedStyle(L.cell).getPropertyValue('--lh')) || 34;
+    L.blocks.forEach(x => L.cell.append(x));
+    L.cell.append(L.closing);
+    const n = L.blocks.map(x => Math.max(1, Math.round(x.getBoundingClientRect().height / lh)));
+    L.sheets.replaceChildren();
+    let i = 0;
+    let used = 0;
+    while (i < L.blocks.length && used + n[i] <= IV_PAGE.cell) { used += n[i]; i++; }
+    const budget = IV_PAGE.lines - Math.max(IV_PAGE.sig, L.sigCount ? L.sigCount() : IV_PAGE.sig) - IV_PAGE.buf;
+    let page = 1;
+    let sheet = null;
+    let body = null;
+    let pused = 0;
+    let base = 0;
+    const open = () => {
+      page++;
+      sheet = el('section', 'iv-paper iv-sheet ' + (page % 2 ? 'is-odd' : 'is-even'));
+      sheet.setAttribute('aria-label', 'หน้า ' + page);
+      body = el('div', 'iv-sheet-body');
+      sheet.append(body);
+      pused = base = 0;
+      if (page % 2) { body.append(L.header((page - 1) / 2)); pused = base = 1; }
+      L.sheets.append(sheet);
+    };
+    const finish = last => {
+      if (last) { body.append(L.closing, ...L.sigLines(), el('div', 'iv-sheet-fill')); }
+      else { body.append(el('div', 'iv-sheet-fill'), ...L.sigLines(), el('div', 'iv-sheet-buf')); }
+      if (page % 2 === 0) sheet.append(L.foot());
+    };
+    for (; i < L.blocks.length; i++) {
+      if (!sheet) open();
+      if (pused + n[i] > budget && pused > base) { finish(false); open(); }
+      body.append(L.blocks[i]);
+      pused += n[i];
+    }
+    if (!sheet) open();
+    if (pused + 1 > budget) { finish(false); open(); }
+    finish(true);
+    if (act && act.isConnected && document.activeElement !== act) {
+      act.focus({ preventScroll: true });
+      if (sel) { try { act.setSelectionRange(sel[0], sel[1]); } catch (e) { /* ไม่ใช่ช่องข้อความ */ } }
+    }
+  }
+
+  /* ---------- รอบ 60: ผู้ร่วมฟัง · สอบปากคำเด็ก (ป.วิ.อ. ม.133 ทวิ · 134/1 · 134/2 · 134/3) · เปลี่ยนฐานะ ---------- */
+  const IV_ATTEND_ROLES = ['นักจิตวิทยา', 'นักสังคมสงเคราะห์', 'พนักงานอัยการ', 'บุคคลที่เด็กร้องขอ', 'ผู้ปกครอง', 'ทนายความ', 'ผู้ซึ่งผู้ให้ถ้อยคำไว้วางใจ', 'ล่าม', 'สหวิชาชีพ'];
+  function ivInvestigators(D) {
+    if (!Array.isArray(D.investigators) || !D.investigators.length) D.investigators = [{ name: D.before || '', pos: '' }];
+    return D.investigators;
+  }
+  function ivSyncBefore(D) {
+    const v = ivInvestigators(D)[0] || {};
+    D.before = [v.name, v.pos].filter(Boolean).join(' ');
+  }
+  function ivAgeNum(v) { return Number(ivDigitText(v || '', 'arabic').replace(/[^0-9]/g, '')) || 0; }
+  function ivIsChild(rec) {
+    const R = rec || Iv.rec;
+    const D = R.data;
+    if (D.childMode === 'on') return true;
+    if (D.childMode === 'off') return false;
+    const a = ivAgeNum((D.person || {}).age);
+    return a > 0 && a < 18;
+  }
+  function ivAttendText(D) { return (D.attendees || []).filter(a => a.name || a.role).map(a => (a.name || '..............................') + (a.role ? ' (' + a.role + ')' : '')).join(', '); }
+  // คำตอบเรื่องผู้ที่ไว้วางใจ จากรายชื่อผู้ร่วมฟัง
+  function ivTrustAnswer(D) {
+    const t = (D.attendees || []).filter(a => a.name && /ร้องขอ|ไว้วางใจ|ผู้ปกครอง|บิดา|มารดา|ญาติ|ทนาย/.test(a.role || ''));
+    return t.length ? 'ต้องการให้ ' + t.map(a => a.name + (a.role ? ' (' + a.role + ')' : '')).join(' และ ') + ' ร่วมฟังการสอบปากคำ' : '';
+  }
+  // ชุดถาม/ตอบสอบปากคำเด็กตามฐานะ (ข้อความแบบฟอร์ม แก้ได้ที่ "แก้ข้อความแบบฟอร์ม")
+  function ivChildPairs(kind) {
+    const D = Iv.rec.data;
+    const out = [];
+    if (kind === 'suspect') out.push({ sys: 'child-lawyer', q: ivTx('@childQLawyer'), a: '' });
+    out.push({ sys: 'child-rights', q: ivTx('@childQRights'), a: ivTx('@childARights') },
+      { sys: 'child-trust', q: ivTx('@childQTrust'), a: ivTrustAnswer(D) },
+      { sys: 'child-object', q: ivTx('@childQObject'), a: ivTx('@childAObject') });
+    return out;
+  }
+  // ใส่/ปรับ/เอาออก ชุดคำถามเด็กให้ตรงกับอายุและฐานะปัจจุบัน (ไว้ต้นคำให้การ) · คงคำตอบที่แก้เองของข้อเดิม · คืน true เมื่อมีการเปลี่ยน
+  function ivApplyChild() {
+    const D = Iv.rec.data;
+    D.qa = Array.isArray(D.qa) ? D.qa : [];
+    const before = JSON.stringify(D.qa.filter(r => /^child/.test(r.sys || '')));
+    const old = {};
+    D.qa.filter(r => /^child/.test(r.sys || '')).forEach(r => { old[r.sys] = r; });
+    D.qa = D.qa.filter(r => !/^child/.test(r.sys || ''));
+    if (ivIsChild()) {
+      const want = ivChildPairs(Iv.rec.kind).map(p => {
+        const o = old[p.sys];
+        if (!o) return p;
+        const auto = p.sys === 'child-trust' ? (/^\s*(ข้าฯ\s*)?(ต้องการให้[\s\S]*ร่วมฟังการสอบปากคำ)?\s*$/.test(o.a || '')) : false;
+        return { sys: p.sys, q: p.q, a: auto ? p.a : o.a };
+      });
+      // ไม่ใส่ข้อที่ถามซ้ำกับข้อที่มีอยู่แล้ว (เช่น ถามเรื่องทนาย/ผู้ไว้วางใจเองไว้แล้ว)
+      D.qa = want.filter(p => !D.qa.some(r => ivSimilarQ(r.q, p.q))).concat(D.qa);
+    }
+    return JSON.stringify(D.qa.filter(r => /^child/.test(r.sys || ''))) !== before;
+  }
+  // อายุ/ฐานะ/ผู้ร่วมฟังเปลี่ยน → ปรับชุดคำถามเด็ก
+  function ivRefreshChild(notify) {
+    const was = Iv.rec.data.qa.some(r => /^child/.test(r.sys || ''));
+    if (!ivApplyChild()) return false;
+    ivMarkDirty();
+    if (notify) {
+      const now = Iv.rec.data.qa.some(r => /^child/.test(r.sys || ''));
+      Swal.fire({ toast: true, position: 'top', icon: 'info', timer: 3200, showConfirmButton: false,
+        title: now && !was ? 'สอบปากคำเด็ก: เพิ่มคำถามตาม ป.วิ.อ. แล้ว — เพิ่มผู้ร่วมฟัง (นักจิตวิทยา/นักสังคมสงเคราะห์ บุคคลที่เด็กร้องขอ พนักงานอัยการ)' : now ? 'ปรับคำถามสอบปากคำเด็กตามฐานะแล้ว' : 'เอาคำถามสอบปากคำเด็กออกแล้ว' });
+    }
+    return true;
+  }
+  // เปลี่ยนฐานะ: แบบฟอร์ม/คำถามแนะนำ/ชุดคำถามเด็กเปลี่ยนตาม · ถาม/ตอบเดิมให้ AI ปรับถ้อยคำให้สอดคล้อง (ถ้าต้องการ)
+  async function ivSwitchKind(k) {
+    const R = Iv.rec;
+    if (!k || k === R.kind) return;
+    const from = R.kind;
+    R.kind = k;
+    R.data.title = String(R.data.title || '').replace(/^บันทึกคำให้การ(ของ)?(ผู้กล่าวหา|พยาน|ผู้ต้องหา|ผู้ให้ถ้อยคำ)?/, 'บันทึกคำให้การ' + (k === 'informant' ? 'ของ' : '') + IV_KIND[k]);
+    if (k === 'suspect' && R.data.relation === 'ไม่เกี่ยวข้อง สาบานตนแล้ว') R.data.relation = '';
+    if (k !== 'suspect' && !R.data.relation) R.data.relation = 'ไม่เกี่ยวข้อง สาบานตนแล้ว';
+    ivApplyChild();
+    ivMarkDirty();
+    Iv.group = 0;
+    ivRenderWork();
+    const own = R.data.qa.map((r, i) => ({ r, i })).filter(x => !/^child/.test(x.r.sys || '') && (x.r.q || '').trim());
+    if (!own.length && !String(R.data.intro || '').trim()) return;
+    const ok = await Swal.fire({ icon: 'question', title: 'เปลี่ยนเป็นคำให้การ' + IV_KIND[k] + 'แล้ว', text: 'ให้ AI ปรับถ้อยคำถาม/ตอบเดิม ' + own.length + ' ข้อ ให้สอดคล้องกับฐานะ' + IV_KIND[k] + 'หรือไม่ (ข้อเท็จจริงคงเดิม)',
+      showCancelButton: true, confirmButtonText: 'ให้ AI ปรับ', cancelButtonText: 'ไม่ต้อง' });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const list = own.map(x => ({ q: x.r.q, a: x.r.a }));
+      if (String(R.data.intro || '').trim()) list.push({ q: ivTx('@introQ'), a: R.data.intro });
+      const res = await callApi('apiInterviewAdaptKind', { kind: k, from, qa: list, brief: R.data.brief || '' });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'AI ปรับไม่สำเร็จ');
+      own.forEach((x, n) => { const y = res.qa[n]; if (y) { R.data.qa[x.i] = Object.assign({}, x.r, { q: y.q, a: y.a, _new: true }); IvDoc.ai.add('qa.' + x.i + '.a'); } });
+      if (String(R.data.intro || '').trim() && res.qa[own.length]) { R.data.intro = res.qa[own.length].a; IvDoc.ai.add('intro'); }
+      ivMarkDirty();
+      ivRenderWork();
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2200, showConfirmButton: false, title: res.message });
+    } catch (error) { showError(error); }
+  }
+
+  // แผงข้อมูลการสอบ (บนหน้าแบบฟอร์ม แก้ได้ตลอด): ฐานะ · ชื่อ · อายุ · ผู้สอบ · ผู้บันทึก · สอบแบบเด็ก · ผู้ร่วมฟัง
+  function ivDocInfo() {
+    const R = Iv.rec;
+    const D = R.data;
+    const P = D.person = D.person || {};
+    D.attendees = Array.isArray(D.attendees) ? D.attendees : [];
+    const box = el('section', 'iv-info');
+    const head = el('div', 'iv-info-h');
+    head.append(el('b', '', 'ข้อมูลการสอบปากคำ'), el('span', 'small text-secondary', 'แก้ได้ตลอด — ข้อมูลในแบบฟอร์มเปลี่ยนตาม'));
+    const kinds = el('div', 'iv-info-kinds');
+    Object.keys(IV_KIND).forEach(k => {
+      const b = el('button', 'iv-kindbtn is-sm' + (R.kind === k ? ' is-on' : ''), IV_KIND[k]);
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(R.kind === k));
+      b.addEventListener('click', () => ivSwitchKind(k));
+      kinds.append(b);
+    });
+    const inp = (obj, key, bind, ph, cls) => {
+      const i = el('input', 'form-control form-control-sm ' + (cls || ''));
+      i.value = obj[key] || '';
+      i.placeholder = ph;
+      i.setAttribute('aria-label', ph);
+      i.addEventListener('input', () => {
+        obj[key] = i.value;
+        ivMarkDirty();
+        document.querySelectorAll('.iv-paper [data-bind="' + bind + '"]').forEach(x => { x.value = i.value; x.dispatchEvent(new Event('input', { bubbles: true })); });
+      });
+      return i;
+    };
+    const lab = (t, n, cls) => { const w = el('label', 'iv-f ' + (cls || '')); w.append(el('span', '', t), n); return w; };
+    const age = inp(P, 'age', 'person.age', 'อายุ (ปี)', 'iv-info-age');
+    age.addEventListener('change', () => { P.age = ivDigitText(age.value, ivDigitMode()); if (ivRefreshChild(true)) ivRenderWork(); });
+    const invs = ivInvestigators(D);
+    const invBox = el('div', 'iv-invs');
+    invs.forEach((v, i) => {
+      const row = el('div', 'iv-inv-row');
+      const nm = inp(v, 'name', 'inv.' + i + '.name', 'ยศ ชื่อ สกุล ผู้สอบคนที่ ' + (i + 1));
+      const ps = inp(v, 'pos', 'inv.' + i + '.pos', 'ตำแหน่ง เช่น รอง สว.(สอบสวน) สน....');
+      [nm, ps].forEach(x => x.addEventListener('input', () => ivSyncBefore(D)));
+      const tool = (ic, tip, fn, dis) => { const b = el('button', 'cmd-tool'); b.type = 'button'; b.title = tip; b.setAttribute('aria-label', tip + ' คนที่ ' + (i + 1)); b.disabled = !!dis; b.append(el('i', 'fas ' + ic)); b.addEventListener('click', () => { fn(); ivSyncBefore(D); ivMarkDirty(); ivRenderWork(); }); return b; };
+      row.append(el('span', 'iv-inv-no', String(i + 1)), nm, ps,
+        tool('fa-arrow-up', 'เลื่อนขึ้น', () => invs.splice(i - 1, 0, invs.splice(i, 1)[0]), i === 0),
+        tool('fa-arrow-down', 'เลื่อนลง', () => invs.splice(i + 1, 0, invs.splice(i, 1)[0]), i === invs.length - 1),
+        tool('fa-xmark', 'เอาผู้สอบออก', () => { invs.splice(i, 1); if (!invs.length) invs.push({ name: '', pos: '' }); }, invs.length < 2));
+      invBox.append(row);
+    });
+    invBox.append(actionButton('btn-sm btn-outline-secondary align-self-start', 'fa-user-plus', 'เพิ่มผู้สอบ', () => { if (invs.length < 5) invs.push({ name: '', pos: '' }); ivMarkDirty(); ivRenderWork(); }));
+    const cm = el('select', 'form-select form-select-sm');
+    [['', 'ตามอายุ (ต่ำกว่า 18 ปี = แบบเด็ก)'], ['on', 'สอบแบบเด็ก/เยาวชนเสมอ'], ['off', 'ไม่ใช้แบบเด็ก']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; cm.append(o); });
+    cm.value = D.childMode || '';
+    cm.addEventListener('change', () => { D.childMode = cm.value; ivMarkDirty(); ivRefreshChild(true); ivRenderWork(); });
+    const grid = el('div', 'iv-fg');
+    grid.append(lab('ชื่อผู้ให้ถ้อยคำ', inp(P, 'name', 'person.name', 'ยศ ชื่อ สกุล'), 'is-w'), lab('อายุ', age),
+      lab('ผู้สอบ (ต่อหน้า) — เรียงตามลำดับในแบบฟอร์ม · ทุกคนลงชื่อ', invBox, 'is-w'), lab('ผู้บันทึก (ลงชื่อ สอบสวน/พิมพ์/อ่าน)', inp(D, 'recorder', 'recorder', 'ว่าง = ผู้สอบคนแรก'), 'is-w'),
+      lab('สอบปากคำเด็ก/เยาวชน', cm, 'is-w'));
+    const child = ivIsChild();
+    if (child) grid.append(el('div', 'iv-info-child', 'สอบปากคำเด็ก/เยาวชน: ถามแยกเป็นส่วนสัด · นักจิตวิทยาหรือนักสังคมสงเคราะห์ บุคคลที่เด็กร้องขอ และพนักงานอัยการร่วมอยู่ด้วย · บันทึกภาพและเสียง (ป.วิ.อ. ม.133 ทวิ' +
+      (R.kind === 'suspect' ? ' · ม.134/1 ทนายความ · ม.134/2 · ม.134/3 ผู้ที่ไว้วางใจ)' : ')') + ' — ตรวจกับตัวบทปัจจุบัน'));
+    // ผู้ร่วมฟัง
+    const att = el('div', 'iv-attend');
+    att.append(el('div', 'iv-attend-h', 'ผู้ร่วมฟังการสอบปากคำ (สหวิชาชีพ / ผู้ที่ไว้วางใจ / ทนายความ / ล่าม) — ลงชื่อท้ายคำให้การ'));
+    const dl = el('datalist');
+    dl.id = 'ivAttendRoles';
+    IV_ATTEND_ROLES.forEach(r => { const o = el('option'); o.value = r; dl.append(o); });
+    att.append(dl);
+    const changed = () => { ivMarkDirty(); if (ivIsChild()) ivApplyChild(); };
+    D.attendees.forEach((a, i) => {
+      const row = el('div', 'iv-attend-row');
+      const role = el('input', 'form-control form-control-sm');
+      role.value = a.role || '';
+      role.placeholder = 'ฐานะ เช่น นักจิตวิทยา';
+      role.setAttribute('list', 'ivAttendRoles');
+      role.setAttribute('aria-label', 'ฐานะผู้ร่วมฟังคนที่ ' + (i + 1));
+      role.addEventListener('input', () => { a.role = role.value; changed(); });
+      const name = el('input', 'form-control form-control-sm');
+      name.value = a.name || '';
+      name.placeholder = 'ยศ ชื่อ สกุล';
+      name.setAttribute('aria-label', 'ชื่อผู้ร่วมฟังคนที่ ' + (i + 1));
+      name.addEventListener('input', () => { a.name = name.value; changed(); });
+      [role, name].forEach(x => x.addEventListener('change', () => ivRenderWork()));
+      const x = el('button', 'cmd-tool');
+      x.type = 'button';
+      x.title = 'เอาผู้ร่วมฟังคนนี้ออก';
+      x.setAttribute('aria-label', x.title);
+      x.append(el('i', 'fas fa-xmark'));
+      x.addEventListener('click', () => { D.attendees.splice(i, 1); changed(); ivRenderWork(); });
+      row.append(role, name, x);
+      att.append(row);
+    });
+    const acts = el('div', 'd-flex flex-wrap gap-2 mt-1');
+    acts.append(actionButton('btn-sm btn-outline-secondary', 'fa-user-plus', 'เพิ่มผู้ร่วมฟัง', () => { if (D.attendees.length >= 8) return; D.attendees.push({ name: '', role: '' }); changed(); ivRenderWork(); }));
+    if (child || D.attendees.length === 0) acts.append(actionButton('btn-sm btn-outline-secondary', 'fa-people-group', 'เพิ่มชุดสหวิชาชีพ (ม.133 ทวิ)', () => {
+      [['นักจิตวิทยา', ''], [R.kind === 'suspect' ? 'บุคคลที่ผู้ต้องหาร้องขอ' : 'บุคคลที่เด็กร้องขอ', ''], ['พนักงานอัยการ', '']].forEach(([role]) => {
+        if (D.attendees.length < 8 && !D.attendees.some(a => a.role === role)) D.attendees.push({ name: '', role });
+      });
+      changed();
+      ivRenderWork();
+    }));
+    att.append(acts);
+    box.append(head, kinds, grid, att);
+    return box;
+  }
+
+  /* ---------- หน้ากระดาษ ---------- */
+  function ivDocForm() {
+    const R = Iv.rec;
+    const D = R.data;
+    D.person = D.person || {};
+    D.qa = Array.isArray(D.qa) ? D.qa : [];
+    ivDocMigrate(D);
+    const P = D.person;
+    const suspect = R.kind === 'suspect';
+    const wrap = el('div', 'iv-docwrap');
+    wrap.append(ivDocToolbar(), ivDocInfo());
+    const paper = el('div', 'iv-paper' + (IvDoc.edit ? ' is-tpl' : ''));
+    const [day, mon, yr, dl] = ivDateBlanks(D);
+    const G = { grow: true };
+    const invs0 = ivInvestigators(D);
+    const b = (k) => ivL(k, 'is-b');
+    const row = (...kids) => ivLine('iv-p-row', ...kids);
+    // คอลัมน์ซ้าย (หน้าแรก): คำให้การของ ชื่อ · เป็น ฐานะ · รหัสแบบพิมพ์ — ตามแบบ ส 56-4/56-5
+    const side = el('aside', 'iv-p-side');
+    const splitName = n => { const m = String(n || '').trim().match(/^((?:[ก-๙]+\.)+)\s*(.*)$/); return m ? [m[1], m[2]] : ['', String(n || '').trim()]; };
+    const sideRank = el('span', 'iv-p-siderank');
+    const sideName = el('div', 'iv-p-sidev');
+    const drawSide = () => { const sp = splitName(P.name); sideRank.textContent = sp[0]; sideName.textContent = sp[1]; };
+    drawSide();
+    const sideRole = el('div', 'iv-p-siderole');
+    sideRole.append(b('เป็น#1'), ivL('@roleAs', 'iv-p-sidev'));
+    const sideHead = el('div', 'iv-p-sidehead');
+    sideHead.append(b('คำให้การของ#1'), sideRank);
+    side.append(sideHead, sideName, sideRole, el('div', 'iv-p-code', suspect ? '(ส ๕๖ - ๕)' : '(ส ๕๖ - ๔)'));
+    const main = el('div', 'iv-p-main');
+    const head = el('div', 'iv-p-head');
+    if (IvDoc.tpl && IvDoc.tpl.garuda) { const img = el('img', 'iv-p-garuda'); img.src = IvDoc.tpl.garuda; img.alt = 'ตราครุฑ'; head.append(img); }
+    head.append(ivL('สำนักงานตำรวจแห่งชาติ#1', 'iv-p-org'), ivL('@formTitle', 'iv-p-title'));
+    // คดีระหว่าง { ผู้กล่าวหา / ผู้ต้องหา
+    const between = el('div', 'iv-p-case');
+    const lines = el('div', 'iv-p-case-l');
+    lines.append(row(ivB(D, 'accuser', 'accuser', G), b('ผู้กล่าวหา#1')), row(ivB(D, 'suspect', 'suspect', G), b('ผู้ต้องหา#1')));
+    between.append(b('คดีระหว่าง#1'), el('span', 'iv-p-brace', '{'), lines);
+    main.append(head,
+      row(b('สถานีตำรวจ#1'), ivB(D, 'station', 'station', G), b('เขต#1'), ivB(D, 'khet', 'khet', G), b('จังหวัด#1'), ivB(D, 'province', 'province', G)),
+      ivLine('iv-p-row is-date', b('วันที่#1'), day, b('เดือน#1'), mon, el('b', 'iv-p-be', 'พ.ศ. ๒๕'), yr, dl),
+      between,
+      row(b('ต่อหน้า#1'), ivB(invs0[0], 'name', 'inv.0.name', { grow: true, ph: 'ยศ ชื่อ สกุล', label: 'ผู้สอบคนแรก' }), ivB(invs0[0], 'pos', 'inv.0.pos', { grow: true, ph: 'ตำแหน่ง', label: 'ตำแหน่งผู้สอบคนแรก' })),
+      invs0[1] ? ivLine('iv-p-row is-before2', ivB(invs0[1], 'name', 'inv.1.name', { grow: true, ph: 'ยศ ชื่อ สกุล', label: 'ผู้สอบคนที่ 2' }), ivB(invs0[1], 'pos', 'inv.1.pos', { grow: true, ph: 'ตำแหน่ง', label: 'ตำแหน่งผู้สอบคนที่ 2' }),
+        invs0.length > 2 ? el('span', 'iv-p-more', ', ' + invs0.slice(2).map(v => [v.name, v.pos].filter(Boolean).join(' ')).join(', ')) : '')
+        : (() => { const r = el('div', 'iv-p-rule is-add'); const a = el('button', 'iv-p-addinv iv-noprint', '+ เพิ่มผู้สอบ (ต่อหน้ามากกว่า 1 คน)'); a.type = 'button'; a.addEventListener('click', () => { invs0.push({ name: '', pos: '' }); ivMarkDirty(); ivRenderWork(); }); r.append(a); return r; })(),
+      row(b('สอบสวนที่#1'), ivB(D, 'at', 'at', G)),
+      row(b('ชื่อ#1'), ivB(P, 'name', 'person.name', { grow: true, min: 22 }), b('อายุ#1'), ivB(P, 'age', 'person.age', { min: 5, ph: '......' }), b('ปี#1')),
+      row(b('เชื้อชาติ#1'), ivB(P, 'race', 'person.race', G), b('สัญชาติ#1'), ivB(P, 'nationality', 'person.nationality', G), b('ศาสนา#1'), ivB(P, 'religion', 'person.religion', G)),
+      ivLine('iv-p-occ', ivL('อาชีพ#1'), ' ', ivL('มีเบี้ยหวัด,#1')),
+      row(ivB(P, 'occupation', 'person.occupation', { grow: true, label: 'อาชีพ' })),
+      row(b('อยู่บ้านเลขที่#1'), ivB(P, 'houseNo', 'person.houseNo', G), b('หมู่ที่#1'), ivB(P, 'moo', 'person.moo', G), b('แขวง/ตำบล#1'), ivB(P, 'tambon', 'person.tambon', G)),
+      row(b('เขต/อำเภอ#1'), ivB(P, 'amphoe', 'person.amphoe', G), b('จังหวัด#2'), ivB(P, 'changwat', 'person.changwat', G)),
+      row(b('ชื่อผู้ใหญ่บ้าน#1'), ivB(P, 'headman', 'person.headman', G), b('ชื่อกำนัน#1'), ivB(P, 'kamnan', 'person.kamnan', G)),
+      row(b('ชื่อบิดา#1'), ivB(P, 'father', 'person.father', G), b('ชื่อมารดา#1'), ivB(P, 'mother', 'person.mother', G)),
+      suspect ? row(b('@lblRelation'), ivB(P, 'phone', 'person.phone', G)) : row(b('@lblRelation'), ivB(D, 'relation', 'relation', G)),
+      suspect ? row(b('@lblSwear'), ivB(P, 'idNo', 'person.idNo', G)) : row(b('@lblSwear'), el('span', 'iv-p-swear', '.-')));
+    paper.append(side, main);
+    const body = el('div', 'iv-paper-body');
+    if (suspect) {
+      body.append(ivLine('is-para', 'เกิดแขวง/ตำบล', ivB(P, 'birthTambon', 'person.birthTambon'), 'เขต/อำเภอ', ivB(P, 'birthAmphoe', 'person.birthAmphoe'), 'จังหวัด', ivB(P, 'birthChangwat', 'person.birthChangwat')),
+        ivLine('is-para', 'บัตรประจำตัวประชาชน ออกเมื่อ', ivB(P, 'idIssued', 'person.idIssued'), 'หมดอายุ', ivB(P, 'idExpire', 'person.idExpire'), 'ออกให้ ณ', ivB(P, 'idIssuer', 'person.idIssuer', { min: 14 })),
+        ivLine('is-para', ivL('@factsLead')), ivA(D, 'facts', 'facts', 'ข้อเท็จจริงเกี่ยวกับการกระทำที่กล่าวหา'),
+        ivLine('is-para', ivL('@chargeLead'), ivB(D, 'charge', 'charge', { min: 24 }), ivL('@chargeTail')),
+        ivLine('is-para', ivL('@rightsLead'), ' ', ivL('@rights')),
+        ivLine('is-para', ivL('@consent')));
+    }
+    // ถาม/ตอบ — แบ่งหน้าแบบ Word (รอบ 58.2): หน้าแรก ≈ 5 บรรทัดในช่องตาราง · หน้าต่อแผ่นละ 35 บรรทัด ลงชื่อท้ายทุกหน้า · หน้าคี่ขึ้น "ใบต่อคำให้การ … แผ่นที่ n"
+    const blocks = [];
+    const childNow = ivIsChild();
+    const attendTxt = ivAttendText(D);
+    if (childNow || attendTxt) {
+      const note = el('div', 'iv-paper-pair is-note');
+      note.append(ivLine('is-para', ivL(childNow ? '@childNote' : '@attendNote'), ' ', el('span', 'iv-attend-txt', attendTxt ? (childNow ? 'ได้แก่ ' : '') + attendTxt : '')));
+      blocks.push(note);
+    }
+    const intro = el('div', 'iv-paper-pair is-intro');
+    intro.append(ivLine('is-q', ivL('@ask'), ivL('@introQ')), ivLine('is-a', ivL('@answer'), ivA(D, 'intro', 'intro', 'ข้าฯ ...')));
+    blocks.push(intro);
+    D.qa.forEach((r, i) => {
+      const box = el('div', 'iv-paper-pair' + (r._new ? ' is-new' : ''));
+      delete r._new;
+      const tools = el('span', 'iv-paper-tools');
+      [['fa-arrow-up', 'เลื่อนขึ้น', () => { if (i) { D.qa.splice(i - 1, 0, D.qa.splice(i, 1)[0]); ivMarkDirty(); ivRenderWork(); } }],
+        ['fa-plus', 'เพิ่มคำถามต่อจากข้อนี้', () => { D.qa.splice(i + 1, 0, { q: '', a: '' }); ivMarkDirty(); ivRenderWork(); }],
+        ['fa-trash', 'ลบข้อนี้', () => { D.qa.splice(i, 1); ivMarkDirty(); ivRenderWork(); }]].forEach(([ic, tip, fn]) => {
+        const bt = el('button', 'cmd-tool');
+        bt.type = 'button';
+        bt.title = tip;
+        bt.setAttribute('aria-label', tip + ' ข้อ ' + (i + 1));
+        bt.append(el('i', 'fas ' + ic));
+        bt.addEventListener('click', fn);
+        tools.append(bt);
+      });
+      box.append(tools, ivLine('is-q', ivL('@ask'), ivA(r, 'q', 'qa.' + i + '.q', 'คำถาม')), ivLine('is-a', ivL('@answer'), ivA(r, 'a', 'qa.' + i + '.a', 'ข้าฯ ...')));
+      blocks.push(box);
+    });
+    if (!D.qa.some(r => /โกรธ|เคือง|สาเหตุ.*(ขัดแย้ง|บาดหมาง)/.test(r.q || ''))) {
+      const last = el('div', 'iv-paper-pair is-fixed');
+      last.title = 'คำถามสุดท้ายของทุกคำให้การ (แก้ข้อความได้ที่ "แก้ข้อความแบบฟอร์ม")';
+      last.append(ivLine('is-q', ivL('@ask'), ivL('@lastQ')), ivLine('is-a', ivL('@answer'), ivL('@lastA')));
+      blocks.push(last);
+    }
+    // ลงชื่อตามไฟล์ตัวอย่าง: "ลงชื่อ <ยศ>" (เว้นที่เซ็น ไม่มีจุด) ฐานะ — ทุกหน้าตั้งแต่หน้า 2
+    const rankP = () => splitName(P.name)[0];
+    const recName = () => D.recorder || (invs0[0] && invs0[0].name) || D.before || '';
+    const rankR = () => splitName(recName())[0];
+    const sigRow = (roleKey, cls, rank) => { const s = el('div', 'iv-sig'); s.append(ivLine('', ivL('@sign'), el('span', 'iv-p-sigrank ' + cls, rank), el('span', 'iv-sig-gap'), ivL(roleKey))); return s; };
+    const thaiNo = v => ivDigitText(v, ivDigitMode());
+    const cell = el('div', 'iv-paper-qa iv-p-cell');
+    cell.id = 'ivQa';
+    body.append(cell);
+    main.append(body);
+    const sheets = el('div', 'iv-sheets');
+    const addBar = el('div', 'iv-addbar');
+    addBar.append(actionButton('btn-sm btn-outline-primary', 'fa-plus', 'เพิ่มคำถาม', () => { D.qa.push({ q: '', a: '' }); ivMarkDirty(); ivRenderWork(); }));
+    wrap.append(paper, sheets, addBar);
+    const L = {
+      cell, sheets, blocks, closing: ivLine('is-para is-closing', ivL('@closing')),
+      sigLines: () => {
+        const extra = (role, name) => { const s = el('div', 'iv-sig'); s.append(ivLine('', ivL('@sign'), el('span', 'iv-p-sigrank', splitName(name)[0]), el('span', 'iv-sig-gap'), role)); return s; };
+        const out = [sigRow('@roleAs', 'is-p', rankP()), sigRow('@sigRecorder', 'is-r', rankR())];
+        invs0.forEach(v => { if (String(v.name || '').trim() && String(v.name).trim() !== String(recName()).trim()) out.push(extra(ivL('@sigInvestigator'), v.name)); });
+        (D.attendees || []).filter(a => a.name || a.role).forEach(a => out.push(extra(el('span', '', a.role || ivTx('@attendSign')), a.name)));
+        return out;
+      },
+      sigCount: () => 2 + invs0.filter(v => String(v.name || '').trim() && String(v.name).trim() !== String(recName()).trim()).length + (D.attendees || []).filter(a => a.name || a.role).length,
+      header: n => ivLine('iv-sheet-head', el('b', '', 'ใบต่อคำให้การ'), el('span', 'iv-sheet-name', P.name || ''), el('span', '', ivTx('@roleAs')), el('span', '', 'แผ่นที่ ' + thaiNo(n))),
+      foot: () => el('div', 'iv-sheet-foot', '( แบบพิมพ์ตำรวจ ก.ค. ' + thaiNo(2556) + ' )')
+    };
+    blocks.forEach(x => cell.append(x));
+    requestAnimationFrame(() => ivLayoutSheets(L));
+    // พิมพ์จนจำนวนบรรทัดเปลี่ยน → จัดหน้าใหม่เมื่อออกจากช่อง
+    wrap.addEventListener('focusin', e => { if (e.target.tagName === 'TEXTAREA') e.target.dataset.h = e.target.offsetHeight; });
+    wrap.addEventListener('focusout', e => { if (e.target.tagName === 'TEXTAREA' && String(e.target.offsetHeight) !== e.target.dataset.h) ivLayoutSheets(L); });
+    wrap.addEventListener('change', e => { if (e.target.dataset && e.target.dataset.bind === 'person.age' && ivRefreshChild(true)) ivRenderWork(); });
+    wrap.addEventListener('input', e => {
+      const bind = e.target.dataset && e.target.dataset.bind;
+      if (bind === 'person.name') { wrap.querySelectorAll('.iv-p-sigrank.is-p').forEach(x => { x.textContent = rankP(); }); wrap.querySelectorAll('.iv-sheet-name').forEach(x => { x.textContent = P.name || ''; }); drawSide(); }
+      if (/^inv\./.test(bind || '')) { ivSyncBefore(D); wrap.querySelectorAll('.iv-p-sigrank.is-r').forEach(x => { x.textContent = rankR(); }); }
+    });
+    if ((D.rulings || []).length) {
+      const rl = el('div', 'iv-rulings');
+      rl.append(el('div', 'iv-sec-t', 'ฎีกา/ข้อกฎหมายที่ใช้ประกอบคำให้การนี้ (ไม่พิมพ์ใน Word)'));
+      D.rulings.forEach((x, i) => { const d = el('div', 'iv-law-i is-ruling'); d.append(document.createTextNode(x));
+        const rm = el('button', 'iv-mini', 'เอาออก'); rm.type = 'button'; rm.addEventListener('click', () => { D.rulings.splice(i, 1); ivMarkDirty(); ivRenderWork(); }); d.append(rm); rl.append(d); });
+      wrap.append(rl);
+    }
+    return wrap;
+  }
+
+  // แถบเหนือกระดาษ: สลับมุมมอง · ชื่อเอกสาร/ตัวเลข · แก้ข้อความแบบฟอร์ม · รีเซ็ต · ช่องที่ AI กรอก
+  function ivDocToolbar() {
+    const D = Iv.rec.data;
+    const bar = el('div', 'iv-doc-bar');
+    const sw = el('div', 'iv-viewsw');
+    [['doc', 'fa-file-lines', 'แบบเอกสาร'], ['fields', 'fa-table-list', 'แบบช่องกรอก']].forEach(([k, ic, t]) => {
+      const b = el('button', 'iv-viewsw-b' + (ivDocView() === k ? ' is-on' : ''));
+      b.type = 'button';
+      b.append(el('i', 'fas ' + ic), document.createTextNode(' ' + t));
+      b.addEventListener('click', () => ivSetDocView(k));
+      sw.append(b);
+    });
+    bar.append(sw);
+    if (ivDocView() !== 'doc') return bar;
+    const title = el('input', 'form-control form-control-sm iv-doc-title');
+    title.value = D.title || '';
+    title.placeholder = 'ชื่อเอกสาร (ชื่อไฟล์)';
+    title.setAttribute('aria-label', 'ชื่อเอกสาร');
+    title.addEventListener('input', () => { D.title = title.value; ivMarkDirty(); });
+    const ds = el('select', 'form-select form-select-sm iv-doc-digits');
+    ds.setAttribute('aria-label', 'ตัวเลขใน Word');
+    [['thai', 'เลขไทย'], ['arabic', 'เลขอารบิก']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; ds.append(o); });
+    ds.value = D.digits === 'arabic' ? 'arabic' : 'thai';
+    ds.setAttribute('aria-label', 'ตัวเลขในเอกสาร (หน้าเว็บและ Word)');
+    ds.title = 'เปลี่ยนแล้วแปลงตัวเลขทั้งฉบับ ทั้งหน้าเว็บและ Word';
+    ds.addEventListener('change', () => { D.digits = ds.value; ivApplyDigits(D, ds.value); ivMarkDirty(); ivRenderWork(); });
+    bar.append(title, ds);
+    if (IvDoc.edit) {
+      bar.append(el('span', 'iv-doc-tip', 'คลิกข้อความสีน้ำเงินในแบบฟอร์มเพื่อแก้'),
+        actionButton('btn-sm btn-primary fw-bold', 'fa-check', 'ยืนยันแก้ไขเทมเพลต', ivTplConfirm),
+        actionButton('btn-sm btn-outline-secondary', 'fa-xmark', 'ยกเลิก', () => { IvDoc.edit = false; IvDoc.draft = {}; ivRenderWork(); }));
+    } else {
+      bar.append(actionButton('btn-sm btn-outline-secondary', 'fa-pen-ruler', 'แก้ข้อความแบบฟอร์ม', () => { IvDoc.edit = true; IvDoc.draft = {}; ivRenderWork(); }));
+      if (Object.keys(D.tpl || {}).length || (IvDoc.tpl && Object.keys(IvDoc.tpl.mine).length)) bar.append(actionButton('btn-sm btn-outline-secondary', 'fa-rotate-left', 'รีเซ็ตข้อความเดิม', ivTplReset));
+    }
+    if (IvDoc.ai.size && !IvDoc.edit) {
+      const ai = el('button', 'iv-doc-ai');
+      ai.type = 'button';
+      ai.append(el('i', 'fas fa-wand-magic-sparkles'), document.createTextNode(' AI กรอกไว้ ' + IvDoc.ai.size + ' ช่อง — ตรวจทาน'));
+      ai.title = 'ช่องพื้นเหลือง = AI กรอกจากเหตุการณ์/เอกสาร · กดเพื่อไปช่องแรก · แก้ช่องใดแล้วไฮไลต์หายไป';
+      ai.addEventListener('click', () => { const f = document.querySelector('.iv-paper .is-ai'); if (f) { f.scrollIntoView({ block: 'center', behavior: 'smooth' }); f.focus(); } });
+      bar.append(ai);
+    }
+    return bar;
+  }
+
+  // ยืนยันการแก้ข้อความแบบฟอร์ม: เฉพาะครั้งนี้ / ตลอดไป
+  async function ivTplConfirm() {
+    const D = Iv.rec.data;
+    const changed = {};
+    Object.keys(IvDoc.draft).forEach(k => { const v = String(IvDoc.draft[k] || '').trim(); if (v !== ivTx(k)) changed[k] = v; });
+    if (!Object.keys(changed).length) { IvDoc.edit = false; IvDoc.draft = {}; return ivRenderWork(); }
+    const list = Object.keys(changed).map(k => '• ' + ivTplDefault(k).slice(0, 40) + ' → ' + (changed[k] || '(ข้อความเดิม)').slice(0, 60)).join('\n');
+    const r = await Swal.fire({ icon: 'question', title: 'ยืนยันแก้ไขเทมเพลต', html: '<div style="text-align:left;white-space:pre-wrap;font-size:.9rem">' + escapeHtml(list) + '</div>',
+      showDenyButton: true, showCancelButton: true, confirmButtonText: 'เฉพาะครั้งนี้', denyButtonText: 'ตลอดไป (คำให้การต่อ ๆ ไปด้วย)', cancelButtonText: 'กลับไปแก้ต่อ' });
+    if (r.isDismissed) return;
+    if (r.isConfirmed) {
+      Object.keys(changed).forEach(k => { const v = changed[k]; if (!v || v === ivTplDefault(k) && !(IvDoc.tpl && IvDoc.tpl.mine[k])) delete D.tpl[k]; else D.tpl[k] = v; });
+    } else {
+      showLoader(true);
+      try {
+        const set = {};
+        Object.keys(changed).forEach(k => { set[k] = changed[k] === ivTplDefault(k) ? '' : changed[k]; delete D.tpl[k]; });
+        const res = await callApi('apiSaveTestimonyTemplate', { set });
+        showLoader(false);
+        if (!res || !res.success) return showApiError(res, 'บันทึกข้อความแบบฟอร์มไม่สำเร็จ');
+        if (IvDoc.tpl) IvDoc.tpl.mine = res.mine || {};
+      } catch (error) { return showError(error); }
+    }
+    IvDoc.edit = false;
+    IvDoc.draft = {};
+    ivMarkDirty();
+    ivRenderWork();
+    Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: r.isConfirmed ? 'ใช้ข้อความที่แก้กับคำให้การนี้' : 'ใช้ข้อความที่แก้ตลอดไป' });
+  }
+
+  // รีเซ็ตกลับเป็นข้อความของแบบพิมพ์
+  async function ivTplReset() {
+    const mine = IvDoc.tpl ? Object.keys(IvDoc.tpl.mine).length : 0;
+    const r = await Swal.fire({ icon: 'warning', title: 'รีเซ็ตข้อความแบบฟอร์มกลับค่าเดิม?', text: mine ? 'มีข้อความที่ตั้งไว้ใช้ตลอดไป ' + mine + ' จุด' : '',
+      showDenyButton: !!mine, showCancelButton: true, confirmButtonText: 'เฉพาะคำให้การนี้', denyButtonText: 'ล้างค่าที่ใช้ตลอดไปด้วย', cancelButtonText: 'ยกเลิก' });
+    if (r.isDismissed) return;
+    Iv.rec.data.tpl = {};
+    if (r.isDenied) {
+      showLoader(true);
+      try {
+        const res = await callApi('apiSaveTestimonyTemplate', { reset: true });
+        showLoader(false);
+        if (!res || !res.success) return showApiError(res, 'รีเซ็ตไม่สำเร็จ');
+        if (IvDoc.tpl) IvDoc.tpl.mine = {};
+      } catch (error) { return showError(error); }
+    }
+    ivMarkDirty();
+    ivRenderWork();
+  }
+</script>

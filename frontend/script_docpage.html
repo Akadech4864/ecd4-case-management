@@ -167,33 +167,59 @@
     }));
     const list = all.filter(x => !DocLib.cat || x.cat === DocLib.cat);
     if (!list.length) return host.replaceChildren(el('div', 'empty-state py-4', 'ไม่พบแบบฟอร์มที่ตรงกับคำค้น — ลองคำที่สั้นลง หรือเลือก "ทั้งหมด"'));
-    const groups = DT_CATEGORIES.filter(c => list.some(x => x.cat === c.key));
-    host.replaceChildren(...groups.map(c => {
-      const sec = el('section', 'dtl-group');
-      const h = el('h2', 'dtl-group-title');
-      h.append(el('span', 'dtl-group-no', c.no), document.createTextNode(c.title));
-      const grid = el('div', 'dtl-grid');
-      list.filter(x => x.cat === c.key).forEach(x => grid.append(dtlCard(x)));
-      sec.append(h, grid);
-      return sec;
-    }));
+    // ตารางเดียว: แบบฟอร์ม | คำอธิบาย | ดูตัวอย่าง | สร้างเอกสาร · หัวหมวดเป็นแถวคั่น (จอเล็กเรียงเป็นแถวซ้อน ดู styles)
+    const table = el('table', 'dtl-table');
+    table.setAttribute('aria-label', 'คลังแบบฟอร์ม');
+    const head = el('thead');
+    const hr = el('tr');
+    [['แบบฟอร์ม', 'dtl-c-name'], ['คำอธิบาย', 'dtl-c-desc'], ['ดูตัวอย่าง', 'dtl-c-prev'], ['สร้างเอกสาร', 'dtl-c-make']].forEach(([t, cls]) => {
+      const th = el('th', cls, t);
+      th.scope = 'col';
+      hr.append(th);
+    });
+    head.append(hr);
+    table.append(head);
+    DT_CATEGORIES.filter(c => list.some(x => x.cat === c.key)).forEach(c => {
+      const body = el('tbody', 'dtl-group');
+      const gr = el('tr', 'dtl-group-row');
+      const gh = el('th', 'dtl-group-title');
+      gh.colSpan = 4;
+      gh.scope = 'colgroup';
+      const items = list.filter(x => x.cat === c.key);
+      gh.append(el('span', 'dtl-group-no', c.no), document.createTextNode(c.title + ' '), el('span', 'dtl-n', items.length + ' รายการ'));
+      gr.append(gh);
+      body.append(gr, ...items.map(dtlRow));
+      table.append(body);
+    });
+    const wrap = el('div', 'dtl-table-wrap');
+    wrap.append(table);
+    host.replaceChildren(wrap);
   }
 
-  function dtlCard(x) {
-    const card = el('article', 'dtl-card');
+  function dtlRow(x) {
+    const tr = el('tr', 'dtl-row');
+    const name = el('td', 'dtl-c-name');
     const meta = el('div', 'dtl-meta');
     meta.append(el('span', 'dtl-kind is-' + x.kind, DOC_KIND[x.kind] || x.kind));
     if (x.code) meta.append(el('span', 'dtl-code', x.code));
-    card.append(meta, el('h3', 'dtl-title', x.title), el('p', 'dtl-desc', x.desc));
-    const acts = el('div', 'dtl-acts');
+    name.append(el('div', 'dtl-title', x.title), meta);
+    const desc = el('td', 'dtl-c-desc');
+    desc.append(el('div', 'dtl-desc', x.desc || ''));
+    if (x.note) desc.append(el('div', 'dtl-note', x.note));
+    const prev = el('td', 'dtl-c-prev');
+    const make = el('td', 'dtl-c-make');
     if (x.kind === 'link') {
-      acts.append(actionButton('btn-sm btn-outline-primary', 'fa-arrow-up-right-from-square', 'เปิดตัวกรอกของระบบ', () => dtlOpenLink(x.id)));
+      // ลิงก์ไปตัวกรอกเดิมของระบบ: ไม่มีตัวอย่างในคลัง
+      prev.append(el('span', 'dtl-na', 'ดูในตัวกรอก'));
+      make.append(actionButton('btn-sm btn-outline-primary', 'fa-arrow-up-right-from-square', 'เปิดตัวกรอกของระบบ', () => dtlOpenLink(x.id)));
     } else {
-      acts.append(actionButton('btn-sm btn-primary', 'fa-file-circle-plus', 'สร้างเอกสารจากแบบฟอร์มนี้', () => tplOpen(x.id)),
-        actionButton('btn-sm btn-link link-accent', 'fa-eye', 'ดูตัวอย่าง', () => dtlPreview(x.id)));
+      prev.append(actionButton('btn-sm btn-outline-secondary', 'fa-eye', 'ดูตัวอย่าง', () => dtlPreview(x.id)));
+      make.append(actionButton('btn-sm btn-primary', 'fa-file-circle-plus', 'สร้างเอกสาร', () => tplOpen(x.id)));
     }
-    card.append(acts);
-    return card;
+    prev.querySelector('button')?.setAttribute('aria-label', 'ดูตัวอย่าง ' + x.title);
+    make.querySelector('button')?.setAttribute('aria-label', (x.kind === 'link' ? 'เปิดตัวกรอกของระบบ ' : 'สร้างเอกสาร ') + x.title);
+    tr.append(name, desc, prev, make);
+    return tr;
   }
 
   // ตัวอย่างหน้ากระดาษจากข้อมูลสมมติ (Placeholder) — ไม่มีข้อมูลจริง

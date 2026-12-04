@@ -8487,4 +8487,22 @@
     html.cmd-printing #cmdPrintHost .doc-ro { pointer-events: auto; }
   }
   .od-kind.is-template { color: var(--success-ink); }
+
+  /* ---------- หน้าเข้าสู่ระบบบนจอคอม (2026-12-04) ----------
+     เดิมการ์ดกว้าง 420px ตายตัว แต่จอ ≥2400px ขยายตัวอักษร 1.25 เท่า → การ์ดดูเล็กและชื่อระบบตกบรรทัด
+     ใช้หน่วย rem ให้การ์ด/ตราโตตามตัวอักษร และขยายอีกขั้นเมื่อเป็นจอคอม (กว้างและสูงพอ) */
+  .auth-card { max-width: 26.25rem; }
+  .auth-card-wide { max-width: 47.5rem; }
+  .auth-logo { height: 6.75rem; }
+  @media (min-width: 1200px) and (min-height: 720px) {
+    .auth-card { max-width: 30rem; padding: 2.5rem 2.75rem; }
+    .auth-card-wide { max-width: 52rem; }
+    .auth-logo { height: 8rem; }
+    .auth-card .brand-title { font-size: 2rem; white-space: nowrap; }
+    .auth-card [data-brand="loginLine"] { font-size: 0.95rem; }
+    .auth-card .form-control,
+    .auth-card .input-group-text,
+    .auth-card .btn-toggle-pw { font-size: 1.05rem; padding-top: 0.6rem; padding-bottom: 0.6rem; }
+    .auth-card .btn-accent { font-size: 1.1rem; padding-top: 0.7rem; padding-bottom: 0.7rem; }
+  }
 </style>

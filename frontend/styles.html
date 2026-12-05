@@ -1345,7 +1345,8 @@
   }
 
   /* เลขหัวข้อ: กว้างเท่าระยะถึงจุดเริ่มข้อความ (หัวข้อย่อยถัดไปเริ่มตรงนี้) */
-  .a4-body.is-num {
+  /* รอบ 72: ข้อหลัก (๑.) เว้นก่อน 6 pt เหมือนย่อหน้า · ข้อย่อย (๑.๑ · (๑) ...) ไม่เว้น — ตรงกับไฟล์ Word */
+  .a4-body.is-sub {
     margin-top: 0 !important;
   }
 
@@ -1359,8 +1360,9 @@
     text-align: center;
   }
 
-  .a4-sign:first-of-type {
-    margin-top: 24pt !important;
+  /* รอบ 72: เว้น 3 บรรทัด (4 Enter) จากย่อหน้าลงท้ายถึงบรรทัดลายมือชื่อ — ตรงกับไฟล์ Word */
+  .a4-sign.is-first {
+    margin-top: 3lh !important;
   }
 
   .a4-empty {
@@ -7973,7 +7975,7 @@
   .cmd-body { margin-top: 0; }
   .cmd-blk { position: relative; }
   .cmd-blk .cmd-txt { text-align: justify; text-justify: inter-character; }
-  .cmd-blk.is-p { margin-top: 6pt; } .cmd-blk.is-p .cmd-txt, .cmd-blk.is-h .cmd-txt { text-indent: 2.5cm; } .cmd-blk.is-h .cmd-txt { font-weight: 700; } .cmd-blk.is-i .cmd-txt { text-indent: 3cm; }
+  .cmd-blk.is-p, .cmd-blk.is-h { margin-top: 6pt; } .cmd-blk.is-i { margin-top: 0; } .cmd-blk.is-p .cmd-txt, .cmd-blk.is-h .cmd-txt { text-indent: 2.5cm; } .cmd-blk.is-h .cmd-txt { font-weight: 700; } .cmd-blk.is-i .cmd-txt { text-indent: 3cm; }
   .cmd-blk-tools { position: absolute; right: -2.6cm; top: 0; display: none; gap: 3px; font-family: var(--bs-body-font-family); font-size: 12px; }
   .cmd-blk:hover .cmd-blk-tools, .cmd-blk:focus-within .cmd-blk-tools { display: inline-flex; }
   .cmd-tool { width: 24px; height: 24px; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; color: #334155; padding: 0; }
@@ -8077,8 +8079,9 @@
   .ed-empty { padding: 0.5rem 0; }
   .cmd-free-text { font-family: 'Sarabun', sans-serif; font-size: 1rem; line-height: 1.6; min-height: 14rem; } .cmd-issues ul { padding-left: 1.2rem; } .cmd-issues li { margin-bottom: 2px; }
   .cmd-blk.is-mp { margin-top: 6pt; }
-  /* รอบ 69: ย่อหน้าที่ขึ้นต้นด้วยเลขข้อ ขึ้นบรรทัดตามปกติ (ไม่เว้นก่อนย่อหน้า 6 pt) — ตรงกับไฟล์ Word */
-  .cmd-blk.is-mh, .cmd-blk.is-mi, .cmd-blk.is-mii { margin-top: 0; }
+  /* รอบ 72: ย่อหน้า / ข้อหลัก = 1 บรรทัด + ก่อน 6 pt · ข้อย่อย (๑.๑ · (๑) · ๑.๑.๑) = 1 บรรทัดธรรมดา — ตรงกับไฟล์ Word */
+  .cmd-blk.is-mh, .cmd-blk.is-mi, .cmd-blk.is-mii { margin-top: 6pt; }
+  .cmd-blk.is-sub { margin-top: 0; }
   .cmd-blk.is-nonum .cmd-txt { text-decoration: underline dotted #d1a54a; text-underline-offset: 4px; }   /* Word ไม่ใส่เลขข้อนี้ (ชี้ดูเหตุผล) */
   .cmd-blk.is-mp .cmd-txt, .cmd-blk.is-mh .cmd-txt { text-indent: 2.54cm; text-align: justify; } .cmd-blk.is-mh .cmd-txt { font-weight: 700; }
   .cmd-blk.is-mi .cmd-txt { text-indent: 3cm; } .cmd-blk.is-mii .cmd-txt { text-indent: 3.5cm; }
@@ -8480,6 +8483,18 @@
 
   /* ตัวกรอกแม่แบบ */
   .tpl-ed { display: flex; flex-direction: column; gap: 10px; }
+  /* รอบ 72: ตำแหน่ง (breadcrumb) + ปุ่มกลับคลัง / เปลี่ยนแบบฟอร์ม */
+  .tpl-crumb { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; font-size: 0.82rem; color: var(--bs-secondary-color, #64748b); min-width: 0; }
+  .tpl-crumb-link { border: 0; background: none; padding: 0; color: var(--app-accent, #2563eb); text-decoration: underline; text-underline-offset: 3px; }
+  .tpl-crumb-link:hover { text-decoration-thickness: 2px; }
+  .tpl-crumb-sep { opacity: 0.6; }
+  .tpl-crumb-here { color: var(--ink-strong); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+  .tpl-nav { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .tpl-switch .dropdown-menu { max-height: 60vh; overflow-y: auto; max-width: min(36rem, 92vw); }
+  .tpl-switch .dropdown-item { white-space: normal; }
+  .dtl-row.is-flash td { animation: dtl-flash 2.2s ease-out; }
+  @keyframes dtl-flash { 0%, 40% { background: rgba(37, 99, 235, 0.18); } 100% { background: transparent; } }
+  @media (prefers-reduced-motion: reduce) { .dtl-row.is-flash td { animation: none; background: rgba(37, 99, 235, 0.14); } }
   .tpl-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
   .tpl-title { font-weight: 700; font-size: 1.1rem; color: var(--ink-strong); margin: 0; }
   .tpl-name-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

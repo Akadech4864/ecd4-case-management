@@ -805,8 +805,9 @@
     if (section.key === 'closing') {
       let signing = false;
       content.split('\n').map(l => l.trim()).filter(Boolean).forEach(line => {
-        if (!signing && /^\(|ลงชื่อ|^[ก-ฮ]{1,3}\.[ก-ฮ.]*\s*$|พิมพ์\/สืบสวน|ควบคุม\/สืบสวน/.test(line)) signing = true;
-        block.append(el('p', signing ? 'a4-sign' : 'a4-body', line));
+        const first = !signing && /^\(|ลงชื่อ|^[ก-ฮ]{1,3}\.[ก-ฮ.]*\s*$|พิมพ์\/สืบสวน|ควบคุม\/สืบสวน/.test(line);
+        if (first) signing = true;
+        block.append(el('p', signing ? 'a4-sign' + (first ? ' is-first' : '') : 'a4-body', line));
       });
       return block;
     }
@@ -860,7 +861,8 @@
   // หัวข้อย่อยเรื่องเดียว / ย่อหน้าสรุปท้ายชุด = ไม่ใส่เลข (ตรงกับ numberedLayout_)
   function numberedLayout(paragraphs) {
     const base = 2.54;
-    const widthCm = num => { const d = (num.match(/[0-9๐-๙]/g) || []).length, p = (num.match(/\./g) || []).length; return Math.round((d * 0.27 + p * 0.12 + (num.length - d - p) * 0.2 + 0.3) * 100) / 100; };
+    // รอบ 72: ระยะจากเลขถึงข้อความ ปัดขึ้นช่วงละ 0.75 ซม. (2.5 → 3.25 → 4.0) — ตรงกับ numberWidthCm_ ใน docx.js
+    const widthCm = num => { const d = (num.match(/[0-9๐-๙]/g) || []).length, p = (num.match(/\./g) || []).length; const need = d * 0.27 + p * 0.1 + (num.length - d - p) * 0.12 + 0.06; return Math.round(Math.max(1, Math.ceil(need / 0.75 - 1e-9)) * 0.75 * 100) / 100; };
     const list = paragraphs.map(String);
     const heads = [], parentOf = [], resetAt = [];
     let stack = [];
@@ -908,7 +910,8 @@
     const p = el('p', cls);
     p.style.textIndent = l.numCm + 'cm';
     if (!l.num) { p.textContent = l.rest; return p; }
-    p.classList.add('is-num');   // รอบ 69: ขึ้นบรรทัดตามปกติ (ไม่เว้น 6 pt)
+    p.classList.add('is-num');
+    if (l.level > 1) p.classList.add('is-sub');   // รอบ 72: ข้อย่อยไม่เว้นก่อน · ข้อหลักเว้น 6 pt (ตรงกับ Word)
     const n = el('span', 'a4-num', l.num);
     n.style.width = Math.max(0.3, l.textCm - l.numCm) + 'cm';
     p.append(n, document.createTextNode(l.rest));

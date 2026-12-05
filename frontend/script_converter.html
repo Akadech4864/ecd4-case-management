@@ -53,6 +53,7 @@
       if (!tid) return;
       const first = !Conv.savedId;
       Conv.savedId = tid;
+      Conv.tplDirty = false;
       convRenderSaved();
       if (first && !quiet) renderConverter();
       return;

@@ -682,7 +682,11 @@
         return;
       }
       if (kind === 'signblock') {
-        const lines = b[2].map(s => dtSegs(s, ctx));
+        // รอบ 72: "ลงชื่อ {xxxRank} ...." — กรอกยศแล้วใช้ยศแทนคำว่า "ลงชื่อ" (ไม่กรอก = "ลงชื่อ" + เส้นประเหมือนเดิม)
+        const lines = b[2].map(s => {
+          const m = String(s).match(/^ลงชื่อ\s+(\{([A-Za-z0-9_]*Rank)(?::\d+)?\}.*)$/);
+          return dtSegs(m && dtResolve(m[2], ctx).text ? m[1] : s, ctx);
+        });
         return h.add({ k: 'row', before: 12, cells: b[1] === 'left' ? [lines, [[]]] : [[[]], lines] });
       }
       if (kind === 'frame') return h.add({ k: 'frame', h: b[1] || 6, label: dtFill(b[2] || '', ctx), before: 6 });

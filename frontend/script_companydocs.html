@@ -320,6 +320,7 @@
   /* ---------- รอบ 59: ตาราง · ขึ้นหน้าใหม่ · หัวข้ออ้างถึง/สิ่งที่ส่งมาด้วย ลบ-เพิ่มได้ · ยศผู้ลงนามแยกบรรทัด ---------- */
   const CMD_PB = '[ขึ้นหน้าใหม่]';
   const CMD_RANK_RE = /^((?:ว่าที่\s*)?(?:พล\.ต\.[อทต]\.|[พร]\.ต\.[อทต]\.|ส\.ต\.[อทต]\.|จ\.ส\.ต\.|ด\.ต\.|พล\.[อทต]\.|[พร]\.[อทต]\.|จ\.ส\.อ\.|ส\.อ\.|[พร]\.ต\.|พลตำรวจ(?:เอก|โท|ตรี)|พันตำรวจ(?:เอก|โท|ตรี)|ร้อยตำรวจ(?:เอก|โท|ตรี)|ดาบตำรวจ|จ่าสิบตำรวจ|สิบตำรวจ(?:เอก|โท|ตรี))(?:\s*หญิง)?)(?:\s+|(?<=\.)\s*|$)/;
+  const CMD_RANK_PH_RE = /^\[[^\]]*ยศ[^\]]*\]$/;   // รอบ 72: ช่องยศที่ยังไม่กรอก ("[ยศ]") = บรรทัดยศ
   function cmdSplitRank(name) { const t = String(name || '').trim(); const m = t.match(CMD_RANK_RE); return m && t.slice(m[0].length) ? [m[1].trim(), t.slice(m[0].length).trim()] : ['', t]; }
   function cmdIsTable(text) { const l = String(text || '').split('\n').map(x => x.trim()).filter(Boolean); return l.length > 0 && l.every(x => x.charAt(0) === '|'); }
   // ข้อความ → แถวตาราง (คั่นด้วย | แท็บ หรือเว้นวรรคตั้งแต่ 2 ช่อง · บรรทัดละแถว)
@@ -800,6 +801,7 @@
     const indent = (row, txt, l) => {
       if (!l) return;
       txt.style.textIndent = l.numCm + 'cm';
+      row.classList.toggle('is-sub', !!l.num && l.level > 1);   // รอบ 72: ข้อย่อยไม่เว้นก่อนย่อหน้า (ตรงกับ Word)
       row.classList.toggle('is-nonum', !l.num && !!l.orig);
       row.title = !l.num && l.orig ? 'ไฟล์ Word ไม่ใส่เลข "' + l.orig + '" (มีข้อย่อยเดียว หรือเป็นย่อหน้าสรุปท้ายชุด)' : '';
     };
@@ -842,7 +844,7 @@
     let rank = '';
     const at = signLines.findIndex(l => /^\(.+\)$/.test(l));
     if (at !== -1) { const sp = cmdSplitRank(signLines[at].replace(/^\(\s*|\s*\)$/g, '')); if (sp[0]) { rank = sp[0]; signLines[at] = '(' + sp[1] + ')'; } }
-    if (!rank && signLines.length && CMD_RANK_RE.test(signLines[0]) && !signLines[0].replace(CMD_RANK_RE, '').trim()) rank = signLines.shift();
+    if (!rank && signLines.length && ((CMD_RANK_RE.test(signLines[0]) && !signLines[0].replace(CMD_RANK_RE, '').trim()) || CMD_RANK_PH_RE.test(signLines[0]))) rank = signLines.shift();
     else if (rank && at > 0 && signLines[at - 1] === rank) signLines.splice(at - 1, 1);
     const close = { first: lines[0] || '', rank: rank, rest: signLines.map(cmdSignFix).join('\n') };
     const syncClose = () => { M.closing = [close.first].concat(close.rank ? [close.rank] : [], close.rest ? [close.rest] : []).join('\n'); };

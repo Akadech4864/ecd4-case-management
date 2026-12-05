@@ -198,6 +198,7 @@
 
   function dtlRow(x) {
     const tr = el('tr', 'dtl-row');
+    tr.dataset.id = x.id;
     const name = el('td', 'dtl-c-name');
     const meta = el('div', 'dtl-meta');
     meta.append(el('span', 'dtl-kind is-' + x.kind, DOC_KIND[x.kind] || x.kind));
@@ -266,12 +267,13 @@
     if (!t || t.kind === 'link') return;
     const o = opts || {};
     Object.assign(Conv, { type: 'template', tpl: { id: id, data: data ? JSON.parse(JSON.stringify(data)) : dtDefaults(id), title: o.title || t.title },
-      doc: null, ext: null, endorse: [], orig: null, fileName: '', savedId: o.savedId || '', savedFile: false, note: o.note || '', entryOpen: false });
+      doc: null, ext: null, endorse: [], orig: null, fileName: '', savedId: o.savedId || '', savedFile: false, note: o.note || '', entryOpen: false, tplDirty: false });
     if (AppNav.page !== 'convert') showPage('convert'); else renderConverter();
     setTimeout(() => { const b = document.getElementById('convBody'); if (b) b.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 30);
   }
 
   function tplQueue() {
+    Conv.tplDirty = true;
     clearTimeout(Conv.tplTimer);
     Conv.tplTimer = setTimeout(tplPreview, 300);
     if (Conv.savedId) { clearTimeout(Conv.saveTimer); Conv.saveTimer = setTimeout(() => convSave(true), 2500); }
@@ -282,6 +284,19 @@
     const t = dtFind(T.id);
     const cat = DT_CATEGORIES.find(c => c.key === t.cat) || {};
     const wrap = el('div', 'tpl-ed');
+    // รอบ 72: ตำแหน่งปัจจุบัน + ย้อนกลับไปคลัง + เปลี่ยนแบบฟอร์ม (ย้ายค่าที่ชื่อช่องตรงกัน)
+    const crumb = el('nav', 'tpl-crumb');
+    crumb.setAttribute('aria-label', 'ตำแหน่งในหน้า');
+    const crumbLink = (text, fn) => { const b = el('button', 'tpl-crumb-link', text); b.type = 'button'; b.addEventListener('click', fn); return b; };
+    crumb.append(crumbLink('สร้าง / แปลงเอกสาร', () => tplBack('')), el('span', 'tpl-crumb-sep', '›'),
+      crumbLink('คลังแบบฟอร์ม', () => tplBack('library')), el('span', 'tpl-crumb-sep', '›'));
+    const here = el('span', 'tpl-crumb-here', t.title);
+    here.setAttribute('aria-current', 'page');
+    crumb.append(here);
+    const nav = el('div', 'tpl-nav');
+    const back = actionButton('btn-sm btn-outline-secondary', 'fa-arrow-left', 'คลังแบบฟอร์ม', () => tplBack('library'));
+    back.title = 'กลับไปเลือกแบบฟอร์มอื่นในคลัง';
+    nav.append(back, tplSwitchMenu(t));
     const head = el('div', 'tpl-head');
     const info = el('div', 'min-w-0');
     info.append(el('div', 'small text-secondary', [cat.no ? cat.no + ' ' + cat.title : '', DOC_KIND[t.kind], t.code].filter(Boolean).join(' · ')), el('div', 'tpl-title', t.title));
@@ -298,7 +313,7 @@
     const more = [['fa-wand-magic-sparkles', 'ให้ AI ช่วยเติมจากข้อเท็จจริง', tplAiFill], '-', ['fa-flask', 'ใส่ข้อมูลตัวอย่าง (Placeholder)', tplFillExample], ['fa-eraser', 'ล้างช่องทั้งหมด', tplClear]];
     if (t.kind === 'memo') more.push(['fa-file-lines', 'เปิดในตัวแก้บันทึกข้อความ (แก้ถ้อยคำได้อิสระ)', tplToEditor]);
     if (t.kind === 'letter') more.push(['fa-envelope-open-text', 'เปิดในตัวแก้หนังสือภายนอก (แก้ถ้อยคำได้อิสระ)', tplToEditor]);
-    more.push(['fa-table-cells-large', 'เลือกแบบฟอร์มอื่นจากคลัง', () => convShowEntry('library')], '-', ['fa-rotate-left', 'เริ่มใหม่', convReset, 'is-danger']);
+    more.push('-', ['fa-rotate-left', 'เริ่มใหม่', convReset, 'is-danger']);
     const bar = docBar({ save: () => convSave(false), saveLabel: Conv.savedId ? 'บันทึก' : 'บันทึกเก็บไว้',
       exports: { word: tplDownload, pdf: tplPdf, copy: () => docCopy(dtPlainText(T.id, T.data)) },
       digits: t.lockDigits ? null : { value: dtDigits(t, T.data), options: [['thai', 'ไทย'], ['arabic', 'อารบิก']], onChange: v => { T.data.digits = v; tplQueue(); } },
@@ -315,9 +330,80 @@
     preview.id = 'tplPreview';
     right.append(el('div', 'small fw-bold mb-2', 'ตัวอย่างเอกสาร (ตรงกับไฟล์ Word)'), issues, preview);
     grid.append(form, right);
-    wrap.append(head, bar, grid);
+    wrap.append(crumb, nav, head, bar, grid);
     setTimeout(tplPreview, 0);
     return wrap;
+  }
+
+  /* ---------- รอบ 72: ย้อนกลับ / เปลี่ยนแบบฟอร์ม ---------- */
+  // เมนู "เปลี่ยนแบบฟอร์ม": แบบอื่นในหมวดเดียวกัน + เลือกจากคลังทั้งหมด
+  function tplSwitchMenu(t) {
+    const same = DT_TEMPLATES.filter(x => x.cat === t.cat && x.id !== t.id && x.kind !== 'link');
+    const items = same.map(x => ['fa-file-lines', x.title + (x.code && x.title.indexOf(x.code) === -1 ? ' (' + x.code + ')' : ''), () => tplSwitch(x.id)]);
+    if (items.length) items.push('-');
+    items.push(['fa-table-cells-large', 'เลือกจากคลังทั้งหมด…', () => tplBack('library')]);
+    const m = docMenu('btn-sm btn-outline-secondary', 'fa-shuffle', 'เปลี่ยนแบบฟอร์ม', items, false);
+    m.classList.add('tpl-switch');
+    m.querySelector('.dropdown-toggle').title = 'เปลี่ยนเป็นแบบฟอร์มอื่น — ค่าที่กรอกไว้ในช่องชื่อเดียวกันย้ายไปให้';
+    return m;
+  }
+  // ก่อนออกจากตัวกรอก: มีค่าที่ยังไม่ได้บันทึก → ถาม (บันทึกแล้วไปต่อ · ไปต่อโดยไม่บันทึก · อยู่ต่อ) · คืน false = อยู่ต่อ
+  async function tplConfirmLeave(action) {
+    if (!Conv.tpl || !tplHasValues() || !Conv.tplDirty) return true;
+    if (Conv.savedId) { clearTimeout(Conv.saveTimer); await convSave(true); return true; }   // เอกสารที่บันทึกแล้ว: บันทึกส่วนที่แก้ให้เลย
+    const r = await Swal.fire({ icon: 'question', title: 'ยังไม่ได้บันทึกเอกสารนี้', text: 'ข้อมูลที่กรอกไว้ใน "' + (Conv.tpl.title || '') + '" ยังไม่ได้บันทึกเก็บไว้ — ' + action,
+      showDenyButton: true, showCancelButton: true, confirmButtonText: 'บันทึกเก็บไว้ แล้วไปต่อ', denyButtonText: 'ไปต่อโดยไม่บันทึก', cancelButtonText: 'อยู่หน้านี้' });
+    if (r.isDismissed) return false;
+    if (r.isConfirmed) { await convSave(true); if (!Conv.savedId) return false; }
+    return true;
+  }
+  // กลับไปทางเข้า (tab '' = แท็บเดิม · 'library' = คลังแบบฟอร์ม) แล้วชี้แถวของแบบที่เพิ่งเปิด
+  async function tplBack(tab) {
+    const id = Conv.tpl && Conv.tpl.id;
+    if (!(await tplConfirmLeave('กลับไปคลังแบบฟอร์มหรือไม่?'))) return;
+    clearTimeout(Conv.tplTimer);
+    clearTimeout(Conv.saveTimer);
+    Object.assign(Conv, { type: 'internal', tpl: null, tplDirty: false, savedId: '', savedFile: false, note: '', entryOpen: false });
+    if (tab) Conv.tab = tab;
+    renderConverter();
+    const tabs = document.getElementById('convTabs');
+    if (tabs) tabs.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (Conv.tab !== 'library' || !id) return;
+    setTimeout(() => {
+      const row = document.querySelector('#dtlResults .dtl-row[data-id="' + id + '"]');
+      if (!row) return;
+      row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      row.classList.add('is-flash');
+      setTimeout(() => row.classList.remove('is-flash'), 2200);
+    }, 60);
+  }
+  // ค่าจากแบบเดิมที่ย้ายไปแบบใหม่ได้: ช่องชื่อเดียวกัน ชนิดเดียวกัน (รายการ ↔ รายการ: เฉพาะคอลัมน์ที่ชื่อตรง) · ค่าตั้งต้นของแบบเดิม (เช่น เรื่อง) ไม่ย้าย
+  function tplCarry(fromData, toId, fromId) {
+    const data = dtDefaults(toId);
+    const oldDef = fromId ? dtDefaults(fromId) : {};
+    let n = 0;
+    (dtFind(toId).fields || []).forEach(f => {
+      const v = fromData[f.k];
+      if (f.type === 'list') {
+        if (!Array.isArray(v) || !v.length) return;
+        const keys = f.cols.map(c => c.k);
+        const rows = v.map(r => { const o = {}; keys.forEach(k => { o[k] = r && r[k] != null ? r[k] : ''; }); return o; }).filter(o => keys.some(k => String(o[k]).trim()));
+        if (rows.length) { data[f.k] = rows; n++; }
+        return;
+      }
+      if (v == null || Array.isArray(v) || !String(v).trim() || v === oldDef[f.k]) return;
+      data[f.k] = v;
+      n++;
+    });
+    return { data: data, n: n };
+  }
+  async function tplSwitch(id) {
+    const T = Conv.tpl;
+    if (!T || !dtFind(id)) return;
+    if (!(await tplConfirmLeave('เปลี่ยนเป็นแบบฟอร์มอื่นหรือไม่? (ค่าที่ชื่อช่องตรงกันจะย้ายไปให้)'))) return;
+    const c = tplCarry(T.data, id, T.id);
+    tplOpen(id, c.data, { note: c.n ? 'ย้ายค่าจาก "' + dtFind(T.id).title + '" มาให้ ' + c.n + ' ช่อง (ช่องชื่อเดียวกัน) — ตรวจแล้วกรอกส่วนที่เหลือ' : 'เปลี่ยนแบบฟอร์มแล้ว — ไม่มีช่องที่ชื่อตรงกับแบบเดิม' });
+    Conv.tplDirty = c.n > 0;
   }
 
   function tplInput(f, obj) {
@@ -444,6 +530,7 @@
       if (!r.isConfirmed) return;
     }
     Conv.tpl.data = data;
+    Conv.tplDirty = true;
     renderConverter();
   }
   function tplFillExample() { tplReplace(dtExample(Conv.tpl.id), 'ใส่ข้อมูลตัวอย่างแทนที่?'); }

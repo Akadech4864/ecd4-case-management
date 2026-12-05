@@ -278,7 +278,7 @@
     const digits = memo ? { value: W.data.digits || 'arabic', options: [['arabic', 'อารบิก'], ['thai', 'ไทย'], ['keep', 'ตามที่พิมพ์']],
       onChange: v => { W.data.digits = v; Co.draftDirty = true; cmdRender(host); } } : null;
     const bar = docBar({ save: () => cmdSave(host), saveLabel: 'บันทึกร่าง', digits: digits, more: more, end: dirty,
-      exports: { word: cmdWord, pdf: cmdPrint, copy: () => { const sh = document.querySelector('.app-page:not(.d-none) .cmd-sheets'); docCopy(sh ? sh.innerText : ''); } } });
+      exports: { word: cmdWord, pdf: cmdPrint, copy: () => { const sh = document.querySelector('.app-page:not(.d-none) .cmd-sheets'); docCopy(sh ? [...sh.querySelectorAll('.cmd-page')].map(p => p.innerText).join('\n\n') : ''); } } });   // รอบ 72 ขั้น 2: ไม่รวมข้อความของแถบรูปแบบ
     bar.classList.add('cmd-bar');
     if (W && W.id) bar.append(el('div', 'cmd-hint small text-secondary', cmdWhoWhen(W.createdBy, W.createdAt, W.by, W.updatedAt)));
     bar.append(el('div', 'cmd-hint small text-secondary', W && W.kind === 'testimony'
@@ -315,6 +315,23 @@
     n.addEventListener('input', () => { onChange(n.innerText.replace(/ /g, ' ').replace(/\n$/, '')); cmdMarkDirty(); });
     n.addEventListener('paste', e => { e.preventDefault(); document.execCommand('insertText', false, (e.clipboardData || window.clipboardData).getData('text')); });
     return n;
+  }
+
+  // รอบ 72 ขั้น 2: รูปแบบย่อหน้าที่ตั้งบนหน้ากระดาษ (f = { al, fi, le, sp, b, u } · ดู dtFmtClean) → สไตล์ของย่อหน้า (box = แถว · txt = ข้อความ)
+  // ไม่ตั้ง = ค่าตั้งต้นของ CSS (เยื้องบรรทัดแรกของข้อที่มีเลข ตั้งใหม่โดยผู้เรียกก่อนเรียกฟังก์ชันนี้)
+  function cmdFmtStyle(box, txt, f) {
+    const F = f || {};
+    txt.style.textAlign = F.al ? { l: 'left', c: 'center', r: 'right', j: 'justify' }[F.al] : '';
+    if (F.fi != null) txt.style.textIndent = F.fi + 'cm';
+    txt.style.marginLeft = F.le ? F.le + 'cm' : '';
+    box.style.marginTop = F.sp != null ? F.sp + 'pt' : '';
+    txt.style.fontWeight = F.b != null ? (F.b ? '700' : '400') : '';
+    txt.style.textDecoration = F.u != null ? (F.u ? 'underline' : 'none') : '';
+  }
+  // ตัวจัดการแถบรูปแบบ (script_paraedit) ของย่อหน้าในตัวแก้ร่าง: get/set = อ่าน/เขียนรูปแบบ · restyle = วาดสไตล์ใหม่ · remove = ลบย่อหน้า (ไม่บังคับ)
+  function cmdParaFmt(txt, key, get, set, restyle, remove) {
+    txt.dataset.pe = key;
+    txt._pe = { fmt: patch => { set(peMergeFmt(get(), patch)); restyle(); cmdMarkDirty(); }, clear: () => { set(null); restyle(); cmdMarkDirty(); }, remove: remove || null };
   }
 
   /* ---------- รอบ 59: ตาราง · ขึ้นหน้าใหม่ · หัวข้ออ้างถึง/สิ่งที่ส่งมาด้วย ลบ-เพิ่มได้ · ยศผู้ลงนามแยกบรรทัด ---------- */
@@ -408,6 +425,8 @@
     const L = dr.data;
     CMD_DIGITS = dr.digits || 'thai';   // หนังสือภายนอก: Word ใช้เลขไทยเป็นค่าเริ่มต้น
     const wrap = el('div', 'cmd-sheets');
+    wrap.append(peBar('คลิกย่อหน้าในเนื้อหาเพื่อตั้งรูปแบบ (จัดแนว · เยื้อง · ระยะก่อนย่อหน้า · ตัวหนา)'));
+    peWatch(wrap, wrap.firstChild);
     const page = el('div', 'cmd-page');
     const g = el('img', 'cmd-garuda');
     g.src = CMD_GARUDA;
@@ -471,7 +490,12 @@
       return row;
     }
     const row = el('div', 'cmd-blk is-' + b.t);
-    row.append(cmdEditable('div', 'cmd-txt', b.text, v => { b.text = v; }, false));
+    const txt = cmdEditable('div', 'cmd-txt', b.text, v => { b.text = v; }, false);
+    row.append(txt);
+    // รอบ 72 ขั้น 2: รูปแบบย่อหน้า (b.f) — แถบรูปแบบเหนือหน้ากระดาษ
+    const restyle = () => { txt.style.textIndent = ''; cmdFmtStyle(row, txt, b.f); };
+    restyle();
+    cmdParaFmt(txt, 'b' + i, () => b.f, f => { if (f) b.f = f; else delete b.f; }, restyle, () => { L.body.splice(i, 1); redraw(); cmdMarkDirty(); });
     const tools = el('span', 'cmd-blk-tools');
     [['fa-paragraph', 'เพิ่มย่อหน้าต่อจากนี้', () => { L.body.splice(i + 1, 0, { t: 'p', text: '' }); redraw(); cmdMarkDirty(); }],
       ['fa-list-ol', 'เพิ่มข้อย่อยต่อจากนี้', () => { L.body.splice(i + 1, 0, { t: 'i', text: '' }); redraw(); cmdMarkDirty(); }],
@@ -775,6 +799,8 @@
     M.header = M.header || {};
     const H = M.header;
     const wrap = el('div', 'cmd-sheets');
+    wrap.append(peBar('คลิกย่อหน้าในเนื้อหาเพื่อตั้งรูปแบบ (จัดแนว · เยื้อง · ระยะก่อนย่อหน้า · ตัวหนา)'));
+    peWatch(wrap, wrap.firstChild);
     const page = el('div', 'cmd-page cmd-memo');
     const top = el('div', 'cmd-memo-top');
     const g = el('img', 'cmd-memo-garuda');
@@ -791,10 +817,16 @@
     two.append(field('ที่', 'docNumber'), field('วันที่', 'date'));
     page.append(field('ส่วนราชการ', 'department'), two, field('เรื่อง', 'subject'), field('เรียน', 'to', 'cmd-memo-to'));
     // รอบ 62: หนังสือภายในไม่มีหัวข้ออ้างถึง/สิ่งที่ส่งมาด้วย — ร่างเดิมที่มีค่า ย้ายเข้าย่อหน้าแรก/เนื้อหาให้
-    if (cmdMemoFoldRefs(M)) setTimeout(cmdMarkDirty, 0);
+    if (cmdMemoFoldRefs(M)) { delete M.fmt; setTimeout(cmdMarkDirty, 0); }
     const paras = String(M.body || '').split(/\n\s*\n/).map(x => x.trim()).filter(Boolean);
     if (!paras.length) paras.push('');
-    const sync = () => { M.body = paras.join('\n\n'); };
+    // รอบ 72 ขั้น 2: รูปแบบย่อหน้า fm[i] คู่กับ paras[i] (แทรก/ลบย่อหน้าแล้วเลื่อนตาม) · M.fmt เก็บเฉพาะย่อหน้าที่มีข้อความ (ตรงกับตัวแบ่งย่อหน้าฝั่ง Word)
+    const fm = paras.map((_, i) => (Array.isArray(M.fmt) && M.fmt[i]) || null);
+    const sync = () => {
+      M.body = paras.join('\n\n');
+      const f = paras.map((p, i) => [p, fm[i] || null]).filter(x => x[0].trim()).map(x => x[1]);
+      if (f.some(Boolean)) M.fmt = f; else delete M.fmt;
+    };
     const body = el('div', 'cmd-body');
     // รอบ 69: ตำแหน่งเลขข้อ = ตัวอักษรแรกของข้อความหัวข้อแม่ (numberedLayout ใน script_report — ตัวเดียวกับไฟล์ Word)
     const layOf = () => (typeof numberedLayout === 'function' ? numberedLayout(paras.map(p => (CMD_DIGITS === 'keep' ? p : String(p).replace(/[๐-๙]/g, c => String(c.charCodeAt(0) - 0x0E50))))) : []);
@@ -806,24 +838,27 @@
       row.title = !l.num && l.orig ? 'ไฟล์ Word ไม่ใส่เลข "' + l.orig + '" (มีข้อย่อยเดียว หรือเป็นย่อหน้าสรุปท้ายชุด)' : '';
     };
     const redraw = () => { const lay = layOf(); body.replaceChildren(...paras.map((text, i) => {
-      if (text.trim() === CMD_PB) { const r = el('div', 'cmd-blk is-pb'); r.append(cmdPageBreak(() => { paras.splice(i, 1); sync(); redraw(); cmdMarkDirty(); })); return r; }
+      if (text.trim() === CMD_PB) { const r = el('div', 'cmd-blk is-pb'); r.append(cmdPageBreak(() => { paras.splice(i, 1); fm.splice(i, 1); sync(); redraw(); cmdMarkDirty(); })); return r; }
       if (cmdIsTable(text)) {
         const r = el('div', 'cmd-blk is-t');
         const rows = cmdTextToRows(text);
         r.append(cmdTableEditor(rows, { change: () => { paras[i] = cmdRowsToText(rows); sync(); },
           toText: () => { paras[i] = rows.map(x => x.filter(Boolean).join(' ')).join('\n'); sync(); redraw(); cmdMarkDirty(); },
-          remove: () => { paras.splice(i, 1); if (!paras.length) paras.push(''); sync(); redraw(); cmdMarkDirty(); } }));
+          remove: () => { paras.splice(i, 1); fm.splice(i, 1); if (!paras.length) { paras.push(''); fm.push(null); } sync(); redraw(); cmdMarkDirty(); } }));
         return r;
       }
       const row = el('div', 'cmd-blk is-m' + cmdMemoLevel(text));
-      const txt = cmdEditable('div', 'cmd-txt', text, v => { paras[i] = v; sync(); const lv = 'is-m' + cmdMemoLevel(v); if (!row.classList.contains(lv)) { row.className = 'cmd-blk ' + lv; } const l2 = layOf(); [...body.children].forEach((r, k) => { const t = r.querySelector('.cmd-txt'); if (t) indent(r, t, l2[k]); }); }, false);
+      const txt = cmdEditable('div', 'cmd-txt', text, v => { paras[i] = v; sync(); const lv = 'is-m' + cmdMemoLevel(v); if (!row.classList.contains(lv)) { row.className = 'cmd-blk ' + lv; } const l2 = layOf(); [...body.children].forEach((r, k) => { const t = r.querySelector('.cmd-txt'); if (t) { indent(r, t, l2[k]); cmdFmtStyle(r, t, fm[k]); } }); }, false);
       row.append(txt);
       indent(row, txt, lay[i]);
+      cmdFmtStyle(row, txt, fm[i]);
+      cmdParaFmt(txt, String(i), () => fm[i], f => { fm[i] = f; sync(); }, () => { txt.style.textIndent = ''; indent(row, txt, layOf()[i]); cmdFmtStyle(row, txt, fm[i]); },
+        paras.length > 1 ? () => { paras.splice(i, 1); fm.splice(i, 1); sync(); redraw(); cmdMarkDirty(); } : null);
       const tools = el('span', 'cmd-blk-tools');
-      [['fa-paragraph', 'เพิ่มย่อหน้าต่อจากนี้', () => { paras.splice(i + 1, 0, ''); sync(); redraw(); cmdMarkDirty(); }],
-        ['fa-table', 'แปลงย่อหน้านี้เป็นตาราง (บรรทัดละแถว · คั่นช่องด้วยแท็บ/เว้น 2 ช่อง/|)', () => { paras[i] = cmdRowsToText(cmdTextToRows(paras[i])); sync(); redraw(); cmdMarkDirty(); }],
-        ['fa-file-circle-plus', 'ขึ้นหน้าใหม่ก่อนย่อหน้านี้', () => { paras.splice(i, 0, CMD_PB); sync(); redraw(); cmdMarkDirty(); }],
-        ['fa-trash', 'ลบย่อหน้านี้', () => { if (paras.length < 2) return; paras.splice(i, 1); sync(); redraw(); cmdMarkDirty(); }]].forEach(([ic, tip, fn]) => {
+      [['fa-paragraph', 'เพิ่มย่อหน้าต่อจากนี้', () => { paras.splice(i + 1, 0, ''); fm.splice(i + 1, 0, null); sync(); redraw(); cmdMarkDirty(); }],
+        ['fa-table', 'แปลงย่อหน้านี้เป็นตาราง (บรรทัดละแถว · คั่นช่องด้วยแท็บ/เว้น 2 ช่อง/|)', () => { paras[i] = cmdRowsToText(cmdTextToRows(paras[i])); fm[i] = null; sync(); redraw(); cmdMarkDirty(); }],
+        ['fa-file-circle-plus', 'ขึ้นหน้าใหม่ก่อนย่อหน้านี้', () => { paras.splice(i, 0, CMD_PB); fm.splice(i, 0, null); sync(); redraw(); cmdMarkDirty(); }],
+        ['fa-trash', 'ลบย่อหน้านี้', () => { if (paras.length < 2) return; paras.splice(i, 1); fm.splice(i, 1); sync(); redraw(); cmdMarkDirty(); }]].forEach(([ic, tip, fn]) => {
         const x = el('button', 'cmd-tool');
         x.type = 'button';
         x.title = tip;
@@ -852,7 +887,11 @@
     const rk = cmdEditable('div', 'cmd-memo-rank', close.rank, v => { close.rank = v.trim(); syncClose(); });
     rk.dataset.ph = 'ยศ';
     rk.title = 'ยศผู้ลงนาม (บรรทัดลงลายมือชื่อ · ว่าง = ไม่มียศ)';
-    page.append(cmdEditable('div', 'cmd-memo-close', close.first, v => { close.first = v; syncClose(); }), rk,
+    const closeEl = cmdEditable('div', 'cmd-memo-close', close.first, v => { close.first = v; syncClose(); });
+    const closeStyle = () => { closeEl.style.textIndent = ''; cmdFmtStyle(closeEl, closeEl, M.closeFmt); };
+    closeStyle();
+    cmdParaFmt(closeEl, 'c0', () => M.closeFmt, f => { if (f) M.closeFmt = f; else delete M.closeFmt; }, closeStyle, null);
+    page.append(closeEl, rk,
       cmdEditable('div', 'cmd-memo-sign', close.rest, v => { close.rest = v; syncClose(); }, true));
     wrap.append(page);
     return wrap;

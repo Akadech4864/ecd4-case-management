@@ -814,12 +814,17 @@
       if (!s.w) return;
       const v = el('span', 'fl-v is-blank');
       v.style.minWidth = Math.max(1, s.w * 0.42) + 'em';
+      v.dataset.dots = String(Math.max(4, Math.round(s.w * 1.6)));   // รอบ 72 ขั้น 2: แก้ย่อหน้านี้บนหน้ากระดาษ → ช่องว่างเป็นจุดจำนวนนี้
       host.append(v);
     });
     const para = (b, inCell) => {
       const p = el('p', 'fl-p' + (b.fill && !inCell ? ' has-fill' : ''));
       if (b.align === 'center') p.style.textAlign = 'center';
+      if (b.align === 'right') p.style.textAlign = 'right';
       if (b.align === 'both') p.style.textAlign = 'justify';
+      if (b.u) p.style.textDecoration = 'underline';
+      // รอบ 72 ขั้น 2: ย่อหน้าที่แก้บนหน้ากระดาษได้ (ตัวกรอกแม่แบบ) · is-ed = แก้เองแล้ว
+      if (b.ref && !inCell) { p.dataset.pe = b.ref; if (b.edited) p.classList.add('is-ed'); }
       if (b.left) p.style.marginLeft = b.left + 'cm';
       if (b.first) p.style.textIndent = b.first + 'cm';
       if (b.before) p.style.marginTop = b.before + 'pt';

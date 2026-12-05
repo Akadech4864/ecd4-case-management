@@ -538,7 +538,103 @@
     const t = dtNeed(id);
     const out = { digits: dtDigits(t, raw) };
     (t.fields || []).forEach(f => { out[f.k] = dtValue(f, (raw || {})[f.k]); });
+    const ed = dtEdClean((raw || {})._ed);
+    if (ed) out._ed = ed;
     return out;
+  }
+
+  /* ---------- รอบ 72 ขั้น 2: แก้ไขย่อหน้าบนหน้าตัวอย่าง (เหมือน Word) ----------
+     data._ed = { p: { key: { t: ข้อความที่แก้เอง, f: รูปแบบ, x: 1 = ลบย่อหน้า } }, a: { key | '^': [{ id, t, f }] = ย่อหน้าที่แทรกต่อจาก key ('^' = ก่อนย่อหน้าแรก) }
+     ย่อหน้าที่ไม่ได้แตะยังตามช่องกรอก · ย่อหน้าที่แก้เองคงข้อความที่แก้ (ป้าย "แก้เอง" · คืนค่าตามช่องกรอกได้)
+     f = { al: l|c|r|j จัดแนว, fi: เยื้องบรรทัดแรก ซม., le: เยื้องซ้าย ซม., sp: ก่อนย่อหน้า 0|6|12 pt, b: 1|0 ตัวหนา, u: 1|0 ขีดเส้นใต้ } */
+  const DT_ED_KEYS = 300;
+  const DT_ED_TEXT = 3000;
+  const DT_ED_KEY = /^[A-Za-z0-9_.-]{1,60}$/;
+  function dtFmtClean(f) {
+    if (!f || typeof f !== 'object' || Array.isArray(f)) return null;
+    const o = {};
+    const num = v => v != null && v !== '' && isFinite(Number(v));
+    const cm = v => Math.round(Math.max(0, Math.min(12, Number(v))) * 100) / 100;
+    if (['l', 'c', 'r', 'j'].indexOf(f.al) !== -1) o.al = f.al;
+    if (num(f.fi)) o.fi = cm(f.fi);
+    if (num(f.le)) o.le = cm(f.le);
+    if (num(f.sp) && [0, 6, 12].indexOf(Number(f.sp)) !== -1) o.sp = Number(f.sp);
+    if (f.b != null) o.b = f.b ? 1 : 0;
+    if (f.u != null) o.u = f.u ? 1 : 0;
+    return Object.keys(o).length ? o : null;
+  }
+  function dtEdText(v) { return String(v == null ? '' : v).replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/[​⁠﻿]/g, '').slice(0, DT_ED_TEXT); }
+  function dtEdClean(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    let n = 0;
+    const p = {};
+    const a = {};
+    const P = raw.p && typeof raw.p === 'object' ? raw.p : {};
+    const A = raw.a && typeof raw.a === 'object' ? raw.a : {};
+    Object.keys(P).forEach(k => {
+      const v = P[k];
+      if (n >= DT_ED_KEYS || !DT_ED_KEY.test(k) || !v || typeof v !== 'object') return;
+      const o = {};
+      if (v.t != null) o.t = dtEdText(v.t);
+      const f = dtFmtClean(v.f);
+      if (f) o.f = f;
+      if (v.x) o.x = 1;
+      if (Object.keys(o).length) { p[k] = o; n++; }
+    });
+    Object.keys(A).forEach(k => {
+      if ((k !== '^' && !DT_ED_KEY.test(k)) || !Array.isArray(A[k])) return;
+      const list = [];
+      A[k].forEach(x => {
+        if (n >= DT_ED_KEYS || !x || typeof x !== 'object' || !/^[a-z0-9]{1,16}$/.test(String(x.id || ''))) return;
+        const o = { id: String(x.id), t: dtEdText(x.t) };
+        const f = dtFmtClean(x.f);
+        if (f) o.f = f;
+        list.push(o);
+        n++;
+      });
+      if (list.length) a[k] = list;
+    });
+    return Object.keys(p).length || Object.keys(a).length ? { p: p, a: a } : null;
+  }
+  // รายการย่อหน้า [{ key, text, ... }] (key ว่าง = แก้ไม่ได้ เช่น ตาราง) → ใส่การแก้ไข: ref = key หรือ '+' + id (ย่อหน้าที่แทรก ใช้ค่าอื่นตามย่อหน้าที่แทรกต่อ)
+  function dtEdList(items, ed) {
+    const out = [];
+    const ins = (k, like) => ((ed && ed.a[k]) || []).forEach(n => out.push(Object.assign({}, like, { key: null, ref: '+' + n.id, text: n.t || '', f: n.f || null, edited: false, ins: true })));
+    const first = items.find(x => x.key);
+    if (first) ins('^', first);
+    items.forEach(it => {
+      if (!it.key) { out.push(Object.assign({ ref: null, f: null, edited: false }, it)); return; }
+      const p = (ed && ed.p[it.key]) || {};
+      if (!p.x) out.push(Object.assign({}, it, { ref: it.key, text: p.t != null ? p.t : it.text, f: p.f || null, edited: p.t != null }));
+      ins(it.key, it);
+    });
+    return out;
+  }
+  // รูปแบบที่แก้ → ตัวเลือกย่อหน้าของตัวจัดหน้าแบบฟอร์ม (align / first / left / before / bold / u)
+  function dtFmtForm(o, f) {
+    if (!f) return o;
+    if (f.al) o.align = { l: '', c: 'center', r: 'right', j: 'both' }[f.al];
+    if (f.fi != null) o.first = f.fi;
+    if (f.le != null) o.left = f.le;
+    if (f.sp != null) o.before = f.sp;
+    if (f.b != null) o.bold = !!f.b;
+    if (f.u != null) o.u = !!f.u;
+    return o;
+  }
+  // ย่อหน้าที่แก้ได้ของแบบฟอร์ม (key = ตำแหน่งในแม่แบบ) + ย่อหน้าที่แทรกต่อ · line = ใช้กติกาเส้นประท้ายบรรทัด (dtLineOpts) · insOnly = เฉพาะย่อหน้าที่แทรก ('^')
+  function dtEdP(h, ctx, key, segs, opts, line, insOnly) {
+    const E = ctx.ed;
+    const push = (ref, text, f, ins) => {
+      const s = text == null ? segs : (text ? [{ t: text, z: '' }] : []);
+      const o = line ? dtLineOpts(s, opts) : Object.assign({}, opts);
+      if (text != null) delete o.fill;
+      o.ref = ref;
+      if (text != null && !ins) o.edited = true;
+      h.P(s, dtFmtForm(o, f));
+    };
+    const p = (E && E.p[key]) || {};
+    if (!insOnly && !p.x) push(key, p.t, p.f, false);
+    ((E && E.a[key]) || []).forEach(n => push('+' + n.id, n.t || '', n.f, true));
   }
   // ค่าตั้งต้นเมื่อ "สร้างเอกสารจากแบบฟอร์มนี้" (เฉพาะช่องที่มี def)
   function dtDefaults(id) {
@@ -575,7 +671,7 @@
     if (f && f.type === 'time') return /^\d{1,2}:\d{2}$/.test(s) ? formClock(s) : s;
     return keepLines ? s : s.replace(/\s*\n\s*/g, ' ');
   }
-  function dtCtx(t, d) { return { d: d, fmap: dtFieldMap(t), row: null, cols: null, index: 0 }; }
+  function dtCtx(t, d) { return { d: d, fmap: dtFieldMap(t), row: null, cols: null, index: 0, ed: d._ed || null }; }
   function dtResolve(key, ctx, keepLines) {
     if (key === '_') return { text: '', w: 0, ph: '' };
     if (key === '#') return { text: String(ctx.index || 1), w: 0, ph: '' };
@@ -636,20 +732,19 @@
   }
 
   // ---------- จัดหน้าแบบฟอร์ม (kind form) ----------
-  function dtRun(blocks, ctx, h, t) {
-    blocks.forEach(b => {
+  // path = คำนำหน้า key ของย่อหน้า (รอบ 72 ขั้น 2: ตำแหน่งบล็อกในแม่แบบ · ใน each = บล็อก.แถว.)
+  function dtRun(blocks, ctx, h, t, path) {
+    blocks.forEach((b, bi) => {
       const kind = b[0];
-      if (kind === 'title') return h.P(dtSegs(b[1], ctx), Object.assign({ align: 'center', bold: true, size: 20, before: 6, after: 6 }, b[2] || {}));
-      if (kind === 'center') return h.P(dtSegs(b[1], ctx), Object.assign({ align: 'center' }, b[2] || {}));
-      if (kind === 'line' || kind === 'para') {
-        const segs = dtSegs(b[1], ctx);
-        return h.P(segs, dtLineOpts(segs, Object.assign(kind === 'para' ? { first: FORM_FIRST_CM } : {}, b[2] || {})));
-      }
+      const key = (path || '') + bi;
+      if (kind === 'title') return dtEdP(h, ctx, key, dtSegs(b[1], ctx), Object.assign({ align: 'center', bold: true, size: 20, before: 6, after: 6 }, b[2] || {}), false);
+      if (kind === 'center') return dtEdP(h, ctx, key, dtSegs(b[1], ctx), Object.assign({ align: 'center' }, b[2] || {}), false);
+      if (kind === 'line' || kind === 'para') return dtEdP(h, ctx, key, dtSegs(b[1], ctx), Object.assign(kind === 'para' ? { first: FORM_FIRST_CM } : {}, b[2] || {}), true);
       if (kind === 'long') {
         const o = b[3] || {};
         const paras = String(ctx.d[b[1]] || '').split('\n').map(x => x.trim()).filter(Boolean);
-        paras.forEach(p => h.P([{ v: p, w: 0, z: '' }], { first: o.indent === false ? 0 : FORM_FIRST_CM, left: o.left || 0, align: 'both' }));
-        if (!paras.length) for (let i = 0; i < (b[2] == null ? 2 : b[2]); i++) h.P([], { fill: true, left: o.left || 0 });
+        paras.forEach((p, j) => dtEdP(h, ctx, key + '.' + j, [{ v: p, w: 0, z: '' }], { first: o.indent === false ? 0 : FORM_FIRST_CM, left: o.left || 0, align: 'both' }, false));
+        if (!paras.length) for (let i = 0; i < (b[2] == null ? 2 : b[2]); i++) dtEdP(h, ctx, key + '.e' + i, [], { fill: true, left: o.left || 0 }, false);
         return;
       }
       if (kind === 'each') {
@@ -660,7 +755,7 @@
         const cols = dtFieldMap({ fields: f.cols });
         for (let i = 0; i < n; i++) {
           if (o.page && i) h.page(t.footer || '', '');
-          dtRun(b[2], Object.assign({}, ctx, { row: rows[i] || {}, cols: cols, index: i + 1 }), h, t);
+          dtRun(b[2], Object.assign({}, ctx, { row: rows[i] || {}, cols: cols, index: i + 1 }), h, t, key + '.' + i + '.');
         }
         return;
       }
@@ -702,7 +797,10 @@
     const t = dtNeed(id, 'form');
     const d = dtClean(id, raw);
     const pages = [{ blocks: [], footer: { left: t.footer || '', right: '' } }];
-    dtRun(t.body, dtCtx(t, d), formBuilder(pages), t);
+    const ctx = dtCtx(t, d);
+    const h = formBuilder(pages);
+    dtEdP(h, ctx, '^', [], { align: 'both' }, false, true);   // ย่อหน้าที่แทรกก่อนย่อหน้าแรก
+    dtRun(t.body, ctx, h, t, '');
     // เลขไทย/อารบิกทั้งฉบับ (เลขที่ติดอักษรอังกฤษคงเป็นอารบิก) แล้วตัดคำไทยด้วย U+200B เหมือนแบบ ส.56
     const conv = s => (d.digits === 'thai' ? formThaiDigits(s) : formArabicDigits(s));
     pages.forEach(pg => formEachText(pg, s => (o.noBreak ? conv(s) : formBreakText(conv(s), o.hints))));
@@ -726,24 +824,44 @@
     const d = dtClean(id, raw);
     const ctx = dtCtx(t, d);
     const cell = s => String(s).replace(/\|/g, '/').replace(/\s*\n\s*/g, ' ');
-    const body = [];
-    t.body.forEach(b => {
-      if (typeof b === 'string') return body.push(dtFill(b, ctx, true));
+    // รอบ 72 ขั้น 2: ย่อหน้าละรายการ (key 'b' + บล็อก [+ '.' + ย่อหน้า]) → ใส่การแก้ไขแล้วต่อด้วยบรรทัดว่าง · ตาราง/ขึ้นหน้าใหม่แก้บนหน้ากระดาษไม่ได้ (key ว่าง)
+    const items = [];
+    const paras = (s, key) => {
+      const ps = String(s).split(/\n\s*\n/).map(x => x.trim()).filter(Boolean);
+      ps.forEach((p, j) => items.push({ key: ps.length > 1 ? key + '.' + j : key, text: p }));
+    };
+    t.body.forEach((b, i) => {
+      if (typeof b === 'string') return paras(dtFill(b, ctx, true), 'b' + i);
       const f = ctx.fmap[b[1]];
-      if (b[0] === 'long') return body.push(d[b[1]] ? d[b[1]].split(/\n+/).map(x => x.trim()).filter(Boolean).join('\n\n') : f.ph);
+      if (b[0] === 'long') {
+        if (!d[b[1]]) return items.push({ key: 'b' + i + '.0', text: f.ph });
+        return d[b[1]].split(/\n+/).map(x => x.trim()).filter(Boolean).forEach((p, j) => items.push({ key: 'b' + i + '.' + j, text: p }));
+      }
       if (b[0] === 'table') {
         const no = (b[2] || {}).no;
         const rows = d[b[1]].length ? d[b[1]] : [{}];
         const lines = [(no ? ['ลำดับ'] : []).concat(f.cols.map(c => c.label))]
           .concat(rows.map((r, i) => (no ? [String(i + 1)] : []).concat(f.cols.map(c => dtShow(c, r[c.k]) || c.ph))));
-        return body.push(lines.map(r => '| ' + r.map(cell).join(' | ') + ' |').join('\n'));
+        return items.push({ key: null, text: lines.map(r => '| ' + r.map(cell).join(' | ') + ' |').join('\n') });
       }
-      if (b[0] === 'page') return body.push('[ขึ้นหน้าใหม่]');
+      if (b[0] === 'page') return items.push({ key: null, text: '[ขึ้นหน้าใหม่]' });
       throw new Error('แม่แบบ ' + t.id + ': ไม่รู้จักบล็อก ' + b[0]);
     });
+    const list = dtEdList(items, d._ed);
+    // ย่อหน้าว่าง = U+200B (ตัวแบ่งย่อหน้าตัดย่อหน้าว่างทิ้ง → ลำดับรูปแบบ fmt จะเลื่อน)
+    const body = list.map(x => (String(x.text).trim() ? x.text : '​')).join('\n\n');
+    const closeLines = dtFill(t.closing, ctx, true).split('\n');
+    const cp = (d._ed && d._ed.p.c0) || {};
+    if (cp.t != null) closeLines[0] = cp.t.trim() ? cp.t : '​';
     const H = t.header;
-    return { header: { department: dtFill(H.department, ctx, true), docNumber: dtFill(H.docNumber, ctx, true), date: dtFill(H.date, ctx, true),
-      subject: dtFill(H.subject, ctx, true), to: dtFill(H.to, ctx, true) }, body: body.join('\n\n'), closing: dtFill(t.closing, ctx, true), digits: d.digits, fileName: t.title };
+    const out = { header: { department: dtFill(H.department, ctx, true), docNumber: dtFill(H.docNumber, ctx, true), date: dtFill(H.date, ctx, true),
+      subject: dtFill(H.subject, ctx, true), to: dtFill(H.to, ctx, true) }, body: body, closing: closeLines.join('\n'), digits: d.digits, fileName: t.title };
+    const fmt = list.map(x => x.f || null);
+    if (fmt.some(Boolean)) out.fmt = fmt;
+    if (cp.f) out.closeFmt = cp.f;
+    // ตัวแก้บนหน้ากระดาษ: ref ของย่อหน้าตามลำดับ (null = แก้ไม่ได้) · edited = แก้เองแล้ว
+    out.pe = { refs: list.map(x => x.ref || null), edited: list.map(x => !!x.edited), closeEdited: cp.t != null };
+    return out;
   }
 
   // ---------- หนังสือภายนอก (kind letter) → ข้อมูลของตัวแก้ / ตัวสร้างหนังสือภายนอกเดิม ----------
@@ -753,7 +871,10 @@
     const ctx = dtCtx(t, d);
     const L = {};
     Object.keys(t.letter).forEach(k => { L[k] = dtFill(t.letter[k], ctx, true, true); });
-    L.body = t.body.map(b => ({ t: b[0], text: dtFill(b[1], ctx, true) }));
+    // รอบ 72 ขั้น 2: ย่อหน้าละรายการ (key 'b' + ลำดับ) → ใส่การแก้ไข · ย่อหน้าที่แทรกใช้ชนิด (ย่อหน้า/หัวข้อ/ข้อย่อย) ตามย่อหน้าที่แทรกต่อ
+    const list = dtEdList(t.body.map((b, i) => ({ key: 'b' + i, t: b[0], text: dtFill(b[1], ctx, true) })), d._ed);
+    L.body = list.map(x => (x.f ? { t: x.t, text: x.text, f: x.f } : { t: x.t, text: x.text }));
+    L.pe = { refs: list.map(x => x.ref), edited: list.map(x => !!x.edited) };
     L.annex = null;
     L.digits = d.digits;
     L.fileName = t.title;

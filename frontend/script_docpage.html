@@ -116,7 +116,9 @@
   // หน้ากระดาษตัวแก้ (บันทึกข้อความ / หนังสือภายนอก) → ใช้เป็นตัวอย่างอ่านอย่างเดียว
   function docReadOnly(node) {
     node.querySelectorAll('[contenteditable]').forEach(n => n.removeAttribute('contenteditable'));
-    node.querySelectorAll('button, .cmd-blk-tools, .cmd-tbl-tools, .cmd-opt-add').forEach(n => n.remove());
+    node.querySelectorAll('button, .cmd-blk-tools, .cmd-tbl-tools, .cmd-opt-add, .pe-bar').forEach(n => n.remove());
+    node.removeAttribute('data-pe-root');   // รอบ 72 ขั้น 2: แถบรูปแบบของตัวแก้ไม่ทำงานในหน้าอ่านอย่างเดียว
+    node._peOff = true;
     node.classList.add('doc-ro');
     node.setAttribute('aria-readonly', 'true');
     return node;
@@ -328,7 +330,10 @@
     issues.id = 'tplIssues';
     const preview = el('div', 'a4-wrap tpl-preview');
     preview.id = 'tplPreview';
-    right.append(el('div', 'small fw-bold mb-2', 'ตัวอย่างเอกสาร (ตรงกับไฟล์ Word)'), issues, preview);
+    // รอบ 72 ขั้น 2: คลิกข้อความบนหน้ากระดาษแล้วพิมพ์แก้ได้ (script_paraedit) + แถบรูปแบบย่อหน้า
+    const peb = peBar('คลิกข้อความบนหน้ากระดาษเพื่อพิมพ์แก้ · Enter ขึ้นย่อหน้าใหม่ · Tab เยื้อง');
+    peWatch(preview, peb);
+    right.append(el('div', 'small fw-bold mb-2', 'เอกสาร (คลิกข้อความเพื่อแก้ไข · ตรงกับไฟล์ Word)'), issues, peb, preview);
     grid.append(form, right);
     wrap.append(crumb, nav, head, bar, grid);
     setTimeout(tplPreview, 0);
@@ -489,9 +494,15 @@
       if (t.kind === 'form') {
         const lay = dtLayout(T.id, T.data);
         host.replaceChildren(...lay.pages.map(formPaper));
+        peBindTpl(host, 'form');
         issues = lay.issues;
       } else {
-        host.replaceChildren(dtlPaper(T.id, T.data));
+        // บันทึกข้อความ / หนังสือภายนอก: หน้ากระดาษของตัวแก้เดิม (อ่านอย่างเดียว) แล้วเปิดให้แก้เฉพาะย่อหน้าเนื้อหา
+        const box = el('div', 'dtl-paper');
+        const doc = t.kind === 'memo' ? dtMemo(T.id, T.data) : dtLetter(T.id, T.data);
+        box.append(docReadOnly(t.kind === 'memo' ? cmdMemoSheet({ data: doc }) : cmdSheet({ data: doc, digits: doc.digits })));
+        host.replaceChildren(box);
+        peBindTpl(host, t.kind, doc.pe);
         issues = dtIssues(t, dtClean(T.id, T.data));
       }
     } catch (e) {
@@ -542,6 +553,8 @@
     if (t.kind === 'memo') {
       const m = dtMemo(T.id, T.data);
       Conv.doc = { header: m.header, body: m.body, closing: m.closing, digits: m.digits };
+      if (m.fmt) Conv.doc.fmt = m.fmt;   // รอบ 72 ขั้น 2: รูปแบบย่อหน้าที่ตั้งบนหน้ากระดาษไปด้วย
+      if (m.closeFmt) Conv.doc.closeFmt = m.closeFmt;
       Conv.ext = convToExternal(Conv.doc);
       Conv.type = 'internal';
     } else {
@@ -549,6 +562,7 @@
       Conv.extDigits = L.digits;
       delete L.digits;
       delete L.fileName;
+      delete L.pe;
       Conv.ext = L;
       Conv.doc = convToInternal(L);
       Conv.type = 'external';

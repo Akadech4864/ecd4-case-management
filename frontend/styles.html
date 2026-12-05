@@ -8500,7 +8500,7 @@
   .tpl-name-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .tpl-name-row .tpl-name { flex: 1 1 260px; max-width: 520px; }
   .tpl-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
-  @media (min-width: 1200px) { .tpl-grid { grid-template-columns: minmax(340px, 0.85fr) minmax(0, 1.15fr); } .tpl-right { position: sticky; top: 8px; align-self: start; max-height: calc(100vh - 16px); overflow: auto; } }
+  @media (min-width: 1200px) { .tpl-grid { grid-template-columns: minmax(340px, 0.85fr) minmax(0, 1.15fr); } .tpl-right { position: sticky; top: calc(var(--top-h, 64px) + 8px); align-self: start; max-height: calc(100vh - var(--top-h, 64px) - 16px); overflow: auto; } }   /* รอบ 72 ขั้น 2: ติดใต้แถบบน (เดิมถูกแถบบนบังหัวคอลัมน์และแถบรูปแบบ) */
   .tpl-form { display: flex; flex-direction: column; gap: 10px; }
   .tpl-field { display: flex; flex-direction: column; gap: 3px; }
   .tpl-label { font-size: 0.85rem; font-weight: 600; color: var(--ink-2); }
@@ -8514,6 +8514,42 @@
   .tpl-preview { background: var(--neu-well); border-radius: 10px; padding: 10px; }
   .doc-ro { pointer-events: none; user-select: text; }
   .doc-ro .cmd-ed:empty::before { content: ''; }
+
+  /* ---------- รอบ 72 ขั้น 2: แก้ไขย่อหน้าบนหน้ากระดาษ + แถบรูปแบบย่อหน้า (script_paraedit) ---------- */
+  .pe-bar { position: sticky; top: 0; z-index: 6; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; margin-bottom: 8px;
+    background: var(--neu-surface, #fff); border: 1px solid var(--neu-line, #d1d5db); border-radius: 10px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+    font-family: var(--bs-body-font-family); font-size: 13px; line-height: 1.2; }
+  .cmd-sheets > .pe-bar { align-self: stretch; margin-bottom: 0; position: static; }
+  .pe-grp { display: inline-flex; border: 1px solid var(--neu-line, #d1d5db); border-radius: 8px; overflow: hidden; }
+  .pe-btn { min-width: 34px; height: 32px; padding: 0 8px; border: 0; background: transparent; color: var(--ink-2, #334155); display: inline-flex; align-items: center; justify-content: center; }
+  .pe-grp .pe-btn + .pe-btn { border-left: 1px solid var(--neu-line, #d1d5db); }
+  .pe-btn:hover:not(:disabled) { background: #eef2ff; }
+  .pe-btn:focus-visible, .pe-back:focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; }
+  .pe-btn.is-on { background: #dbeafe; color: #1d4ed8; }
+  .pe-btn:disabled, .pe-sp:disabled { opacity: 0.45; cursor: default; }
+  .pe-btn.is-b .pe-ic { font-weight: 800; } .pe-btn.is-u .pe-ic { text-decoration: underline; }
+  .pe-ic { font-size: 15px; font-weight: 600; }
+  .pe-btn.is-del:hover:not(:disabled) { background: #fee2e2; color: #b91c1c; }
+  .pe-sp { width: auto; min-width: 11.5rem; height: 32px; padding-top: 2px; padding-bottom: 2px; font-size: 13px; }
+  .pe-tag { padding: 3px 8px; border-radius: 999px; background: #fef3c7; color: #92400e; font-weight: 700; font-size: 12px; }
+  .pe-back { height: 32px; padding: 0 10px; border: 1px solid #f59e0b; border-radius: 8px; background: #fffbeb; color: #92400e; font-size: 12.5px; }
+  .pe-back:hover { background: #fef3c7; }
+  .pe-hint { color: var(--ink-3, #64748b); font-size: 12.5px; margin-left: 2px; }
+  .pe-bar.is-off .pe-hint { font-weight: 600; }
+  .pe-p { outline: none; border-radius: 2px; cursor: text; pointer-events: auto; }
+  .pe-p:hover { background: #fefce8; }
+  .pe-p:focus { background: #fef9c3; box-shadow: 0 0 0 2px #f59e0b55; }
+  .pe-p.is-ed { box-shadow: inset 3px 0 0 #f59e0b; }
+  .pe-p.is-ed:focus { box-shadow: inset 3px 0 0 #f59e0b, 0 0 0 2px #f59e0b55; }
+  .pe-p:empty { min-height: 1.4em; min-height: 1lh; }
+  .doc-ro .pe-p { pointer-events: auto; user-select: text; }
+  @media (max-width: 575px) { .pe-sp { min-width: 0; flex: 1 1 100%; } .pe-hint { flex: 1 1 100%; } }
+  /* แท็บเล็ต (ตัวกรอกเรียงคอลัมน์เดียว เลื่อนทั้งหน้า): ติดใต้แถบบน · มือถือ: ไม่ติดค้าง (แถบคำสั่งติดอยู่แล้ว จอเตี้ย) */
+  @media (max-width: 1199.98px) { .tpl-right .pe-bar { top: var(--top-h, 64px); } }
+  @media (max-width: 767.98px) { .tpl-right .pe-bar { position: static; } }
+  @media (prefers-reduced-motion: reduce) { .pe-p { transition: none; } }
+  @media print { .pe-bar { display: none !important; } .pe-p, .pe-p:hover, .pe-p:focus, .pe-p.is-ed { background: none !important; box-shadow: none !important; } }
+  html.cmd-printing .pe-bar { display: none !important; }
 
   /* พิมพ์ / PDF จาก docPrint() (ใช้ #cmdPrintHost เดียวกับร่างหนังสือ) */
   @media print {

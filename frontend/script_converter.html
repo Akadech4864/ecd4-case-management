@@ -436,7 +436,9 @@
       const t = el('textarea', 'form-control report-editor');
       t.rows = rows;
       t.value = d[key] || '';
-      t.addEventListener('input', () => { d[key] = t.value; convQueuePreview(); });
+      // รอบ 72 ขั้น 2: แก้แบบข้อความแล้วจำนวนย่อหน้าเปลี่ยน → รูปแบบย่อหน้าที่ตั้งไว้เลื่อนผิดที่ จึงล้างทิ้ง
+      const count = v => String(v || '').split(/\n\s*\n/).filter(x => x.trim()).length;
+      t.addEventListener('input', () => { if (key === 'body' && d.fmt && count(t.value) !== count(d.body)) delete d.fmt; d[key] = t.value; convQueuePreview(); });
       wrap.append(el('span', 'small fw-bold', label), hint ? el('span', 'small text-secondary ms-2', hint) : '', t);
       return wrap;
     };
@@ -519,7 +521,7 @@
     if (!d || !String(d.body || '').trim()) return Swal.fire({ icon: 'warning', title: 'ยังไม่มีเนื้อหา' });
     showLoader(true);
     try {
-      const result = await callApi('apiConvertBuildDocx', { header: d.header, body: d.body, closing: d.closing, digits: d.digits, fileName: Conv.fileName, endorse: Conv.endorse || [] });
+      const result = await callApi('apiConvertBuildDocx', { header: d.header, body: d.body, closing: d.closing, digits: d.digits, fileName: Conv.fileName, endorse: Conv.endorse || [], fmt: d.fmt || null, closeFmt: d.closeFmt || null });   // รอบ 72 ขั้น 2: รูปแบบย่อหน้า
       showLoader(false);
       if (!result || !result.success) return showApiError(result, 'สร้างไฟล์ไม่สำเร็จ');
       downloadBase64(result.base64, result.mimeType, result.fileName);

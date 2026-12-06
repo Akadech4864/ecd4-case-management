@@ -6,7 +6,7 @@
      ค่าทั้งหมดเก็บในเครื่องนี้เท่านั้น (localStorage) ไม่ส่งขึ้น server
      ไฟล์นี้ถูกโหลดใน <head> เพื่อตั้งธีมก่อนวาดหน้า ส่วนที่ต้องใช้ DOM ทำใน DOMContentLoaded */
   const UI_PREF_KEY = 'ccib1_ui';
-  const UiPrefs = { theme: 'auto', text: 'm', contrast: 'auto', motion: 'auto', voice: 'on', haptic: 'on', voiceAck: false };
+  const UiPrefs = { theme: 'light', text: 'm', contrast: 'auto', motion: 'auto', voice: 'on', haptic: 'on', voiceAck: false };
   const UiState = { theme: '', listening: null };
   const UI_MQ = {
     light: window.matchMedia('(prefers-color-scheme: light)'),
@@ -16,6 +16,12 @@
   };
 
   try { Object.assign(UiPrefs, JSON.parse(localStorage.getItem(UI_PREF_KEY) || '{}')); } catch (e) {}
+  // รอบ 77: ธีมเริ่มต้น = สว่าง (ตามต้นแบบ) · ผู้ที่เลือกมืด/ตามเวลาไว้เองคงเดิม · "ตามเครื่อง" เดิมย้ายเป็นสว่างครั้งเดียว
+  if (!UiPrefs.v77) {
+    if (UiPrefs.theme === 'auto') UiPrefs.theme = 'light';
+    UiPrefs.v77 = 1;
+    try { localStorage.setItem(UI_PREF_KEY, JSON.stringify(UiPrefs)); } catch (e) {}
+  }
 
   function saveUiPrefs() {
     try { localStorage.setItem(UI_PREF_KEY, JSON.stringify(UiPrefs)); } catch (e) {}
@@ -48,7 +54,7 @@
     const swalDark = document.getElementById('swalDarkCss');
     if (swalDark) swalDark.disabled = theme === 'light';
     const meta = document.querySelector('meta[name="theme-color"]') || document.head.appendChild(Object.assign(document.createElement('meta'), { name: 'theme-color' }));
-    meta.content = theme === 'light' ? '#1c2c6e' : '#0b1433';
+    meta.content = theme === 'light' ? '#00264D' : '#0A1A33';
     UiState.theme = theme;
     if (changed) document.dispatchEvent(new CustomEvent('uithemechange', { detail: { theme } }));
   }

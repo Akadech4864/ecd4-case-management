@@ -496,7 +496,11 @@
         btn('fa-person-walking-arrow-right', 'ภาคสนาม', view === 'field', () => goCase('field')),
         btn('fa-file-export', 'รายงาน', view === 'report', () => goCase('report')));
     } else {
+      // รอบ 77: 5 ไอคอนตามต้นแบบ — หน้าแรก · ค้นหา · เอกสาร · งานของฉัน · เมนู
+      const docPages = ['convert', 'endorse', 'forms', 'formEdit', 'interview'];
       items.push(btn('fa-house', 'หน้าแรก', AppNav.page === 'cases', () => showPage('cases')),
+        btn('fa-magnifying-glass', 'ค้นหา', false, () => openCmdK()),
+        btn('fa-file-pen', 'เอกสาร', docPages.indexOf(AppNav.page) !== -1, () => showPage('convert')),
         btn('fa-list-check', 'งานของฉัน', AppNav.page === 'dashboard', () => showPage('dashboard')));
     }
     items.push(btn('fa-bars', 'เมนู', false, () => toggleSidebar(true)));
@@ -1245,6 +1249,7 @@
     if (catInfo) sub.replaceChildren(count, document.createTextNode(' คดี · ' + catInfo.hint));
     else sub.replaceChildren(document.createTextNode('ทั้งหมด '), count, document.createTextNode(' คดี · แยก 3 หมวด: คดีอาญาทั่วไป · คดีเว็บพนัน · คดีนอมินี · คลิกแถวเพื่อเปิดคดี'));
     renderSbCaseCounts();
+    if (typeof renderCasesHero === 'function') renderCasesHero();   // รอบ 77: กล่องเด่นหน้าแรก
     const host = document.getElementById('caseList');
     if (!Cases.list.length && !companies.length) {
       const empty = el('div', 'empty-state');

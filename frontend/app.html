@@ -87,6 +87,9 @@
       <header class="topbar">
         <button type="button" class="tb-btn tb-menu" onclick="toggleSidebar(true)" aria-label="เปิดเมนู"><i class="fas fa-bars"></i></button>
         <nav id="crumbs" class="crumbs" aria-label="ตำแหน่งปัจจุบัน"></nav>
+        <button type="button" class="tb-search" id="tbSearch" onclick="openCmdK()" aria-label="ค้นหาทั้งระบบ (Ctrl+K)" title="ค้นหาทั้งระบบ (Ctrl+K)">
+          <i class="fas fa-magnifying-glass" aria-hidden="true"></i><span class="tb-search-t">ค้นหาคดี · เมนู · หน้า</span><kbd>Ctrl K</kbd>
+        </button>
         <div class="tb-actions">
           <div class="tb-theme" role="radiogroup" aria-label="ธีมสี">
             <button type="button" data-theme-set="light" title="สว่าง" aria-label="ธีมสว่าง"><i class="fas fa-sun"></i></button>

@@ -1,0 +1,208 @@
+<script>
+  /* ================= รอบ 77: ค้นหาทั้งระบบ (Ctrl+K) + กล่องเด่นหน้าแรก =================
+     - ค้นได้: เมนู/หน้าในแถบซ้าย (กดแทนปุ่มเดิม) · คดีที่ผู้ใช้เห็น (Cases.list) · นิติบุคคลนอมินี (Cases.companies)
+     - ข้อมูลอยู่ในหน้าเว็บอยู่แล้ว ไม่เรียก server เพิ่ม
+     - กล่องเด่นหน้าแรก (หน้าแรก · ทุกหมวด): ทักทาย + ตัวเลขสรุปตามสถานะ (กดเพื่อกรอง) + ทางลัด */
+  const CmdK = { items: [], view: [], on: 0, last: null };
+
+  function cmdkHost() {
+    let box = document.getElementById('cmdk');
+    if (box) return box;
+    box = el('div', 'cmdk');
+    box.id = 'cmdk';
+    box.hidden = true;
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-label', 'ค้นหาทั้งระบบ');
+    const panel = el('div', 'cmdk-box');
+    const row = el('div', 'cmdk-in');
+    const input = el('input');
+    input.id = 'cmdkInput';
+    input.type = 'search';
+    input.autocomplete = 'off';
+    input.placeholder = 'ค้นหา ชื่อคดี · เลขคดี · เมนู · หน้า';
+    input.setAttribute('aria-label', 'คำค้น');
+    input.setAttribute('aria-controls', 'cmdkList');
+    const close = el('kbd', '', 'Esc');
+    close.style.cursor = 'pointer';
+    close.addEventListener('click', closeCmdK);
+    row.append(el('i', 'fas fa-magnifying-glass'), input, close);
+    const list = el('div', 'cmdk-list');
+    list.id = 'cmdkList';
+    list.setAttribute('role', 'listbox');
+    const foot = el('div', 'cmdk-foot');
+    foot.append(el('span', '', '↑ ↓ เลือก'), el('span', '', 'Enter เปิด'), el('span', '', 'Esc ปิด'));
+    panel.append(row, list, foot);
+    box.append(panel);
+    box.addEventListener('mousedown', e => { if (e.target === box) closeCmdK(); });
+    input.addEventListener('input', () => { CmdK.on = 0; cmdkRender(); });
+    input.addEventListener('keydown', e => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!CmdK.view.length) return;
+        CmdK.on = (CmdK.on + (e.key === 'ArrowDown' ? 1 : -1) + CmdK.view.length) % CmdK.view.length;
+        cmdkMark();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        cmdkRun(CmdK.view[CmdK.on]);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closeCmdK();
+      }
+    });
+    document.body.append(box);
+    return box;
+  }
+
+  function cmdkCollect() {
+    const items = [];
+    const seen = {};
+    document.querySelectorAll('#sidebar .sb-item').forEach(b => {
+      if (b.classList.contains('sb-parent') || b.closest('.d-none')) return;
+      const label = Array.from(b.querySelectorAll(':scope > span')).filter(s => !s.classList.contains('sb-count') && !s.classList.contains('tab-badge') && !s.classList.contains('sb-dot-over'))
+        .map(s => s.textContent.trim()).join(' ').trim();
+      if (!label || seen[label]) return;
+      seen[label] = 1;
+      const icon = b.querySelector(':scope > i');
+      const inCase = !!b.closest('#sbCase');
+      items.push({ g: inCase ? 'ในคดีที่เปิดอยู่' : 'เมนู', t: label, s: inCase ? 'คดีที่เปิดอยู่' : (b.title || '').split(' — ')[0], icon: icon ? icon.className.replace(/\s*me-\d/, '') : 'fas fa-arrow-right', run: () => b.click() });
+    });
+    (typeof Cases !== 'undefined' && Cases.list || []).forEach(c => {
+      items.push({ g: 'คดี', t: c.caseName || c.caseId, s: [c.caseId, c.caseType, c.status, c.leadName].filter(Boolean).join(' · '),
+        k: [c.websiteUrls, (c.teamNames || []).join(' ')].join(' '), icon: 'fas fa-folder', run: () => openCase(c.caseId) });
+    });
+    (typeof Cases !== 'undefined' && Cases.companies || []).filter(co => !co.caseId).forEach(co => {
+      items.push({ g: 'นิติบุคคล (นอมินี)', t: co.name, s: [co.regNo, co.province, co.leadName].filter(Boolean).join(' · '), icon: 'fas fa-building', run: () => openCompany(co.companyId) });
+    });
+    return items;
+  }
+
+  function cmdkRender() {
+    const q = String(document.getElementById('cmdkInput').value || '').trim().toLowerCase();
+    const words = q.split(/\s+/).filter(Boolean);
+    const hit = it => { const hay = (it.t + ' ' + it.s + ' ' + (it.k || '')).toLowerCase(); return words.every(w => hay.indexOf(w) !== -1); };
+    const groups = {};
+    const order = [];
+    CmdK.items.filter(hit).forEach(it => {
+      if (!groups[it.g]) { groups[it.g] = []; order.push(it.g); }
+      if (groups[it.g].length < (q ? 25 : 8)) groups[it.g].push(it);
+    });
+    const list = document.getElementById('cmdkList');
+    CmdK.view = [];
+    const nodes = [];
+    order.forEach(g => {
+      nodes.push(el('div', 'cmdk-g', g));
+      groups[g].forEach(it => {
+        const b = el('button', 'cmdk-it');
+        b.type = 'button';
+        b.setAttribute('role', 'option');
+        b.dataset.i = String(CmdK.view.length);
+        const txt = el('span');
+        txt.append(el('span', 't', it.t));
+        if (it.s) txt.append(el('span', 's', it.s));
+        b.append(el('i', it.icon), txt);
+        b.addEventListener('click', () => cmdkRun(it));
+        b.addEventListener('mousemove', () => { if (CmdK.on !== Number(b.dataset.i)) { CmdK.on = Number(b.dataset.i); cmdkMark(); } });
+        CmdK.view.push(it);
+        nodes.push(b);
+      });
+    });
+    if (!nodes.length) nodes.push(el('div', 'cmdk-empty', 'ไม่พบ "' + q + '" — ลองคำอื่น เช่น เลขคดี ชื่อเว็บ หรือชื่อเมนู'));
+    list.replaceChildren(...nodes);
+    cmdkMark();
+  }
+
+  function cmdkMark() {
+    document.querySelectorAll('#cmdkList .cmdk-it').forEach(b => {
+      const on = Number(b.dataset.i) === CmdK.on;
+      b.classList.toggle('is-on', on);
+      b.setAttribute('aria-selected', String(on));
+      if (on) b.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  function cmdkRun(it) {
+    if (!it) return;
+    closeCmdK();
+    try { it.run(); } catch (e) { showError(e); }
+  }
+
+  function openCmdK() {
+    const app = document.getElementById('appContainer');
+    if (!app || app.classList.contains('d-none')) return;
+    const box = cmdkHost();
+    CmdK.last = document.activeElement;
+    CmdK.items = cmdkCollect();
+    CmdK.on = 0;
+    const input = document.getElementById('cmdkInput');
+    input.value = '';
+    box.hidden = false;
+    cmdkRender();
+    setTimeout(() => input.focus(), 0);
+  }
+
+  function closeCmdK() {
+    const box = document.getElementById('cmdk');
+    if (!box || box.hidden) return;
+    box.hidden = true;
+    if (CmdK.last && document.body.contains(CmdK.last)) try { CmdK.last.focus(); } catch (e) {}
+  }
+
+  document.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && String(e.key).toLowerCase() === 'k') {
+      const app = document.getElementById('appContainer');
+      if (!app || app.classList.contains('d-none')) return;
+      e.preventDefault();
+      const box = document.getElementById('cmdk');
+      if (box && !box.hidden) closeCmdK(); else openCmdK();
+    }
+  });
+
+  /* ---------- กล่องเด่นหน้าแรก ---------- */
+  function renderCasesHero() {
+    const page = document.getElementById('casesPage');
+    if (!page) return;
+    let hero = document.getElementById('casesHero');
+    const show = !(Shell.caseCat || '');
+    page.classList.toggle('has-hero', show);
+    if (!show) { if (hero) hero.remove(); return; }
+    if (!hero) {
+      hero = el('section', 'cib-hero');
+      hero.id = 'casesHero';
+      hero.setAttribute('aria-label', 'ภาพรวมคดี');
+      page.insertBefore(hero, page.firstElementChild);
+    }
+    const list = Cases.list || [];
+    const companies = (Cases.companies || []).filter(co => !co.caseId);
+    const n = s => list.filter(c => c.status === s).length;
+    const who = typeof currentUser !== 'undefined' && currentUser ? (currentUser.name || currentUser.username || '') : '';
+    const status = Shell.caseStatus || '';
+    const left = el('div');
+    left.append(el('span', 'cib-eyebrow', who ? 'สวัสดี ' + who : 'ยินดีต้อนรับ'));
+    left.append(el('h1', '', 'ภาพรวมคดีของหน่วย'));
+    const lead = el('p', 'cib-lead');
+    lead.append(document.createTextNode('ทั้งหมด '), el('b', '', String(list.length + companies.length)), document.createTextNode(' คดี · กำลังดำเนินการ '),
+      el('b', '', String(n('ดำเนินการ'))), document.createTextNode(' คดี — เลือกหมวดจากเมนูซ้าย หรือกด Ctrl+K เพื่อค้นหา'));
+    left.append(lead);
+    const cta = el('div', 'cib-cta');
+    const btn = (cls, icon, label, fn) => { const b = el('button', 'btn ' + cls); b.type = 'button'; b.append(el('i', 'fas ' + icon), document.createTextNode(label)); b.addEventListener('click', fn); return b; };
+    cta.append(btn('btn-y', 'fa-plus', 'เพิ่มคดีใหม่', () => openNewCaseMenu()),
+      btn('btn-o', 'fa-file-pen', 'สร้างเอกสาร', () => showPage('convert')),
+      btn('btn-o', 'fa-list-check', 'งานของฉัน', () => showPage('dashboard')));
+    left.append(cta);
+    const kpis = el('div', 'cib-kpis');
+    const kc = (s, label, sub, color) => {
+      const b = el('button', 'cib-kc' + (status === s ? ' is-on' : ''));
+      b.type = 'button';
+      b.style.setProperty('--kc', color);
+      b.setAttribute('aria-pressed', String(status === s));
+      b.title = 'กรองรายการคดี: ' + (s || 'ทั้งหมด');
+      b.append(el('span', 'v', String(s ? n(s) : list.length)), el('span', 'l', label), el('span', 's', sub));
+      b.addEventListener('click', () => { Shell.caseStatus = status === s ? '' : s; renderCaseList(); const t = document.getElementById('caseList'); if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+      return b;
+    };
+    kpis.append(kc('', 'คดีทั้งหมด', 'ทุกสถานะ', '#FFD403'), kc('ดำเนินการ', 'ดำเนินการ', 'กำลังทำ', '#6EA8FF'),
+      kc('ระงับชั่วคราว', 'ระงับชั่วคราว', 'พักไว้', '#F6B15A'), kc('ปิดคดี', 'ปิดคดี', 'เสร็จแล้ว', '#7BD69A'));
+    hero.replaceChildren(left, kpis);
+  }
+</script>

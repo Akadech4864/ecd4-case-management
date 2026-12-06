@@ -17,6 +17,8 @@
   <script>window.APP_BRAND = <?!= brandJson ?>;</script>
   <?!= include_('styles'); ?>
   <?!= include_('brand'); ?>
+  <!-- รอบ 77: ธีม CIB (กรมท่า/เหลือง) ทับของเดิม — ถอดบรรทัดนี้ = กลับธีมเดิม -->
+  <?!= include_('theme_cib'); ?>
   <!-- ตั้งธีม/ขนาดตัวอักษรก่อนวาดหน้า (กันจอกระพริบ) + ปุ่มพูดแทนพิมพ์ / ปัดเปลี่ยนแท็บ / สั่นตอบสนอง -->
   <?!= include_('script_ui'); ?>
 </head>
@@ -101,6 +103,7 @@
   <?!= include_('script_fieldops'); ?>
   <?!= include_('script_register'); ?>
   <?!= include_('script_casesummary'); ?>
+  <?!= include_('script_cmdk'); ?>
 
 </body>
 

@@ -815,7 +815,7 @@
     const startsWithTitle = !section.title || (/^\d+\./.test(paragraphs[0] || '') && paragraphs[0].indexOf(section.title.replace(/^\d+\.\s*/, '')) !== -1);
     // ลำดับหัวข้อแบบงานวิชาการ: เลขหัวข้อย่อยตรงกับข้อความของหัวข้อแม่ (เหมือนไฟล์ Word — numberedLayout_ ใน docx.js)
     const all = startsWithTitle ? paragraphs : [section.title].concat(paragraphs);
-    const layout = numberedLayout(all);
+    const layout = numberedLayout(all, !!section.thai);   // section.thai = แสดงเป็นเลขไทย (ความกว้างเลขต่างจากอารบิก)
     if (!startsWithTitle) block.append(numberedPara('a4-body a4-section-title', layout[0]));
     paragraphs.forEach((text, i) => {
       // บรรทัด [ภาพที่ N] = วางภาพตรงนี้ (ไม่พิมพ์ตัวบรรทัด) · ข้อความอื่น = ภาพใต้ย่อหน้าที่อ้าง "ภาพที่ N" ครั้งแรก
@@ -858,11 +858,12 @@
     return out.filter(Boolean);
   }
 
-  // หัวข้อย่อยเรื่องเดียว / ย่อหน้าสรุปท้ายชุด = ไม่ใส่เลข (ตรงกับ numberedLayout_)
-  function numberedLayout(paragraphs) {
+  // ย่อหน้าสรุปท้ายชุด = ไม่ใส่เลข · หัวข้อย่อยเรื่องเดียว = คงเลข + lone (เตือน) — ตรงกับ numberedLayout_ ใน docx.js
+  // thai = แสดง/ส่งออกเป็นเลขไทย (ข้อความที่ส่งมาเป็นเลขอารบิก)
+  function numberedLayout(paragraphs, thai) {
     const base = 2.54;
-    // รอบ 72: ระยะจากเลขถึงข้อความ ปัดขึ้นช่วงละ 0.75 ซม. (2.5 → 3.25 → 4.0) — ตรงกับ numberWidthCm_ ใน docx.js
-    const widthCm = num => { const d = (num.match(/[0-9๐-๙]/g) || []).length, p = (num.match(/\./g) || []).length; const need = d * 0.27 + p * 0.1 + (num.length - d - p) * 0.12 + 0.06; return Math.round(Math.max(1, Math.ceil(need / 0.75 - 1e-9)) * 0.75 * 100) / 100; };
+    // รอบ 73: เลข + เว้น 1 เคาะ (ความกว้างฟอนต์ TH SarabunPSK 16pt ตัวหนา) — ตรงกับ numberWidthCm_ ใน docx.js
+    const widthCm = num => Math.ceil(([...num].reduce((w, c) => w + (/[๐-๙]/.test(c) || (thai && /[0-9]/.test(c)) ? 0.2574 : /[0-9]/.test(c) ? 0.2134 : c === '.' ? 0.0971 : /[()]/.test(c) ? 0.1377 : c === ' ' ? 0.1276 : 0.2207), 0) + 0.1276) * 100 - 1e-6) / 100;
     const list = paragraphs.map(String);
     const heads = [], parentOf = [], resetAt = [];
     let stack = [];
@@ -880,12 +881,12 @@
     parentOf.forEach(p => { if (p >= 0) hasChild[p] = true; });
     const groups = {};
     heads.forEach((h, i) => { if (h && h.level > 1) (groups[parentOf[i] + ':' + h.level] = groups[parentOf[i] + ':' + h.level] || []).push(i); });
-    const drop = {};
+    const drop = {}, lone = {};
     Object.values(groups).forEach(g => {
       const last = g[g.length - 1];
       if (g.length > 1 && !hasChild[last] && NUMBER_CONCLUSION_RE.test(heads[last].rest)) drop[last] = true;
       const left = g.filter(i => !drop[i]);
-      if (left.length === 1 && !hasChild[left[0]]) drop[left[0]] = true;
+      if (left.length === 1 && !hasChild[left[0]]) lone[left[0]] = true;
     });
     stack = [];
     return list.map((text, i) => {
@@ -896,12 +897,13 @@
         const parent = stack[stack.length - 1];
         const numCm = h.level === 1 || !parent ? base : parent.textCm;
         const item = { level: h.level, num: h.num, rest: h.rest, numCm: numCm, textCm: Math.round((numCm + widthCm(h.num)) * 100) / 100 };
+        if (lone[i]) item.lone = true;
         stack.push(item);
         return item;
       }
       if (h) while (stack.length && stack[stack.length - 1].level >= h.level) stack.pop();
       const top = stack[stack.length - 1];
-      const at = top ? top.numCm : base;
+      const at = top ? top.textCm : base;   // รอบ 73: ย่อหน้าใต้หัวข้อเริ่มตรงตัวอักษรแรกของข้อความหัวข้อ
       return { num: '', orig: h ? h.num : '', rest: h ? h.rest : text, numCm: at, textCm: at };
     });
   }

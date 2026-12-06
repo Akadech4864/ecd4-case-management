@@ -829,13 +829,14 @@
     };
     const body = el('div', 'cmd-body');
     // รอบ 69: ตำแหน่งเลขข้อ = ตัวอักษรแรกของข้อความหัวข้อแม่ (numberedLayout ใน script_report — ตัวเดียวกับไฟล์ Word)
-    const layOf = () => (typeof numberedLayout === 'function' ? numberedLayout(paras.map(p => (CMD_DIGITS === 'keep' ? p : String(p).replace(/[๐-๙]/g, c => String(c.charCodeAt(0) - 0x0E50))))) : []);
+    const layOf = () => (typeof numberedLayout === 'function' ? numberedLayout(paras.map(p => (CMD_DIGITS === 'keep' ? p : String(p).replace(/[๐-๙]/g, c => String(c.charCodeAt(0) - 0x0E50)))), CMD_DIGITS === 'thai') : []);
     const indent = (row, txt, l) => {
       if (!l) return;
       txt.style.textIndent = l.numCm + 'cm';
       row.classList.toggle('is-sub', !!l.num && l.level > 1);   // รอบ 72: ข้อย่อยไม่เว้นก่อนย่อหน้า (ตรงกับ Word)
       row.classList.toggle('is-nonum', !l.num && !!l.orig);
-      row.title = !l.num && l.orig ? 'ไฟล์ Word ไม่ใส่เลข "' + l.orig + '" (มีข้อย่อยเดียว หรือเป็นย่อหน้าสรุปท้ายชุด)' : '';
+      row.classList.toggle('is-lone', !!l.lone);   // รอบ 73: ข้อย่อยข้อเดียว — คงเลขไว้ แต่เตือนตามหลักการเขียน
+      row.title = !l.num && l.orig ? 'ไฟล์ Word ไม่ใส่เลข "' + l.orig + '" (เป็นย่อหน้าสรุปท้ายชุด)' : l.lone ? 'ข้อ "' + l.num + '" เป็นข้อย่อยข้อเดียวในระดับนี้ — หลักการเขียนหนังสือราชการใส่เลขข้อย่อยเมื่อมีตั้งแต่ 2 ข้อขึ้นไป (ลบเลขออกได้ถ้าไม่ต้องการ)' : '';
     };
     const redraw = () => { const lay = layOf(); body.replaceChildren(...paras.map((text, i) => {
       if (text.trim() === CMD_PB) { const r = el('div', 'cmd-blk is-pb'); r.append(cmdPageBreak(() => { paras.splice(i, 1); fm.splice(i, 1); sync(); redraw(); cmdMarkDirty(); })); return r; }

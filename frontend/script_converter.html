@@ -500,7 +500,7 @@
     const lay = t => (d.digits === 'keep' ? t : convArabic(t));
     cmdMemoFoldRefs(d);
     const head = ['ส่วนราชการ ' + (h.department || ''), 'ที่ ' + (h.docNumber || '') + ' วันที่ ' + (h.date || ''), 'เรื่อง ' + (h.subject || ''), 'เรียน ' + (h.to || '')];
-    const sec = (key, content) => ({ key: key, title: '', content: lay(content), humanEdited: true, source: '', updatedBy: '' });
+    const sec = (key, content) => ({ key: key, title: '', content: lay(content), humanEdited: true, source: '', updatedBy: '', thai: d.digits === 'thai' });
     const paper = renderA4Paper({ sections: [sec('header', head.join('\n')), sec('body', d.body || ''), sec('closing', d.closing || '')] }).cloneNode(true);
     paper.querySelectorAll('.report-badge').forEach(b => b.remove());
     paper.querySelectorAll('.report-section').forEach(s => { s.removeAttribute('role'); s.removeAttribute('tabindex'); s.classList.remove('report-section'); });

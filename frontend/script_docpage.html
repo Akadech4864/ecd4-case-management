@@ -103,6 +103,7 @@
     host.id = 'cmdPrintHost';
     const copy = container.cloneNode(true);
     copy.removeAttribute('id');
+    copy.style.zoom = '';   // รอบ 73: หน้าตัวอย่างที่ย่อให้พอดีคอลัมน์ (tplFit) พิมพ์ขนาดจริง
     copy.querySelectorAll('[id]').forEach(n => n.removeAttribute('id'));
     copy.querySelectorAll('[contenteditable]').forEach(n => n.removeAttribute('contenteditable'));
     copy.querySelectorAll('button, .cmd-blk-tools, .cmd-tbl-tools').forEach(n => n.remove());
@@ -493,7 +494,9 @@
     try {
       if (t.kind === 'form') {
         const lay = dtLayout(T.id, T.data);
-        host.replaceChildren(...lay.pages.map(formPaper));
+        const fbox = el('div', 'dtl-paper');   // รอบ 73: ห่อหน้ากระดาษไว้ย่อให้พอดีคอลัมน์ (tplFit)
+        fbox.append(...lay.pages.map(formPaper));
+        host.replaceChildren(fbox);
         peBindTpl(host, 'form');
         issues = lay.issues;
       } else {
@@ -504,12 +507,19 @@
         host.replaceChildren(box);
         peBindTpl(host, t.kind, doc.pe);
         issues = dtIssues(t, dtClean(T.id, T.data));
+        // รอบ 73: ข้อย่อยที่มีข้อเดียวในระดับนั้น — คงเลขตามที่พิมพ์ แต่เตือนตามหลักการเขียน (ข้อความตัวอย่าง [..] ยังไม่เตือน)
+        if (t.kind === 'memo' && typeof numberedLayout === 'function') {
+          const lone = numberedLayout(String(doc.body || '').split(/\n\s*\n/).map(x => x.trim()).filter(Boolean).map(p => p.replace(/[๐-๙]/g, c => String(c.charCodeAt(0) - 0x0E50))))
+            .filter(l => l.lone && !/^\[/.test(l.rest)).map(l => l.num);
+          if (lone.length) issues.push({ level: 'info', text: 'ข้อย่อย ' + lone.join(', ') + ' มีข้อเดียวในระดับนั้น — หลักการเขียนใส่เลขข้อย่อยเมื่อมีตั้งแต่ 2 ข้อขึ้นไป (ระบบคงเลขไว้ตามที่พิมพ์ ลบเลขเองได้)' });
+        }
       }
     } catch (e) {
       host.replaceChildren(el('div', 'small text-danger', e.message));
     }
     const box = document.getElementById('tplIssues');
     if (box) box.replaceChildren(...(issues.length ? [el('div', 'small text-secondary mb-2', '⚠ ' + issues.map(i => i.text).join(' · '))] : []));
+    tplFit(host);
   }
 
   async function tplDownload() {
@@ -526,6 +536,18 @@
       showError(error);
     }
   }
+  // รอบ 73: ย่อหน้ากระดาษตัวอย่างให้พอดีความกว้างคอลัมน์ (เดิมกระดาษ A4 ล้นแล้วถูกตัดทั้งซ้าย-ขวา เลื่อนดูขอบซ้ายไม่ได้) · พิมพ์/PDF กลับเป็นขนาดจริง
+  function tplFit(host) {
+    const box = host && host.firstElementChild;
+    if (!box || !box.classList.contains('dtl-paper')) return;
+    box.style.zoom = '';
+    const cs = getComputedStyle(host);
+    const avail = host.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+    const need = Math.max(0, ...[...box.children].map(c => c.offsetWidth));
+    if (avail > 0 && need > avail + 1) box.style.zoom = String(Math.max(0.3, Math.floor(avail / need * 1000) / 1000));
+  }
+  let tplFitTimer = 0;
+  window.addEventListener('resize', () => { clearTimeout(tplFitTimer); tplFitTimer = setTimeout(() => tplFit(document.getElementById('tplPreview')), 120); });
   function tplPdf() {
     tplPreview();
     const host = document.getElementById('tplPreview');

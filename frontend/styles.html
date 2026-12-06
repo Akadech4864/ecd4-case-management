@@ -8083,6 +8083,9 @@
   .cmd-blk.is-mh, .cmd-blk.is-mi, .cmd-blk.is-mii { margin-top: 6pt; }
   .cmd-blk.is-sub { margin-top: 0; }
   .cmd-blk.is-nonum .cmd-txt { text-decoration: underline dotted #d1a54a; text-underline-offset: 4px; }   /* Word ไม่ใส่เลขข้อนี้ (ชี้ดูเหตุผล) */
+  .cmd-blk.is-lone { box-shadow: inset 3px 0 0 #93c5fd; }   /* รอบ 73: ข้อย่อยข้อเดียว (คงเลข · ชี้ดูคำเตือน) */
+  @media print { .cmd-blk.is-lone { box-shadow: none; } }
+  html.cmd-printing .cmd-blk.is-lone { box-shadow: none; }
   .cmd-blk.is-mp .cmd-txt, .cmd-blk.is-mh .cmd-txt { text-indent: 2.54cm; text-align: justify; } .cmd-blk.is-mh .cmd-txt { font-weight: 700; }
   .cmd-blk.is-mi .cmd-txt { text-indent: 3cm; } .cmd-blk.is-mii .cmd-txt { text-indent: 3.5cm; }
   .cmd-memo-close { margin-top: 6pt; text-indent: 2.54cm; }
@@ -8478,7 +8481,7 @@
   .dtl-desc { font-size: 0.85rem; color: var(--ink-3); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
   .dtl-prev { max-height: 70vh; overflow: auto; background: var(--neu-well); border-radius: 8px; padding: 10px; }
   .dtl-prev .dtl-paper { zoom: 0.6; }
-  .dtl-paper { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  .dtl-paper { display: flex; flex-direction: column; align-items: safe center; gap: 12px; }   /* รอบ 73: safe = ล้นแล้วไม่ตัดขอบซ้าย (tplFit ย่อให้พอดีคอลัมน์) */
   .dtl-paper > .report-paper { margin: 0; }
 
   /* ตัวกรอกแม่แบบ */

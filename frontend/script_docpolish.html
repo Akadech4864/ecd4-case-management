@@ -40,6 +40,11 @@
     const o = opts || {};
     let payload;
     try { payload = Object.assign({ kind: a.kind, title: a.title || '', prompt: o.prompt || '', tools: o.tools || [] }, a.collect()); } catch (e) { return showError(e); }
+    // รอบ 75: วิธีแก้ + ข้อมูลใหม่จากกล่องรวมข้อมูล + ต้นแบบสำนวน
+    if (o.mode) payload.mode = o.mode;
+    if (o.only && o.only.length) payload.only = o.only;
+    if (o.sources && o.sources.length) payload.sources = o.sources;
+    if (o.model) payload.model = o.model;
     showLoader(true);
     try {
       const res = await callApi('apiPolishDoc', payload);
@@ -58,17 +63,92 @@
   }
   function polOneClick(a) { return polRun(a, { tools: polRemembered(a) }); }
 
-  // ---------- กล่องสั่งเพิ่มเติม (พร้อมท์ + เครื่องมือเฉพาะเอกสาร) ----------
+  // ---------- กล่องสั่งเพิ่มเติม (วิธีแก้ + ข้อมูลใหม่ + พร้อมท์ + เครื่องมือเฉพาะเอกสาร) ----------
+  const POL_MODES = [
+    ['polish', 'fa-wand-magic-sparkles', 'ขัดเกลา', 'ปรับสำนวนและเติมส่วนที่ขาดจากข้อมูลในเอกสาร'],
+    ['append', 'fa-arrow-down-short-wide', 'ต่อท้าย', 'เพิ่มย่อหน้า/ตารางใหม่จากข้อมูลใหม่ ข้อความเดิมไม่แตะ'],
+    ['insert', 'fa-indent', 'แทรกในจุดที่เกี่ยวข้อง', 'AI หาตำแหน่งที่เกี่ยวข้องแล้วเพิ่มข้อมูลใหม่ คงข้อความเดิมไว้ครบ'],
+    ['redraft', 'fa-rotate', 'ร่างใหม่ทั้งฉบับ', 'ใช้ข้อมูลเดิม + ข้อมูลใหม่ ร่างทุกย่อหน้าใหม่ คงโครงเดิม'],
+    ['part', 'fa-list-check', 'ร่างใหม่บางส่วน', 'ติ๊กเลือกหัวข้อ/ย่อหน้าที่จะร่างใหม่ ส่วนอื่นไม่แตะ']
+  ];
+  let POL_SRC = null;
+  // หัวข้อ/ย่อหน้าที่เลือกร่างใหม่ได้ (คีย์ตรงกับฝั่งเครื่องแม่ข่าย)
+  function polParaList(a) {
+    if (a.kind !== 'template') { try { return (a.collect().paras || []).filter(p => !p.lock && String(p.text || '').trim()); } catch (e) { return []; } }
+    const T = Conv.tpl;
+    const t = dtFind(T.id);
+    const out = [];
+    (t.fields || []).forEach(f => { if (f.type === 'long' && String(T.data[f.k] || '').trim()) out.push({ key: 'f:' + f.k, text: String(T.data[f.k]), label: f.label }); });
+    const ed = T.data._ed || {};
+    Object.keys(ed.p || {}).forEach(k => { const x = ed.p[k]; if (x && typeof x.t === 'string' && x.t.trim()) out.push({ key: 'ed:' + k, text: x.t, label: 'ย่อหน้าที่แก้บนหน้ากระดาษ' }); });
+    return out;
+  }
   async function polDialog(a, preset) {
     const chosen = new Set(preset || polRemembered(a));
     const html = el('div', 'text-start pol-dlg');
-    html.append(el('label', 'small fw-bold mb-1', 'สั่งเพิ่มเติม (ไม่บังคับ)'));
+    // วิธีแก้
+    let mode = 'polish';
+    const only = new Set();
+    html.append(el('div', 'small fw-bold mb-1', 'วิธีแก้'));
+    const modes = el('div', 'pol-modes');
+    modes.setAttribute('role', 'radiogroup');
+    modes.setAttribute('aria-label', 'วิธีแก้เอกสาร');
+    const modeHint = el('div', 'small text-secondary mt-1');
+    const partBox = el('div', 'pol-part d-none');
+    const toolsWrap = el('div');
+    const paras = polParaList(a);
+    const drawPart = () => {
+      partBox.replaceChildren(el('div', 'small fw-bold mb-1', 'ติ๊กส่วนที่จะร่างใหม่ (' + only.size + '/' + paras.length + ')'));
+      if (!paras.length) partBox.append(el('div', 'small text-secondary', 'เอกสารนี้ยังไม่มีย่อหน้าที่มีข้อความ'));
+      paras.forEach(p => {
+        const lb = el('label', 'form-check pol-part-item');
+        const cb = el('input', 'form-check-input');
+        cb.type = 'checkbox';
+        cb.checked = only.has(p.key);
+        cb.addEventListener('change', () => { cb.checked ? only.add(p.key) : only.delete(p.key); partBox.firstChild.textContent = 'ติ๊กส่วนที่จะร่างใหม่ (' + only.size + '/' + paras.length + ')'; });
+        const txt = String(p.text).replace(/\s+/g, ' ').trim();
+        lb.append(cb, el('span', 'form-check-label', (p.label ? p.label + ': ' : '') + (txt.length > 140 ? txt.slice(0, 140) + '…' : txt)));
+        partBox.append(lb);
+      });
+    };
+    const setMode = m => {
+      mode = m;
+      modes.querySelectorAll('.pol-mode').forEach(b => { const on = b.dataset.mode === m; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); });
+      modeHint.textContent = (POL_MODES.find(x => x[0] === m) || [])[3] || '';
+      partBox.classList.toggle('d-none', m !== 'part');
+      toolsWrap.classList.toggle('d-none', m === 'append' || m === 'insert');
+      if (m === 'part') drawPart();
+    };
+    POL_MODES.forEach(([k, icon, label, hint]) => {
+      const b = el('button', 'pol-mode');
+      b.type = 'button';
+      b.dataset.mode = k;
+      b.title = hint;
+      b.setAttribute('role', 'radio');
+      b.append(el('i', 'fas ' + icon + ' me-1'), document.createTextNode(label));
+      b.addEventListener('click', () => setMode(k));
+      modes.append(b);
+    });
+    html.append(modes, modeHint, partBox);
+    // ข้อมูลใหม่ (กล่องรวมข้อมูล) — ใช้ร่วมกันทุกครั้งที่เปิดกล่องนี้จนกว่าจะล้าง
+    if (typeof srcPanel === 'function') {
+      POL_SRC = POL_SRC || srcNew();
+      const det = el('details', 'pol-src mt-3');
+      det.open = srcHasAny(POL_SRC) || !!srcModel(POL_SRC);
+      const sum = el('summary', 'small fw-bold', 'ข้อมูลใหม่ที่จะนำมาประกอบ (ไฟล์ · ข้อความ · ไฟล์ในคดี) และต้นแบบสำนวน');
+      det.append(sum, srcPanel(POL_SRC, { allowModel: true, caseId: a.caseId || (typeof AppNav !== 'undefined' && AppNav.caseId) || '',
+        hint: 'การ์ดที่กด "ใช้เป็นต้นแบบ" = แบบอย่างสำนวน/โครงเท่านั้น ไม่นำข้อเท็จจริงมาใช้',
+        onChange: st => { sum.textContent = 'ข้อมูลใหม่ที่จะนำมาประกอบ' + (srcHasAny(st) ? ' — ใช้ ' + srcUsed(st).length + ' แหล่ง' : ' (ไฟล์ · ข้อความ · ไฟล์ในคดี)') + (srcModel(st) ? ' · มีต้นแบบสำนวน' : ''); } }));
+      html.append(det);
+    }
+    html.append(el('label', 'small fw-bold mb-1 mt-3', 'สั่งเพิ่มเติม (ไม่บังคับ)'));
     const ta = el('textarea', 'form-control');
     ta.rows = 3;
     ta.maxLength = 2000;
     ta.placeholder = POL_PROMPT_HINT[a.kind] || POL_PROMPT_HINT.memo;
     ta.setAttribute('aria-label', 'คำสั่งเพิ่มเติมสำหรับเอกสารนี้');
-    html.append(ta, el('div', 'small fw-bold mt-3 mb-1', 'เครื่องมือสำหรับเอกสารนี้'));
+    html.append(ta);
+    toolsWrap.append(el('div', 'small fw-bold mt-3 mb-1', 'เครื่องมือสำหรับเอกสารนี้'));
     const chips = el('div', 'pol-chips');
     polToolsFor(a).forEach(k => {
       const [icon, label, hint] = POL_TOOLS[k];
@@ -85,14 +165,28 @@
     kc.type = 'checkbox';
     kc.checked = true;
     keep.append(kc, el('span', 'form-check-label', 'จำเครื่องมือที่เลือกไว้ใช้กับปุ่ม "ทำให้สมบูรณ์" ครั้งต่อไป'));
-    html.append(chips, keep, el('div', 'small text-secondary mt-2', 'ระบบใช้เฉพาะข้อเท็จจริงในเอกสาร ไม่แต่งชื่อ ตัวเลข วันที่ — ตรวจทุกจุดก่อนกดใช้'));
+    toolsWrap.append(chips, keep);
+    html.append(toolsWrap, el('div', 'small text-secondary mt-2', 'ระบบใช้เฉพาะข้อเท็จจริงในเอกสารและข้อมูลใหม่ที่ใส่ ไม่แต่งชื่อ ตัวเลข วันที่ — ตรวจทุกจุดก่อนกดใช้'));
+    setMode('polish');
     setTimeout(() => ta.focus(), 50);
-    const r = await Swal.fire({ title: '✨ ทำให้สมบูรณ์', html: html, width: 720, showCancelButton: true,
-      confirmButtonText: '<i class="fas fa-wand-magic-sparkles me-1"></i>ทำให้สมบูรณ์', cancelButtonText: 'ยกเลิก',
-      preConfirm: () => ({ prompt: ta.value.trim(), tools: [...chosen] }) });
+    const r = await Swal.fire({ title: '✨ ทำให้สมบูรณ์ / แก้แบบยืดหยุ่น', html: html, width: 820, showCancelButton: true,
+      confirmButtonText: '<i class="fas fa-wand-magic-sparkles me-1"></i>เริ่ม', cancelButtonText: 'ยกเลิก',
+      preConfirm: () => {
+        const st = POL_SRC;
+        if (st && srcBusy(st)) return Swal.showValidationMessage('รอระบบอ่านไฟล์ในกล่องให้เสร็จก่อน');
+        if ((mode === 'append' || mode === 'insert') && !(st && srcHasAny(st)) && !ta.value.trim()) return Swal.showValidationMessage('ใส่ข้อมูลใหม่ในกล่อง หรือพิมพ์สิ่งที่จะเพิ่มก่อน');
+        if (mode === 'part' && !only.size) return Swal.showValidationMessage('ติ๊กเลือกหัวข้อ/ย่อหน้าที่จะร่างใหม่ก่อน');
+        return { prompt: ta.value.trim(), tools: mode === 'append' || mode === 'insert' ? [] : [...chosen], mode: mode, only: mode === 'part' ? [...only] : [] };
+      } });
     if (!r.isConfirmed) return;
-    if (kc.checked) polRemember(a, r.value.tools);
-    return polRun(a, r.value);
+    if (kc.checked && (mode === 'polish' || mode === 'redraft' || mode === 'part')) polRemember(a, r.value.tools);
+    const opts = r.value;
+    if (POL_SRC && (srcHasAny(POL_SRC) || srcModel(POL_SRC))) {
+      const c = await srcCompose(POL_SRC, 38000);
+      opts.sources = c.sources;
+      if (c.model) opts.model = c.model;
+    }
+    return polRun(a, opts);
   }
 
   // ---------- เทียบข้อความ (ตัดคำไทยด้วย Intl.Segmenter ถ้ามี) ----------
@@ -143,7 +237,7 @@
       cb.checked = true;
       cb.addEventListener('change', () => { pick[i] = cb.checked; card.classList.toggle('is-off', !cb.checked); allc.checked = pick.every(Boolean); });
       boxes.push(cb);
-      const what = { para: 'ย่อหน้า', insert: 'แทรกตาราง', subject: 'เรื่อง', closing: 'ประโยคสรุป', date: 'วันที่', field: 'ช่อง' }[c.target] || '';
+      const what = { para: 'ย่อหน้า', insert: polIsTable(c.after) ? 'แทรกตาราง' : 'เพิ่มย่อหน้า', subject: 'เรื่อง', closing: 'ประโยคสรุป', date: 'วันที่', field: 'ช่อง' }[c.target] || '';
       top.append(cb, el('span', 'form-check-label fw-bold', (i + 1) + '. ' + (c.label || what)), el('span', 'pol-why', c.why || ''));
       card.append(top);
       if (c.target === 'field' && Array.isArray(c.after)) card.append(el('div', 'pol-diff', c.after.map(r => Object.values(r).filter(Boolean).join(' · ')).join('\n')));
@@ -170,6 +264,10 @@
     polUndoBar(chosen.length, a.undo);
   }
 
+  function polIsTable(s) {
+    const l = String(s || '').split('\n').map(x => x.trim()).filter(Boolean);
+    return l.length > 0 && l.every(x => x.charAt(0) === '|');
+  }
   function polUndoBar(n, undo) {
     document.querySelectorAll('.pol-undo').forEach(x => x.remove());
     const bar = el('div', 'pol-undo no-print');
@@ -240,7 +338,11 @@
         const ins = {};
         list.forEach(c => {
           if (c.target === 'para') { const b = out[Number(c.key.slice(1))]; if (b && b.t !== 't' && b.t !== 'pb') b.text = c.after; }
-          else if (c.target === 'insert') (ins[c.key] = ins[c.key] || []).push({ t: 't', rows: String(c.after).split('\n').map(l => l.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map(x => x.trim())) });
+          else if (c.target === 'insert') {
+            const arr = (ins[c.key] = ins[c.key] || []);
+            if (polIsTable(c.after)) arr.push({ t: 't', rows: String(c.after).split('\n').filter(l => l.trim()).map(l => l.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map(x => x.trim())) });
+            else String(c.after).split(/\n\s*\n/).map(x => x.trim()).filter(Boolean).forEach(x => arr.push({ t: 'p', text: x }));
+          }
           else if (c.target === 'subject') L.subject = c.after;
           else if (c.target === 'date') L.date = c.after;
         });
@@ -303,11 +405,13 @@
       }
     };
     let applied = {};
-    return { kind: 'report', title: report.title, hasPhotos: false,
+    return { kind: 'report', title: report.title, hasPhotos: false, caseId: report.caseId || Report.caseId || '',
       collect: () => ({ header: { subject: report.title || '' }, paras: secs.map(s => ({ key: s.key, text: s.content, label: s.title || '' })) }),
       apply: list => {
         applied = {};
         list.forEach(c => { if (c.target === 'para' && orig[c.key] != null) applied[c.key] = c.after; });
+        // รอบ 75: ต่อท้าย/แทรก = เพิ่มย่อหน้าใหม่ท้ายหัวข้อที่ระบบเลือก
+        list.forEach(c => { if (c.target === 'insert' && orig[c.key] != null) applied[c.key] = String(applied[c.key] != null ? applied[c.key] : orig[c.key]).replace(/\s+$/, '') + '\n\n' + c.after; });
         return Object.keys(applied).length ? saveAll(applied, true) : null;
       },
       undo: () => { const back = {}; Object.keys(applied).forEach(k => { back[k] = orig[k]; }); return saveAll(back, false); } };

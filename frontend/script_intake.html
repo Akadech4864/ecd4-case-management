@@ -3,13 +3,14 @@
      แหล่งข้อมูลหลายรูปแบบในครั้งเดียว: ข้อความ (คำร้องทุกข์ / บันทึกประจำวัน / แชต) · ภาพ/PDF (สแกน ถ่ายภาพ สลิป หนังสือรับรอง) · คำให้การในระบบ (เมนูสอบปากคำ)
      → AI อ่านแล้วเติม "ร่างคดี" (หมวด ประเภท ชื่อคดี เหตุโดยย่อ ปจว. บุคคล บัญชี เบอร์ URL) → ผู้ใช้ตรวจ/แก้ → สร้างคดี (อาญาทั่วไป/เว็บพนัน) หรือนิติบุคคลที่ตรวจสอบ (นอมินี)
      เปิดจาก: หน้าแรก → เพิ่มคดีใหม่ → นำเข้าข้อมูลคดี · เมนูสอบปากคำ → "ตั้งต้นคดีจากคำให้การนี้" */
-  const Intake = { step: 'source', text: '', files: [], testimonyId: '', category: '', draft: null, lookups: null, testimonies: null, method: '', notes: [], busy: false };
+  const Intake = { step: 'source', text: '', files: [], testimonyId: '', category: '', draft: null, lookups: null, testimonies: null, method: '', notes: [], busy: false, src: null, composed: null };
   const INTAKE_CATS = [['', 'ให้ AI เลือกหมวดจากเนื้อหา'], ['general', 'คดีอาญาทั่วไป'], ['gambling', 'คดีเว็บพนัน'], ['nominee', 'คดีนอมินี · คนต่างด้าวประกอบธุรกิจ']];
 
   // preset = { testimonyId, category, auto: true = อ่านทันที }
   function openCaseIntake(preset) {
     const p = preset || {};
-    Object.assign(Intake, { step: 'source', text: '', files: [], testimonyId: p.testimonyId || '', category: p.category || '', draft: null, method: '', notes: [] });
+    Object.assign(Intake, { step: 'source', text: p.text || '', files: [], testimonyId: p.testimonyId || '', category: p.category || '', draft: null, method: '', notes: [],
+      src: p.src || (typeof srcNew === 'function' ? srcNew() : null), composed: null });   // รอบ 75: รับกล่องรวมข้อมูลต่อจากหน้า "ให้ AI ร่าง" ได้
     showPage('intake');
     if (p.auto && p.testimonyId) setTimeout(intakeRead, 50);
   }
@@ -50,31 +51,12 @@
     ta.value = Intake.text;
     ta.addEventListener('input', () => { Intake.text = ta.value; });
     s1.append(ta);
-    // ภาพ / PDF
+    // รอบ 75: ไฟล์และแหล่งข้อมูลอื่น — กล่องรวมข้อมูล (หลายไฟล์ · ทั้งโฟลเดอร์ · Google Drive · ไฟล์ในคดี · เอกสารที่เคยทำ)
     const s2 = el('section', 'intake-src');
-    s2.append(el('div', 'intake-src-t', '2. ภาพ / PDF'), el('div', 'small text-secondary mb-1', 'สแกนหรือถ่ายภาพหนังสือร้องเรียน สำเนาประจำวัน สลิปโอนเงิน ภาพแชต หนังสือรับรองบริษัท (ไม่เกิน 6 ไฟล์ · ภาพย่อให้อัตโนมัติ · ไม่เก็บไฟล์ในระบบ)'));
-    const input = el('input', 'd-none');
-    input.type = 'file';
-    input.multiple = true;
-    input.accept = '.pdf,image/*,application/pdf';
-    const drop = el('label', 'conv-drop intake-drop');
-    drop.append(el('i', 'fas fa-cloud-arrow-up fa-lg mb-1'), el('span', 'fw-bold', 'เลือกไฟล์ หรือลากมาวาง'));
-    drop.addEventListener('click', e => { e.preventDefault(); input.click(); });
-    drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('is-over'); });
-    drop.addEventListener('dragleave', () => drop.classList.remove('is-over'));
-    drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('is-over'); intakeAddFiles(e.dataTransfer.files); });
-    input.addEventListener('change', () => { intakeAddFiles(input.files); input.value = ''; });
-    const list = el('div', 'intake-files');
-    Intake.files.forEach((f, i) => {
-      const r = el('div', 'intake-file');
-      r.append(el('i', 'fas ' + (/pdf/.test(f.mimeType) ? 'fa-file-pdf' : 'fa-file-image')), el('span', '', f.name + ' · ' + Math.round(f.base64.length * 0.75 / 1024) + ' KB'));
-      const x = actionButton('btn-sm btn-outline-danger ms-auto', 'fa-xmark', '', () => { Intake.files.splice(i, 1); intakeRender(); });
-      x.title = 'เอาไฟล์นี้ออก';
-      x.setAttribute('aria-label', x.title);
-      r.append(x);
-      list.append(r);
-    });
-    s2.append(drop, input, list);
+    s2.append(el('div', 'intake-src-t', '2. ไฟล์และแหล่งข้อมูลอื่น (รวมได้หลายแหล่ง)'),
+      el('div', 'small text-secondary mb-1', 'ข้อมูลที่มาแบบกระจาย: คำร้อง (Word/PDF) · สลิป/แชต (ภาพ) · รายการเดินบัญชี (Excel/PDF) · ทั้งโฟลเดอร์ (OneDrive ในเครื่อง) · Google Drive — AI รวมเป็นคดีเดียว บอกแหล่งที่มาของแต่ละรายการ และแจ้งข้อมูลที่ขัดกัน'));
+    Intake.src = Intake.src || srcNew();
+    s2.append(srcPanel(Intake.src, { caseId: '', allowModel: false, title: 'กล่องรวมข้อมูล' }));
     // คำให้การในระบบ
     const s3 = el('section', 'intake-src');
     s3.append(el('div', 'intake-src-t', '3. คำให้การในระบบ (เมนูสอบปากคำ)'), el('div', 'small text-secondary mb-1', 'เลือกคำให้การผู้มาแจ้ง/ผู้เสียหาย เพื่อตั้งต้นคดี — ระบบผูกคำให้การกับคดีที่สร้างให้'));
@@ -146,10 +128,14 @@
   }
 
   async function intakeRead() {
-    if (!Intake.text.trim() && !Intake.files.length && !Intake.testimonyId) return Swal.fire({ icon: 'warning', title: 'ใส่ข้อความ ไฟล์ หรือเลือกคำให้การก่อน' });
+    const hasSrc = typeof srcHasAny === 'function' && srcHasAny(Intake.src);
+    if (Intake.src && srcBusy(Intake.src)) return Swal.fire({ icon: 'info', title: 'รออ่านไฟล์ในกล่องรวมข้อมูลให้ครบก่อน' });
+    if (!Intake.text.trim() && !Intake.files.length && !Intake.testimonyId && !hasSrc) return Swal.fire({ icon: 'warning', title: 'ใส่ข้อความ ไฟล์ หรือเลือกคำให้การก่อน' });
+    Intake.composed = hasSrc ? await srcCompose(Intake.src) : null;
     showLoader(true);
     try {
-      const res = await callApi('apiCaseIntakeRead', { text: Intake.text, files: Intake.files.map(f => ({ mimeType: f.mimeType, base64: f.base64 })), testimonyId: Intake.testimonyId, category: Intake.category });
+      const res = await callApi('apiCaseIntakeRead', { text: Intake.text, files: Intake.files.map(f => ({ mimeType: f.mimeType, base64: f.base64 })), testimonyId: Intake.testimonyId, category: Intake.category,
+        sources: Intake.composed ? Intake.composed.sources : [] });
       showLoader(false);
       if (!res || !res.success) return showApiError(res, 'อ่านข้อมูลไม่สำเร็จ');
       Object.assign(Intake, { draft: res.draft, lookups: res.lookups, method: res.method, notes: res.draft.notes || [], step: 'review' });
@@ -208,6 +194,7 @@
       x.title = 'ลบบุคคลนี้';
       x.setAttribute('aria-label', x.title);
       r.append(x);
+      if ((p.src || []).length) r.append(el('div', 'src-tag', 'แหล่ง: ' + p.src.join(' · ')));   // รอบ 75
       persons.append(r);
     });
     const addP = actionButton('btn-sm btn-outline-primary', 'fa-user-plus', 'เพิ่มบุคคล', () => { D.persons.push({ fullName: '', role: 'ผู้เสียหาย / ผู้กล่าวหา', idCard: '', phone: '', address: '', detail: '' }); intakeRender(); });
@@ -222,10 +209,30 @@
         x.title = 'ลบบัญชีนี้';
         x.setAttribute('aria-label', x.title);
         r.append(x);
+        if ((a.src || []).length) r.append(el('div', 'src-tag', 'แหล่ง: ' + a.src.join(' · ')));
         accs.append(r);
       });
       const addA = actionButton('btn-sm btn-outline-primary', 'fa-plus', 'เพิ่มบัญชี', () => { D.accounts.push({ bank: '', accountNo: '', accountName: '', note: '' }); intakeRender(); });
       box.append(sec('บัญชีธนาคารที่เกี่ยวข้อง (' + (D.accounts || []).length + ') — เข้าทะเบียนบัญชีของคดี', accs, addA));
+    }
+    // รอบ 75 ขั้น 3: ข้อมูลที่ขัดกันระหว่างแหล่ง + ลำดับเหตุการณ์ (บอกแหล่งของแต่ละรายการ)
+    if ((D.conflicts || []).length) {
+      const ul = el('ul', 'mb-0 small');
+      D.conflicts.forEach(c => ul.append(el('li', '', [c.topic, c.detail].filter(Boolean).join(': ') + ((c.src || []).length ? ' (แหล่ง: ' + c.src.join(' · ') + ')' : ''))));
+      const warn = el('div', 'app-notice is-warn');
+      warn.append(el('b', 'small', '⚠ ข้อมูลที่ไม่ตรงกันระหว่างแหล่ง — ตรวจกับต้นฉบับก่อนสร้างคดี'), ul);
+      box.append(sec('ข้อมูลที่ขัดกัน (' + D.conflicts.length + ')', warn));
+    }
+    if ((D.timeline || []).length) {
+      const ol = el('ol', 'small mb-1 intake-tl');
+      D.timeline.forEach(t => ol.append(el('li', '', (t.when ? t.when + ' — ' : '') + t.what + ((t.src || []).length ? ' (' + t.src.join(' · ') + ')' : ''))));
+      const lab = el('label', 'form-check small');
+      const cb = el('input', 'form-check-input');
+      cb.type = 'checkbox';
+      cb.checked = D._tl !== false;
+      cb.addEventListener('change', () => { D._tl = cb.checked; });
+      lab.append(cb, el('span', 'form-check-label', 'ใส่ลำดับเหตุการณ์ต่อท้าย "เหตุโดยย่อ" เมื่อสร้างคดี'));
+      box.append(sec('ลำดับเหตุการณ์จากทุกแหล่ง (' + D.timeline.length + ')', ol, lab));
     }
     const bar = el('div', 'd-flex flex-wrap gap-2 align-items-center mt-3');
     bar.append(actionButton('btn-sm btn-outline-light', 'fa-arrow-left', 'กลับไปแหล่งข้อมูล', () => { Intake.step = 'source'; intakeRender(); }),
@@ -240,7 +247,9 @@
     if (D.category === 'nominee' ? !String(D.company.name || '').trim() : !String(D.caseName || '').trim()) return Swal.fire({ icon: 'warning', title: D.category === 'nominee' ? 'ใส่ชื่อนิติบุคคล' : 'ใส่ชื่อคดี' });
     showLoader(true);
     try {
-      const res = await callApi('apiCaseIntakeCreate', D);
+      const send = Object.assign({}, D);
+      if ((D.timeline || []).length && D._tl !== false) send.summary = (String(D.summary || '') + '\n\nลำดับเหตุการณ์:\n' + D.timeline.map((t, i) => (i + 1) + ') ' + (t.when ? t.when + ' ' : '') + t.what).join('\n')).slice(0, 3000);
+      const res = await callApi('apiCaseIntakeCreate', send);
       showLoader(false);
       if (!res || !res.success) return showApiError(res, 'สร้างคดีไม่สำเร็จ');
       Cases.list = [];
@@ -250,10 +259,38 @@
       Intake.step = 'source';
       Intake.testimonies = null;
       if (Iv && Array.isArray(Iv.list)) Iv.list = [];
+      const composed = Intake.composed;
+      Intake.composed = null;
+      Intake.src = typeof srcNew === 'function' ? srcNew() : null;
       if (res.companyId) openCompany(res.companyId);
-      else openCase(res.caseId);
+      else {
+        openCase(res.caseId);
+        if (composed && composed.sources.length) intakeOfferSet(res.caseId, D.category, composed);   // รอบ 75: ชุดเอกสารเริ่มต้นจากข้อมูลเดียวกัน
+      }
     } catch (error) {
       showError(error);
     }
+  }
+  // รอบ 75 ขั้น 3: หลังสร้างคดี — เสนอชุดเอกสารเริ่มต้น แล้วให้ AI เติมทั้งชุดจากกล่องรวมข้อมูลเดียวกัน
+  async function intakeOfferSet(caseId, category, composed) {
+    if (typeof DS_SETS === 'undefined' || typeof dsStart !== 'function') return;
+    const pref = category === 'gambling' ? 'provider' : 'complaint';
+    const html = el('div', 'text-start');
+    html.append(el('div', 'small mb-2', 'ใช้ข้อมูลในกล่องรวมข้อมูลเดิม (' + composed.sources.length + ' แหล่ง) ร่างชุดเอกสารเริ่มต้นของคดีนี้ได้เลย — AI เติมทุกฉบับ ตรวจแก้ก่อนใช้'));
+    const sel = el('select', 'form-select');
+    sel.setAttribute('aria-label', 'ชุดเอกสาร');
+    DS_SETS.forEach(s => sel.append(Object.assign(el('option', '', s.title + ' (' + s.ids.length + ' ฉบับ)'), { value: s.key })));
+    sel.value = DS_SETS.some(s => s.key === pref) ? pref : DS_SETS[0].key;
+    html.append(sel);
+    const r = await Swal.fire({ title: 'ทำชุดเอกสารเริ่มต้นต่อเลยไหม?', html: html, showCancelButton: true, confirmButtonText: '<i class="fas fa-layer-group me-1"></i>ร่างชุดเอกสาร', cancelButtonText: 'ไว้ทีหลัง' });
+    if (!r.isConfirmed) return;
+    const key = sel.value;
+    showPage('convert');
+    await new Promise(res => setTimeout(res, 80));
+    await dsStart(key, null);
+    const S = dsActive();
+    if (!S) return;
+    S.caseId = caseId;
+    await dsAiFill('จัดข้อมูลจากทุกแหล่งลงทุกฉบับในชุด', composed.sources);
   }
 </script>

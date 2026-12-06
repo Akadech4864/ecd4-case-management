@@ -216,13 +216,22 @@
   }
 
   /* ---------- AI เติมทั้งชุด ---------- */
-  async function dsAiFill(text) {
+  // รอบ 75: กล่องรวมข้อมูลหลายแหล่งสำหรับชุดเอกสาร (คงไว้ระหว่างเปิดหน้า)
+  let DS_SRC = null;
+  async function dsAiFill(text, sources) {
     const S = dsActive();
     if (!S) return;
     let prompt = text;
-    if (!prompt) {
+    let srcs = sources || [];
+    if (!prompt && typeof srcDialog === 'function') {
+      DS_SRC = DS_SRC || srcNew();
+      const r = await srcDialog(DS_SRC, { title: 'ให้ AI เติมทั้งชุด "' + S.title + '"', caseId: S.caseId || '', confirm: '<i class="fas fa-wand-magic-sparkles me-1"></i>เติมทั้งชุด', maxLength: 30000,
+        placeholder: 'พิมพ์หรือวางข้อเท็จจริง (คำร้อง รายงาน ข้อความแชท) และ/หรือเพิ่มไฟล์หลายแหล่งในกล่องด้านล่าง — AI เติมทุกฉบับในชุดครั้งเดียว · ไม่แต่งชื่อ เลขบัตร ทะเบียนรถ เลขบัญชี วันที่ จำนวนเงิน ที่อยู่' });
+      if (!r) return;
+      prompt = r.prompt || 'จัดข้อมูลจากกล่องรวมข้อมูลลงทุกฉบับในชุด';
+      srcs = r.composed ? r.composed.sources : [];
+    } else if (!prompt) {
       const r = await Swal.fire({ title: 'ให้ AI เติมทั้งชุด "' + escapeHtml(S.title) + '"', input: 'textarea', width: 760,
-        inputPlaceholder: 'พิมพ์หรือวางข้อเท็จจริงทั้งหมด (คำร้อง รายงาน ข้อความแชท) — AI เติมทุกฉบับในชุดครั้งเดียว · ไม่แต่งชื่อ เลขบัตร ทะเบียนรถ เลขบัญชี วันที่ จำนวนเงิน ที่อยู่ ช่องที่ไม่มีข้อมูลเว้นไว้ให้กรอกเอง',
         inputAttributes: { maxlength: '30000', 'aria-label': 'ข้อเท็จจริงสำหรับทั้งชุด' }, showCancelButton: true,
         confirmButtonText: '<i class="fas fa-wand-magic-sparkles me-1"></i>เติมทั้งชุด', cancelButtonText: 'ยกเลิก', inputValidator: v => (!String(v || '').trim() ? 'พิมพ์ข้อเท็จจริงก่อน' : undefined) });
       if (!r.isConfirmed) return;
@@ -231,7 +240,7 @@
     dsSync();
     showLoader(true);
     try {
-      const res = await callApi('apiAiDraftSet', { ids: S.ids, sourceText: prompt, docs: S.docs });
+      const res = await callApi('apiAiDraftSet', { ids: S.ids, sourceText: prompt, sources: srcs, docs: S.docs });
       showLoader(false);
       if (!res || !res.success) return showApiError(res, 'AI เติมทั้งชุดไม่สำเร็จ');
       if (dsActive() !== S) return res;   // ระหว่างรอ AI ผู้ใช้ออกจากชุด/เปิดเอกสารอื่นแล้ว

@@ -1,0 +1,486 @@
+<script>
+  /* ================= รอบ 75: กล่องรวมข้อมูลหลายแหล่ง — backend/sources.js =================
+     ใช้ร่วม: ตั้งต้นคดี · ให้ AI ร่าง (หน้าสร้าง/แปลงเอกสาร) · ชุดเอกสาร · ✨ ทำให้สมบูรณ์ (ต่อท้าย/แทรก/ร่างใหม่) · รายงานคดี
+     แหล่ง: วางข้อความ · ไฟล์หลายไฟล์ / ทั้งโฟลเดอร์ (OneDrive ที่ซิงก์ในเครื่องเลือกได้ทันที) · Google Drive (โฟลเดอร์ที่แชร์ให้ระบบ)
+            ไฟล์และรายงานในคดี · เอกสารที่เคยทำ
+     Word (.docx) / Excel (.xlsx) อ่านตรงไม่ใช้ AI · PDF/ภาพ ให้ AI ถอดข้อความ · CSV/ข้อความ อ่านในเครื่อง
+     แต่ละการ์ด: เลือกใช้/ไม่ใช้ · แก้ข้อความที่อ่านได้ · "ใช้เป็นต้นแบบ" (เลียนแบบโครง/สำนวน — ข้อเท็จจริงของต้นแบบไม่ถูกนำมาใช้)
+     ไม่เก็บไฟล์ในระบบ (อ่านแล้วส่ง AI เท่านั้น) · ข้อความรวมยาวเกิน → ย่อแหล่งที่ยาวที่สุดก่อน (เก็บชื่อ/ตัวเลขครบ) */
+  const SRC_EXT = /\.(pdf|docx|xlsx|csv|txt|md|json|png|jpe?g|gif|webp|heic|heif)$/i;
+  const SRC_TEXT_EXT = /\.(csv|txt|md|json)$/i;
+  const SRC_MAX_ITEMS = 30;
+  const SRC_BUDGET = 55000;
+  const SRC_METHOD = { docx: 'Word อ่านตรง', xlsx: 'Excel อ่านตรง', text: 'ข้อความ', AI: 'AI ถอดข้อความ', case: 'ไฟล์ในคดี', report: 'รายงานในคดี', officedoc: 'เอกสารที่เคยทำ', drive: 'Google Drive' };
+
+  function srcNew() { return { items: [], seq: 0, sub: '', subData: null }; }
+  function srcUsed(st) { return (st && st.items || []).filter(x => x.use && x.status === 'ok' && !x.model); }
+  function srcModel(st) { return (st && st.items || []).find(x => x.model && x.status === 'ok') || null; }
+  function srcHasAny(st) { return srcUsed(st).length > 0; }
+  function srcBusy(st) { return (st && st.items || []).some(x => x.status === 'reading'); }
+  function srcChars(st) { return srcUsed(st).reduce((n, x) => n + (x.short || x.text || '').length, 0); }
+  function srcMimeOf(file) {
+    const n = String(file.name || '').toLowerCase();
+    if (/\.xlsx$/.test(n)) return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    if (/\.docx$/.test(n)) return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    if (/\.pdf$/.test(n)) return 'application/pdf';
+    return file.type || (typeof mimeFromName === 'function' ? mimeFromName(file.name) : '') || '';
+  }
+  function srcIcon(x) {
+    const n = String(x.name || '').toLowerCase();
+    if (x.method === 'report') return 'fa-file-signature';
+    if (x.method === 'officedoc') return 'fa-folder-open';
+    if (x.method === 'case') return 'fa-briefcase';
+    if (x.via === 'drive') return 'fa-brands fa-google-drive';
+    if (x.via === 'paste') return 'fa-paste';
+    if (/\.docx$/.test(n)) return 'fa-file-word';
+    if (/\.xlsx$|\.csv$/.test(n)) return 'fa-file-excel';
+    if (/\.pdf$/.test(n)) return 'fa-file-pdf';
+    if (/\.(png|jpe?g|gif|webp|heic|heif)$/.test(n)) return 'fa-file-image';
+    return 'fa-file-lines';
+  }
+  // CSV/ข้อความ: UTF-8 ก่อน ถ้าไม่ใช่ (ไฟล์ไทยจาก Excel เก่า) ใช้ windows-874
+  async function srcReadTextFile(file) {
+    const buf = await file.arrayBuffer();
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch (e) { /* ไม่ใช่ UTF-8 */ }
+    try { return new TextDecoder('windows-874').decode(buf); } catch (e) { return new TextDecoder().decode(buf); }
+  }
+  function srcShrinkImage(file) {
+    return new Promise((res, rej) => {
+      const url = URL.createObjectURL(file);
+      const im = new Image();
+      im.onload = () => {
+        const s = Math.min(1, 1800 / Math.max(im.naturalWidth, im.naturalHeight));
+        const c = document.createElement('canvas');
+        c.width = Math.round(im.naturalWidth * s);
+        c.height = Math.round(im.naturalHeight * s);
+        const g = c.getContext('2d');
+        g.fillStyle = '#fff';
+        g.fillRect(0, 0, c.width, c.height);
+        g.drawImage(im, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        res(c.toDataURL('image/jpeg', 0.85).split(',')[1]);
+      };
+      im.onerror = () => { URL.revokeObjectURL(url); rej(new Error('เปิดภาพไม่ได้')); };
+      im.src = url;
+    });
+  }
+  function srcPush(st, item) {
+    if (st.items.length >= SRC_MAX_ITEMS) return null;
+    const x = Object.assign({ id: 's' + (++st.seq), use: true, status: 'reading', text: '', short: '', model: false }, item);
+    st.items.push(x);
+    return x;
+  }
+  function srcApply(x, res) {
+    if (!res || !res.success) { x.status = 'error'; x.error = (res && res.message) || 'อ่านไม่ได้'; return; }
+    Object.assign(x, { status: 'ok', text: res.text, method: res.method || x.method, kind: res.kind || '', stats: res.stats || null, truncated: !!res.truncated, short: '' });
+    if (res.name && (!x.name || x.via === 'drive')) x.name = res.name;
+  }
+  async function srcCall(x, payload, redraw) {
+    try { srcApply(x, await callApi('apiSourceRead', payload)); } catch (e) { x.status = 'error'; x.error = String((e && e.message) || e).slice(0, 160); }
+    redraw();
+  }
+
+  // ไฟล์ (เลือก / ลากวาง / ทั้งโฟลเดอร์) → อ่านทีละไฟล์
+  async function srcAddFiles(st, fileList, redraw) {
+    const all = [...(fileList || [])];
+    const ok = all.filter(f => SRC_EXT.test(f.name));
+    const room = SRC_MAX_ITEMS - st.items.length;
+    const take = ok.slice(0, Math.max(0, room));
+    const skipped = all.length - ok.length, over = ok.length - take.length;
+    if (skipped || over) st.note = [skipped ? 'ข้าม ' + skipped + ' ไฟล์ที่ยังไม่รองรับ (เช่น .doc .xls แบบเก่า — บันทึกเป็น .docx/.xlsx ก่อน)' : '', over ? 'รับได้ครั้งละไม่เกิน ' + SRC_MAX_ITEMS + ' แหล่ง (ข้าม ' + over + ' ไฟล์)' : ''].filter(Boolean).join(' · ');
+    const jobs = take.map(f => ({ f: f, x: srcPush(st, { name: f.webkitRelativePath || f.relPath || f.name, via: 'file' }) })).filter(j => j.x);
+    redraw();
+    for (const j of jobs) {
+      const f = j.f, x = j.x;
+      try {
+        if (SRC_TEXT_EXT.test(f.name)) {
+          const t = String(await srcReadTextFile(f)).replace(/\r\n?/g, '\n').trim().slice(0, 60000);
+          srcApply(x, t ? { success: true, text: t, method: 'text' } : { success: false, message: 'ไฟล์ว่าง' });
+          redraw();
+          continue;
+        }
+        if (f.size > 10 * 1024 * 1024) { srcApply(x, { success: false, message: 'ไฟล์ใหญ่เกิน 10 MB' }); redraw(); continue; }
+        const mime = srcMimeOf(f);
+        const isImg = /^image\//.test(mime);
+        const b64 = isImg ? await srcShrinkImage(f) : await readFileBase64(f);
+        await srcCall(x, { fileName: f.name, mimeType: isImg ? 'image/jpeg' : mime, base64: b64 }, redraw);
+      } catch (e) {
+        srcApply(x, { success: false, message: String((e && e.message) || e).slice(0, 160) });
+        redraw();
+      }
+    }
+  }
+  // ลากโฟลเดอร์มาวาง: อ่านไฟล์ในโฟลเดอร์ย่อยด้วย (สูงสุด 200 รายการ)
+  async function srcFilesFromDrop(dt) {
+    const items = [...(dt.items || [])].map(i => i.webkitGetAsEntry ? i.webkitGetAsEntry() : null).filter(Boolean);
+    if (!items.length) return [...(dt.files || [])];
+    const out = [];
+    const walk = async (entry, path) => {
+      if (out.length >= 200) return;
+      if (entry.isFile) {
+        const f = await new Promise((res, rej) => entry.file(res, rej));
+        f.relPath = path + f.name;
+        out.push(f);
+      } else if (entry.isDirectory) {
+        const reader = entry.createReader();
+        let batch;
+        do {
+          batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+          for (const e of batch) await walk(e, path + entry.name + '/');
+        } while (batch.length && out.length < 200);
+      }
+    };
+    for (const e of items) await walk(e, '');
+    return out;
+  }
+
+  // ---------- ข้อความรวมสำหรับ AI (ย่อแหล่งที่ยาวที่สุดก่อนจนพอดี) ----------
+  async function srcCompose(st, budget) {
+    const B = budget || SRC_BUDGET;
+    const used = srcUsed(st);
+    const len = () => used.reduce((n, x) => n + (x.short || x.text).length, 0);
+    let condensed = 0;
+    if (len() > B) showLoader(true);
+    try {
+      for (let guard = 0; guard < 12 && len() > B; guard++) {
+        const cand = used.filter(x => !x.short && x.text.length > 3000).sort((a, b) => b.text.length - a.text.length)[0];
+        if (!cand) break;
+        const target = Math.max(1500, Math.min(20000, Math.floor(cand.text.length * B / len() * 0.9)));
+        let res = null;
+        try { res = await callApi('apiSourceCondense', { name: cand.name, text: cand.text, budget: target }); } catch (e) { res = null; }
+        cand.short = res && res.success ? res.text : cand.text.slice(0, target);
+        cand.shortMethod = res && res.success ? res.method : 'cut';
+        condensed++;
+      }
+    } finally {
+      showLoader(false);
+    }
+    let total = len();
+    const sources = used.map(x => {
+      let t = x.short || x.text;
+      if (total > B) t = t.slice(0, Math.max(800, Math.floor(t.length * B / total)));
+      return { name: x.name, text: t };
+    });
+    const m = srcModel(st);
+    return { sources: sources, model: m ? { name: m.name, text: m.text.slice(0, 20000) } : null, chars: sources.reduce((n, s) => n + s.text.length, 0), condensed: condensed };
+  }
+  function srcAsText(sources) { return (sources || []).map((s, i) => '=== แหล่งที่ ' + (i + 1) + ': ' + s.name + ' ===\n' + s.text).join('\n\n'); }
+
+  // ---------- แผงกล่องรวมข้อมูล ----------
+  // opts = { caseId, allowModel, title, hint, onChange }
+  function srcPanel(st, opts) {
+    const o = opts || {};
+    const box = el('section', 'src-box');
+    const draw = () => {
+      box.replaceChildren(...srcBuild(st, o, draw));
+      if (o.onChange) o.onChange(st);
+    };
+    draw();
+    return box;
+  }
+  function srcBuild(st, o, draw) {
+    const out = [];
+    const used = srcUsed(st);
+    const head = el('div', 'src-head');
+    head.append(el('i', 'fas fa-boxes-stacked text-accent'), el('b', '', o.title || 'กล่องรวมข้อมูลหลายแหล่ง'),
+      el('span', 'src-chip', used.length + ' แหล่ง · ' + srcChars(st).toLocaleString('th-TH') + ' ตัวอักษร' + (srcModel(st) ? ' · มีต้นแบบ' : '')));
+    out.push(head);
+    if (o.hint) out.push(el('div', 'small text-secondary mb-1', o.hint));
+    // ปุ่มเพิ่มแหล่ง
+    const fileIn = el('input', 'd-none');
+    fileIn.type = 'file';
+    fileIn.multiple = true;
+    fileIn.accept = '.pdf,.docx,.xlsx,.csv,.txt,.md,.json,image/*';
+    fileIn.addEventListener('change', () => { const f = [...fileIn.files]; fileIn.value = ''; srcAddFiles(st, f, draw); });
+    const dirIn = el('input', 'd-none');
+    dirIn.type = 'file';
+    dirIn.multiple = true;
+    dirIn.setAttribute('webkitdirectory', '');
+    dirIn.addEventListener('change', () => { const f = [...dirIn.files]; dirIn.value = ''; srcAddFiles(st, f, draw); });
+    const sub = k => () => { st.sub = st.sub === k ? '' : k; st.subData = null; draw(); };
+    const bar = el('div', 'src-bar');
+    const b = (icon, label, fn, title) => { const x = actionButton('btn-sm btn-outline-light', icon, label, fn); if (title) x.title = title; return x; };
+    bar.append(b('fa-paste', 'วางข้อความ', sub('paste'), 'วางข้อความยาว เช่น แชต คำร้อง รายงาน (ตั้งชื่อแต่ละชุดได้)'),
+      b('fa-file-arrow-up', 'เลือกไฟล์', () => fileIn.click(), 'เลือกได้หลายไฟล์: Word · Excel · PDF · ภาพ · CSV/ข้อความ'),
+      b('fa-folder-tree', 'ทั้งโฟลเดอร์', () => dirIn.click(), 'เลือกทั้งโฟลเดอร์ — โฟลเดอร์ OneDrive ที่ซิงก์ในเครื่องเลือกได้ทันที'),
+      b('fa-brands fa-google-drive', 'Google Drive', sub('drive'), 'วางลิงก์โฟลเดอร์ที่แชร์ให้บัญชีของระบบ'),
+      b('fa-briefcase', 'ไฟล์/รายงานในคดี', sub('case'), 'ไฟล์ที่อัปโหลดในคดี และรายงานของคดี (เลือกคดีอื่นที่เข้าถึงได้เพื่อใช้เป็นต้นแบบได้)'),
+      b('fa-folder-open', 'เอกสารที่เคยทำ', sub('office'), 'เอกสารที่บันทึกไว้ในหน้าสร้าง/แปลงเอกสาร'), fileIn, dirIn);
+    out.push(bar);
+    if (st.sub) out.push(srcSubPanel(st, o, draw));
+    // พื้นที่ลากวาง
+    const drop = el('div', 'src-drop');
+    drop.append(el('i', 'fas fa-cloud-arrow-up me-2'), document.createTextNode('ลากไฟล์หรือโฟลเดอร์มาวางที่นี่ (ครั้งละไม่เกิน ' + SRC_MAX_ITEMS + ' แหล่ง · ไฟล์ละไม่เกิน 10 MB)'));
+    drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('is-over'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('is-over'));
+    drop.addEventListener('drop', async e => { e.preventDefault(); drop.classList.remove('is-over'); srcAddFiles(st, await srcFilesFromDrop(e.dataTransfer), draw); });
+    out.push(drop);
+    if (st.note) out.push(el('div', 'app-notice small my-1', st.note));
+    // การ์ดแหล่งข้อมูล
+    const list = el('div', 'src-list');
+    st.items.forEach((x, i) => list.append(srcCard(st, x, i, o, draw)));
+    out.push(list);
+    if (st.items.length) {
+      const foot = el('div', 'd-flex flex-wrap gap-2 align-items-center mt-1');
+      foot.append(el('span', 'small text-secondary', 'ไม่เก็บไฟล์ไว้ในระบบ — อ่านแล้วส่งให้ AI เท่านั้น · ข้อความรวมยาวเกินระบบย่อแหล่งที่ยาวที่สุดให้ก่อน (เก็บชื่อ ตัวเลข วันที่ครบ)'),
+        actionButton('btn-sm btn-link text-danger ms-auto', 'fa-trash', 'ล้างทั้งหมด', () => { st.items = []; st.note = ''; draw(); }));
+      out.push(foot);
+    }
+    return out;
+  }
+  function srcCard(st, x, i, o, draw) {
+    const c = el('div', 'src-card' + (x.use ? '' : ' is-off') + (x.model ? ' is-model' : '') + (x.status === 'error' ? ' is-err' : ''));
+    const top = el('div', 'src-card-top');
+    const cb = el('input', 'form-check-input');
+    cb.type = 'checkbox';
+    cb.checked = !!x.use;
+    cb.disabled = x.status !== 'ok' || x.model;
+    cb.setAttribute('aria-label', 'ใช้แหล่ง ' + x.name);
+    cb.addEventListener('change', () => { x.use = cb.checked; draw(); });
+    const icon = srcIcon(x);
+    top.append(cb, el('i', (icon.indexOf('fa-brands') === 0 ? '' : 'fas ') + icon + ' src-ic'), el('span', 'src-name', x.name || 'แหล่งที่ ' + (i + 1)));
+    const meta = [];
+    if (x.status === 'reading') meta.push('กำลังอ่าน…');
+    else if (x.status === 'error') meta.push('อ่านไม่ได้: ' + (x.error || ''));
+    else {
+      meta.push(SRC_METHOD[x.method] || x.method || '', (x.text || '').length.toLocaleString('th-TH') + ' ตัวอักษร');
+      const s = x.stats;
+      if (s) meta.push(...[s.accounts && 'บัญชี ' + s.accounts, s.phones && 'โทร ' + s.phones, s.ids && 'เลขบัตร ' + s.ids, s.money && 'ยอดเงิน ' + s.money, s.urls && 'ลิงก์ ' + s.urls].filter(Boolean));
+      if (x.short) meta.push('ย่อแล้วเหลือ ' + x.short.length.toLocaleString('th-TH') + (x.shortMethod === 'AI' ? ' (AI)' : ''));
+      if (x.truncated) meta.push('ยาวเกิน ตัดเหลือ 60,000');
+    }
+    top.append(el('span', 'src-meta', meta.filter(Boolean).join(' · ')));
+    if (x.status === 'reading') top.append(el('span', 'spinner-border spinner-border-sm text-accent ms-1'));
+    const tools = el('span', 'src-tools');
+    if (x.status === 'ok') {
+      const v = actionButton('btn-sm btn-outline-light', 'fa-pen', '', () => { x.open = !x.open; draw(); });
+      v.title = x.open ? 'ซ่อนข้อความ' : 'ดู/แก้ข้อความที่อ่านได้';
+      v.setAttribute('aria-label', v.title);
+      tools.append(v);
+      if (o.allowModel) {
+        const m = actionButton('btn-sm ' + (x.model ? 'btn-warning' : 'btn-outline-warning'), 'fa-clone', x.model ? 'ต้นแบบ' : 'ใช้เป็นต้นแบบ', () => {
+          const on = !x.model;
+          st.items.forEach(y => { y.model = false; });
+          x.model = on;
+          draw();
+        });
+        m.title = 'ใช้เอกสารนี้เป็นแบบอย่างโครงหัวข้อและสำนวน (ข้อเท็จจริงของต้นแบบไม่ถูกนำมาใช้)';
+        tools.append(m);
+      }
+    }
+    if (x.status === 'error' && x.retry) tools.append(actionButton('btn-sm btn-outline-light', 'fa-rotate', 'ลองใหม่', () => { x.status = 'reading'; draw(); x.retry(); }));
+    const del = actionButton('btn-sm btn-outline-danger', 'fa-xmark', '', () => { st.items.splice(st.items.indexOf(x), 1); draw(); });
+    del.setAttribute('aria-label', 'เอา ' + x.name + ' ออก');
+    tools.append(del);
+    top.append(tools);
+    c.append(top);
+    if (x.open && x.status === 'ok') {
+      const ta = el('textarea', 'form-control form-control-sm src-text');
+      ta.rows = 8;
+      ta.value = x.text;
+      ta.setAttribute('aria-label', 'ข้อความของ ' + x.name);
+      ta.addEventListener('change', () => { x.text = ta.value.slice(0, 60000); x.short = ''; draw(); });
+      c.append(ta, el('div', 'small text-secondary', 'แก้ข้อความที่อ่านผิดได้ (เช่น ตัวเลขจากภาพ) — ระบบใช้ข้อความนี้แทนต้นฉบับ'));
+    }
+    return c;
+  }
+
+  // ---------- แผงย่อย: วางข้อความ / Google Drive / ไฟล์ในคดี / เอกสารที่เคยทำ (อยู่ในแผงเดียวกัน ไม่เปิดหน้าต่างซ้อน) ----------
+  function srcSubPanel(st, o, draw) {
+    const p = el('div', 'src-sub');
+    const close = actionButton('btn-sm btn-link ms-auto', 'fa-xmark', 'ปิด', () => { st.sub = ''; draw(); });
+    const head = (t) => { const h = el('div', 'd-flex align-items-center mb-1'); h.append(el('b', 'small', t), close); return h; };
+    const d = st.subData = st.subData || {};
+    if (st.sub === 'paste') {
+      const name = el('input', 'form-control form-control-sm mb-1');
+      name.placeholder = 'ชื่อชุดข้อความ เช่น แชต LINE ผู้เสียหาย';
+      name.setAttribute('aria-label', 'ชื่อชุดข้อความ');
+      const ta = el('textarea', 'form-control form-control-sm');
+      ta.rows = 6;
+      ta.maxLength = 60000;
+      ta.placeholder = 'วางข้อความยาวได้ (ไม่เกิน 60,000 ตัวอักษรต่อชุด)';
+      ta.setAttribute('aria-label', 'ข้อความ');
+      const add = actionButton('btn-sm btn-primary mt-1', 'fa-plus', 'เพิ่มลงกล่อง', () => {
+        const t = ta.value.replace(/\r\n?/g, '\n').trim();
+        if (!t) return ta.focus();
+        const x = srcPush(st, { name: name.value.trim() || 'ข้อความที่วาง ' + (st.items.filter(y => y.via === 'paste').length + 1), via: 'paste' });
+        if (x) srcApply(x, { success: true, text: t, method: 'text' });
+        st.sub = '';
+        draw();
+      });
+      p.append(head('วางข้อความ'), name, ta, add);
+      setTimeout(() => ta.focus(), 30);
+      return p;
+    }
+    if (st.sub === 'drive') {
+      p.append(head('Google Drive — โฟลเดอร์ที่แชร์ให้บัญชีของระบบ'),
+        el('div', 'small text-secondary mb-1', 'แชร์โฟลเดอร์ (สิทธิ์ผู้มีสิทธิ์อ่าน) ให้บัญชี Google ที่ติดตั้งระบบ (สอบถามผู้ดูแลระบบ) แล้ววางลิงก์ · ระบบไม่อ่านโฟลเดอร์ข้อมูลของระบบเอง · OneDrive: เลือก "ทั้งโฟลเดอร์" จากโฟลเดอร์ OneDrive ในเครื่องได้เลย'));
+      const row = el('div', 'd-flex gap-2');
+      const url = el('input', 'form-control form-control-sm');
+      url.placeholder = 'https://drive.google.com/drive/folders/...';
+      url.setAttribute('aria-label', 'ลิงก์โฟลเดอร์ Google Drive');
+      url.value = d.url || '';
+      const go = actionButton('btn-sm btn-primary', 'fa-magnifying-glass', 'ดูไฟล์', async () => {
+        d.url = url.value.trim();
+        d.loading = true; d.err = ''; draw();
+        try {
+          const r = await callApi('apiSourceDriveList', { url: d.url });
+          if (!r || !r.success) d.err = (r && r.message) || 'เปิดโฟลเดอร์ไม่ได้';
+          else { d.list = r; d.pick = r.files.map(() => true); }
+        } catch (e) { d.err = String((e && e.message) || e); }
+        d.loading = false;
+        draw();
+      });
+      row.append(url, go);
+      p.append(row);
+      if (d.loading) p.append(el('div', 'small mt-1', 'กำลังเปิดโฟลเดอร์…'));
+      if (d.err) p.append(el('div', 'small text-danger mt-1', d.err));
+      if (d.list) {
+        p.append(el('div', 'small fw-bold mt-2', 'โฟลเดอร์ "' + (d.list.folderName || '') + '" · ' + d.list.files.length + ' ไฟล์' + (d.list.more ? ' (มีอีก ' + d.list.more + ' ไฟล์)' : '') + (d.list.skipped ? ' · ข้ามไฟล์ที่ไม่รองรับ ' + d.list.skipped : '')));
+        const ul = el('div', 'src-pick');
+        d.list.files.forEach((f, i) => {
+          const l = el('label', 'form-check small');
+          const c = el('input', 'form-check-input');
+          c.type = 'checkbox';
+          c.checked = d.pick[i];
+          c.addEventListener('change', () => { d.pick[i] = c.checked; });
+          l.append(c, el('span', 'form-check-label', f.name));
+          ul.append(l);
+        });
+        p.append(ul, actionButton('btn-sm btn-primary mt-1', 'fa-plus', 'อ่านไฟล์ที่เลือก', async () => {
+          const files = d.list.files.filter((f, i) => d.pick[i]);
+          st.sub = '';
+          const jobs = files.map(f => ({ f: f, x: srcPush(st, { name: f.name, via: 'drive' }) })).filter(j => j.x);
+          draw();
+          for (const j of jobs) { j.x.retry = () => srcCall(j.x, { driveFileId: j.f.id, name: j.f.name }, draw); await srcCall(j.x, { driveFileId: j.f.id, name: j.f.name }, draw); }
+        }));
+      }
+      return p;
+    }
+    if (st.sub === 'case') {
+      p.append(head('ไฟล์และรายงานในคดี'));
+      const sel = el('select', 'form-select form-select-sm mb-1');
+      sel.setAttribute('aria-label', 'เลือกคดี');
+      sel.append(Object.assign(el('option', '', 'เลือกคดี…'), { value: '' }));
+      (d.cases || []).forEach(c => sel.append(Object.assign(el('option', '', (c.caseNo ? c.caseNo + ' · ' : '') + (c.caseName || c.caseId)), { value: c.caseId })));
+      sel.value = d.caseId || '';
+      sel.addEventListener('change', () => { d.caseId = sel.value; d.docs = null; srcLoadCase(st, d, draw); });
+      p.append(sel);
+      if (!d.cases) {
+        d.cases = [];
+        (typeof dsCaseList === 'function' ? dsCaseList() : callApi('apiListCases').then(r => (r && r.success ? r.cases : []))).then(list => {
+          d.cases = list || [];
+          if (!d.caseId && o.caseId) { d.caseId = o.caseId; srcLoadCase(st, d, draw); }
+          draw();
+        }).catch(() => { d.cases = []; });
+      }
+      if (d.loading) p.append(el('div', 'small', 'กำลังโหลด…'));
+      if (d.err) p.append(el('div', 'small text-danger', d.err));
+      if (d.docs) {
+        const ul = el('div', 'src-pick');
+        if (!d.docs.length) ul.append(el('div', 'small text-secondary', 'คดีนี้ยังไม่มีไฟล์หรือรายงานที่อ่านได้'));
+        d.docs.forEach(x => {
+          const l = el('label', 'form-check small');
+          const c = el('input', 'form-check-input');
+          c.type = 'checkbox';
+          c.checked = !!x.pick;
+          c.disabled = !x.ready;
+          c.addEventListener('change', () => { x.pick = c.checked; });
+          l.append(c, el('span', 'form-check-label', (x.report ? '📄 รายงาน: ' : '📎 ') + x.name + (x.ready ? '' : ' (ยังอ่านข้อความไม่ได้)')));
+          ul.append(l);
+        });
+        p.append(ul, actionButton('btn-sm btn-primary mt-1', 'fa-plus', 'เพิ่มที่เลือก', async () => {
+          const pick = d.docs.filter(x => x.pick);
+          st.sub = '';
+          const jobs = pick.map(x => ({ d: x, x: srcPush(st, { name: x.name, via: x.report ? 'report' : 'case' }) })).filter(j => j.x);
+          draw();
+          for (const j of jobs) {
+            if (j.d.report) { srcApply(j.x, { success: true, text: j.d.text, method: 'report' }); draw(); }
+            else await srcCall(j.x, { attachmentId: j.d.attachmentId, caseId: d.caseId, name: j.d.name }, draw);
+          }
+        }));
+      }
+      return p;
+    }
+    if (st.sub === 'office') {
+      p.append(head('เอกสารที่เคยทำ (หน้าสร้าง/แปลงเอกสาร)'));
+      if (!d.docs && !d.loading) {
+        d.loading = true;
+        callApi('apiListOfficeDocs', 'convert').then(r => { d.docs = r && r.success ? r.docs : []; d.loading = false; draw(); }).catch(() => { d.docs = []; d.loading = false; draw(); });
+      }
+      if (d.loading) p.append(el('div', 'small', 'กำลังโหลด…'));
+      if (d.docs) {
+        const ul = el('div', 'src-pick');
+        if (!d.docs.length) ul.append(el('div', 'small text-secondary', 'ยังไม่มีเอกสารที่บันทึกไว้'));
+        d.docs.slice(0, 80).forEach(x => {
+          const l = el('label', 'form-check small');
+          const c = el('input', 'form-check-input');
+          c.type = 'checkbox';
+          c.checked = !!x.pick;
+          c.addEventListener('change', () => { x.pick = c.checked; });
+          l.append(c, el('span', 'form-check-label', x.title + ' · ' + String(x.updatedAt || '').slice(0, 10)));
+          ul.append(l);
+        });
+        p.append(ul, actionButton('btn-sm btn-primary mt-1', 'fa-plus', 'เพิ่มที่เลือก', async () => {
+          const pick = d.docs.filter(x => x.pick);
+          st.sub = '';
+          const jobs = pick.map(x => ({ d: x, x: srcPush(st, { name: x.title, via: 'officedoc' }) })).filter(j => j.x);
+          draw();
+          for (const j of jobs) await srcCall(j.x, { officeDocId: j.d.id, name: j.d.title }, draw);
+        }));
+      }
+      return p;
+    }
+    return p;
+  }
+  // ไฟล์ที่อ่านแล้ว + รายงานของคดีที่เลือก (ตามสิทธิ์สมาชิกคดี)
+  async function srcLoadCase(st, d, draw) {
+    if (!d.caseId) { draw(); return; }
+    d.loading = true; d.err = ''; draw();
+    const docs = [];
+    try {
+      const [r1, r2] = await Promise.all([callApi('apiListCaseDocuments', d.caseId).catch(() => null), callApi('apiGetReports', d.caseId).catch(() => null)]);
+      if (r1 && r1.success) (r1.docs || []).forEach(x => docs.push({ attachmentId: x.attachmentId, name: x.fileName || x.name || x.attachmentId, ready: /อ่านแล้ว|ready|done/i.test(String(x.textStatus || '')) || !!x.summary }));
+      if (r2 && r2.success) {
+        const defs = Array.isArray(r2.sectionDefs) ? r2.sectionDefs : [];
+        (r2.reports || []).forEach(rep => {
+          const secs = (rep.sections || []).filter(s => String(s.content || '').trim());
+          if (!secs.length) return;
+          const titleOf = s => s.title || (defs.find(z => z.key === s.key) || {}).title || s.key;
+          docs.push({ report: true, ready: true, name: (rep.title || rep.reportType || 'รายงาน'), text: [rep.title].concat(secs.map(s => titleOf(s) + '\n' + s.content)).filter(Boolean).join('\n\n').slice(0, 60000) });
+        });
+      }
+      if (!r1 && !r2) d.err = 'เปิดคดีนี้ไม่ได้ (ต้องเป็นสมาชิกคดี)';
+    } catch (e) { d.err = String((e && e.message) || e); }
+    d.docs = docs;
+    d.loading = false;
+    draw();
+  }
+
+  // หน้าต่างกล่องรวมข้อมูล (ใช้ในจุดที่ไม่มีแผงในหน้า เช่น ชุดเอกสาร) → { prompt, composed } | null
+  async function srcDialog(st, opts) {
+    const o = opts || {};
+    const html = el('div', 'text-start');
+    let ta = null;
+    if (o.prompt !== false) {
+      ta = el('textarea', 'form-control mb-2');
+      ta.rows = 3;
+      ta.maxLength = o.maxLength || 8000;
+      ta.placeholder = o.placeholder || 'คำสั่งหรือข้อเท็จจริงเพิ่มเติม (ไม่บังคับ)';
+      ta.setAttribute('aria-label', 'คำสั่งเพิ่มเติม');
+      ta.value = o.text || '';
+      html.append(ta);
+    }
+    html.append(srcPanel(st, { caseId: o.caseId || '', allowModel: !!o.allowModel }));
+    const r = await Swal.fire({ title: o.title || 'กล่องรวมข้อมูล', html: html, width: 900, showCancelButton: true,
+      confirmButtonText: o.confirm || 'ใช้ข้อมูลนี้', cancelButtonText: 'ยกเลิก',
+      preConfirm: () => {
+        if (srcBusy(st)) { Swal.showValidationMessage('รออ่านไฟล์ให้ครบก่อน'); return false; }
+        const t = ta ? ta.value.trim() : '';
+        if (!t && !srcHasAny(st)) { Swal.showValidationMessage('พิมพ์ข้อเท็จจริง หรือเพิ่มแหล่งข้อมูลอย่างน้อย 1 แหล่ง'); return false; }
+        return { prompt: t };
+      } });
+    if (!r.isConfirmed) return null;
+    return { prompt: r.value.prompt, composed: srcHasAny(st) || srcModel(st) ? await srcCompose(st, o.budget) : null };
+  }
+</script>

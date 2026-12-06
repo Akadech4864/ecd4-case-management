@@ -191,9 +191,9 @@
     return 'นำการเกษียนที่บันทึกไว้ของหนังสือนี้กลับมาแล้ว (' + s.list.length + ' ระดับ)';
   }
 
-  function convLoaded(result, fileName, note) {
+  function convLoaded(result, fileName, note, force) {
     // รอบ 71: เลือก "รายงานการสืบสวน" = จัดลงโครงรายงาน 4 หัวข้อ (ตัวกรอกแม่แบบ) · เลือกชนิดเอง = แปลงเป็นชนิดนั้นหลังอ่าน
-    const target = convTarget();
+    const target = force ? 'auto' : convTarget();
     if (target === 'report') return convToReport(Object.assign({ digits: 'arabic' }, result.doc), note);
     if (target.indexOf('tpl:') === 0 && dtFind(target.slice(4))) return convToTemplate(result, target.slice(4), note);
     Conv.tpl = null;

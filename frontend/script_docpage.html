@@ -664,6 +664,25 @@
     type.id = 'convAiType';
     type.setAttribute('aria-label', 'ประเภทเอกสาร');
     docAiTypeOptions(type, true);
+    // รอบ 75: เลียนแบบต้นแบบ + ชุดเอกสาร (ใช้ข้อมูลจากกล่องรวมข้อมูล)
+    type.insertBefore(Object.assign(el('option', '', 'เลียนแบบเอกสารต้นแบบ (เลือก "ใช้เป็นต้นแบบ" ในกล่องรวมข้อมูล)'), { value: '_imitate' }), type.options[1] || null);
+    if (typeof DS_SETS !== 'undefined') {
+      const g = el('optgroup');
+      g.label = 'ชุดเอกสาร (ร่างทุกฉบับพร้อมกัน)';
+      DS_SETS.forEach(s => g.append(Object.assign(el('option', '', 'ชุด' + s.title), { value: 'set:' + s.key })));
+      type.append(g);
+    }
+    Conv.aiSrc = Conv.aiSrc || srcNew();
+    let hadModel = !!srcModel(Conv.aiSrc);
+    const basket = srcPanel(Conv.aiSrc, { allowModel: true, caseId: (typeof AppNav !== 'undefined' && AppNav.caseId) || '',
+      title: 'กล่องรวมข้อมูล (ไม่บังคับ)', hint: 'วางข้อความหลายชุด โยนไฟล์ PDF · Word · Excel · ภาพ · ทั้งโฟลเดอร์ OneDrive หรือเลือกไฟล์ในคดี — AI ใช้ทุกแหล่งร่างพร้อมกัน',
+      onChange: st => {
+        const has = !!srcModel(st);
+        if (has && !hadModel) type.value = '_imitate';
+        else if (!has && hadModel && type.value === '_imitate') type.value = '';
+        hadModel = has;
+        type.dispatchEvent(new Event('change'));
+      } });
     // ตัวเลือกเฉพาะบันทึกข้อความทั่วไป: สำนวน + จุดประสงค์
     const polish = el('input', 'form-check-input');
     polish.type = 'checkbox';
@@ -683,21 +702,64 @@
     type.addEventListener('change', sync);
     sync();
     const go = actionButton('btn-primary fw-bold ms-auto', 'fa-wand-magic-sparkles', 'ให้ AI ร่าง', () => convAiRun(ta.value.trim(), type.value, { polish: polish.checked, purpose: purpose.value }));
+    const toIntake = actionButton('btn-outline-secondary btn-sm', 'fa-folder-plus', 'ตั้งต้นคดีจากข้อมูลนี้', () => {
+      if (typeof openCaseIntake !== 'function') return;
+      if (!srcHasAny(Conv.aiSrc) && !ta.value.trim()) return Swal.fire({ icon: 'info', title: 'ใส่ข้อมูลในกล่องรวมข้อมูลหรือพิมพ์ข้อเท็จจริงก่อน' });
+      const st = Conv.aiSrc;
+      Conv.aiSrc = srcNew();
+      host.dataset.ready = '';
+      host.replaceChildren();
+      openCaseIntake({ src: st, text: ta.value.trim() });
+    });
+    toIntake.title = 'ส่งข้อมูลทั้งหมดในกล่องไปหน้าตั้งต้นคดี: AI สกัดบุคคล บัญชี เบอร์ พร้อมบอกแหล่ง ลำดับเหตุการณ์ และข้อมูลที่ขัดกัน';
     const row = el('div', 'd-flex flex-wrap gap-2 align-items-center mt-2');
-    row.append(el('span', 'small fw-bold', 'ประเภทเอกสาร'), type, go);
+    row.append(el('span', 'small fw-bold', 'ประเภทเอกสาร'), type, toIntake, go);
     host.append(el('div', 'small text-secondary mb-2', 'AI ร่างตามโครงและสำนวนของแบบฟอร์มในคลัง แล้วเปิดในตัวกรอกด้านล่าง · ใช้เฉพาะข้อเท็จจริงที่พิมพ์ ช่องที่ไม่มีข้อมูลจะเว้นว่างไว้ให้เติม · ไม่ต้องพิมพ์รหัสผ่าน · ตรวจชื่อ ตัวเลข และข้อเท็จจริงทุกครั้ง'),
-      ta, row, memoOpts);
+      ta, basket, row, memoOpts);
   }
   async function convAiRun(text, id, memoOpt) {
-    if (!text) return Swal.fire({ icon: 'warning', title: 'พิมพ์คำสั่งหรือข้อเท็จจริงก่อน' });
-    if (id === DOC_AI_MEMO) return convAiMemo(text, memoOpt || {}, '');
+    const st = Conv.aiSrc || srcNew();
+    if (srcBusy(st)) return Swal.fire({ icon: 'info', title: 'รอระบบอ่านไฟล์ในกล่องรวมข้อมูลให้เสร็จก่อน' });
+    const hasSrc = srcHasAny(st);
+    if (id === '_imitate') return convAiImitate(text, st);
+    if (!text && !hasSrc) return Swal.fire({ icon: 'warning', title: 'พิมพ์คำสั่งหรือข้อเท็จจริง หรือใส่ข้อมูลในกล่องรวมข้อมูลก่อน' });
+    if (String(id || '').indexOf('set:') === 0) {
+      const composed = hasSrc ? await srcCompose(st) : null;
+      await dsStart(id.slice(4));
+      if (!dsActive()) return;
+      return dsAiFill(text || 'จัดข้อมูลจากกล่องรวมข้อมูลลงทุกฉบับในชุด', composed ? composed.sources : []);
+    }
+    if (id === DOC_AI_MEMO) {
+      if (!hasSrc) return convAiMemo(text, memoOpt || {}, '');
+      const c = await srcCompose(st, 28000 - text.length);
+      return convAiMemo(((text || 'เรียบเรียงเป็นบันทึกข้อความจากข้อมูลประกอบ') + '\n\nข้อมูลประกอบ:\n' + srcAsText(c.sources)).slice(0, 30000), memoOpt || {}, '');
+    }
+    const composed = hasSrc ? await srcCompose(st) : null;
     showLoader(true);
     try {
-      const res = await callApi('apiAiDraftTemplate', { prompt: text, id: id || '' });
+      const res = await callApi('apiAiDraftTemplate', { prompt: text || 'ร่างจากข้อมูลในกล่องรวมข้อมูล', id: id || '', sources: composed ? composed.sources : [] });
       showLoader(false);
       if (!res || !res.success) return showApiError(res, 'AI ร่างไม่สำเร็จ');
       if (!res.id) return convAiMemo(text, { polish: true, purpose: '' }, res.message);
       tplOpen(res.id, res.data, { note: docAiNote(res), ai: res.aiKeys });
+    } catch (error) {
+      showError(error);
+    }
+  }
+  // รอบ 75: เลียนแบบเอกสารต้นแบบ (คดีเดิม) ด้วยข้อเท็จจริงจากกล่องรวมข้อมูล
+  async function convAiImitate(text, st) {
+    const m = srcModel(st);
+    if (!m) return Swal.fire({ icon: 'info', title: 'ยังไม่ได้เลือกต้นแบบ', text: 'เพิ่มเอกสารเดิม (Word / เอกสารที่เคยทำ / ไฟล์ในคดี) ลงกล่องรวมข้อมูล แล้วกด "ใช้เป็นต้นแบบ" ที่การ์ดนั้น' });
+    if (!text && !srcHasAny(st)) return Swal.fire({ icon: 'warning', title: 'ใส่ข้อมูลของคดีใหม่ในกล่องรวมข้อมูล หรือพิมพ์ข้อเท็จจริงก่อน' });
+    if (!(await convConfirmLeave('ร่างเอกสารใหม่ตามแบบ "' + m.name + '" หรือไม่?'))) return;
+    const c = await srcCompose(st);
+    showLoader(true);
+    try {
+      const res = await callApi('apiImitateDoc', { model: c.model, sources: c.sources, prompt: text });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'เลียนแบบไม่สำเร็จ');
+      Conv.orig = null;
+      convLoaded(res, '', res.message || '', true);
     } catch (error) {
       showError(error);
     }

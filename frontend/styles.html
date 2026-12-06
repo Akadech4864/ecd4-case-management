@@ -1450,6 +1450,86 @@
     width: 1.6rem; height: 1.6rem; border-radius: 50%;
     background: var(--accent, #f59e0b); color: #111; font-weight: 700; font-size: .8rem;
   }
+  /* รอบ 75: กล่องรวมข้อมูล (script_sources) · วิธีแก้ใน ✨ · ลำดับเหตุการณ์/ข้อมูลขัดกันในตั้งต้นคดี */
+  .src-box {
+    border: 1px solid rgba(148, 163, 184, .35);
+    border-radius: 12px;
+    padding: 10px 12px;
+    margin: 10px 0;
+    background: rgba(148, 163, 184, .05);
+  }
+  .src-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; font-weight: 600; }
+  .src-chip {
+    font-size: .78rem; font-weight: 500;
+    border-radius: 999px; padding: 2px 10px;
+    background: rgba(37, 99, 235, .14); color: inherit;
+  }
+  .src-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+  .src-drop {
+    border: 2px dashed rgba(148, 163, 184, .45);
+    border-radius: 10px;
+    padding: 12px;
+    text-align: center;
+    font-size: .88rem;
+    color: #94a3b8;
+    transition: background .15s, border-color .15s;
+  }
+  .src-drop.is-over { border-color: #2563eb; background: rgba(37, 99, 235, .1); color: inherit; }
+  .src-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; max-height: 46vh; overflow: auto; }
+  .src-card {
+    border: 1px solid rgba(148, 163, 184, .35);
+    border-radius: 10px;
+    padding: 6px 10px;
+    background: var(--surface-1, transparent);
+  }
+  .src-card.is-off { opacity: .5; }
+  .src-card.is-model { border-color: #f59e0b; box-shadow: inset 3px 0 0 #f59e0b; }
+  .src-card.is-err { border-color: rgba(239, 68, 68, .6); }
+  .src-card-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .src-ic { width: 1.1rem; text-align: center; color: #64748b; }
+  .src-name { font-weight: 600; word-break: break-word; }
+  .src-meta { font-size: .78rem; color: #94a3b8; }
+  .src-tools { margin-left: auto; display: inline-flex; flex-wrap: wrap; gap: 4px; }
+  .src-text { margin-top: 6px; font-size: .85rem; min-height: 6rem; }
+  .src-sub {
+    border: 1px solid rgba(37, 99, 235, .35);
+    border-radius: 10px;
+    padding: 8px 10px;
+    margin: 6px 0;
+    background: rgba(37, 99, 235, .05);
+  }
+  .src-pick { display: flex; align-items: flex-start; gap: 6px; padding: 3px 0; font-size: .88rem; border-bottom: 1px dashed rgba(148, 163, 184, .2); }
+  .src-pick:last-child { border-bottom: 0; }
+  .src-tag {
+    display: inline-block;
+    font-size: .72rem;
+    border-radius: 6px;
+    padding: 0 6px;
+    margin-left: 4px;
+    background: rgba(148, 163, 184, .18);
+    color: #64748b;
+    white-space: nowrap;
+  }
+  [data-theme="dark"] .src-tag, [data-theme="dark"] .src-ic { color: #cbd5e1; }
+  .intake-tl { max-height: 14rem; overflow: auto; padding-left: 1.4rem; }
+  .intake-tl li { padding: 2px 0; }
+  .app-notice.is-warn { background: rgba(245, 158, 11, .1); border-color: rgba(245, 158, 11, .5); }
+  .pol-modes { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pol-mode {
+    border: 1px solid rgba(148, 163, 184, .45);
+    background: transparent;
+    color: inherit;
+    border-radius: 8px;
+    padding: 5px 12px;
+    font-size: .86rem;
+    cursor: pointer;
+  }
+  .pol-mode.is-on { background: #0f766e; border-color: #0f766e; color: #fff; }
+  .pol-mode:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
+  .pol-part { margin-top: 8px; max-height: 14rem; overflow: auto; border: 1px solid rgba(148, 163, 184, .3); border-radius: 8px; padding: 6px 10px; }
+  .pol-part-item { font-size: .85rem; padding: 2px 0 2px 1.6rem; }
+  .pol-src summary { cursor: pointer; }
+  .pol-dlg .src-list { max-height: 30vh; }
   .pol-undo {
     position: fixed;
     left: 50%;

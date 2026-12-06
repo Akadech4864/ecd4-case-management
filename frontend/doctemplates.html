@@ -31,6 +31,8 @@
   function dtT(k, label, o) { return dtF(k, label || 'เวลา', '[เวลา]', Object.assign({ type: 'time', w: 8 }, o || {})); }
   function dtL(k, label, ph, o) { return dtF(k, label, ph, Object.assign({ type: 'long' }, o || {})); }
   function dtRows(k, label, cols, o) { return Object.assign({ k: k, label: label, type: 'list', cols: cols }, o || {}); }
+  // รอบ 74 ขั้น 1: ช่องภาพ (ตารางภาพพร้อมคำบรรยาย) · ph = จำนวนช่องว่างไว้ติดภาพเมื่อยังไม่มีภาพ (0 = ไม่มีตารางภาพในเอกสาร) · cols = ภาพต่อแถวตั้งต้น
+  function dtPh(k, label, o) { return Object.assign({ k: k, label: label, type: 'photos', ph: 0, perRow: 2 }, o || {}); }
   // ผู้ให้ถ้อยคำ / ผู้ยินยอม: ชื่อ อายุ เลขประจำตัว ที่อยู่
   function dtPerson(label, idLabel) {
     return [dtF('name', label, '[ชื่อ-นามสกุล]', { w: 26, req: true }), dtF('age', 'อายุ (ปี)', '[อายุ]', { w: 5 }),
@@ -72,9 +74,35 @@
         dtL('background', '1. เรื่องเดิม', '1.1 [วัน เดือน ปี ที่รับเรื่อง ผู้แจ้งหรือผู้เสียหาย และเหตุที่เกิดโดยสรุป]'),
         dtL('order', '2. ข้อสั่งการ', '[ข้อสั่งการของผู้บังคับบัญชา ผู้สั่ง และวันที่สั่ง]'),
         dtL('facts', '3. ข้อเท็จจริง/การดำเนินการสืบสวน', '3.1 [ผลการสืบสวนเรียงตามลำดับเวลา: ทำอะไร ที่ไหน เมื่อใด พบอะไร อ้างพยานหลักฐานใด]'),
+        dtL('opinion', '4. ข้อพิจารณาและข้อเสนอแนะ', '[ความเห็นของผู้รายงาน และสิ่งที่เสนอให้ผู้บังคับบัญชาพิจารณาสั่งการ]'),
+        dtPh('photos', 'ภาพประกอบ (ไม่บังคับ — ใส่แล้วตารางภาพขึ้นต่อจากข้อ 3)')]).concat(dtMemoSign()),
+      header: DT_MEMO_HEADER, closing: 'จึงเรียนมาเพื่อโปรดพิจารณา\n' + DT_MEMO_SIGN,
+      body: ['1. เรื่องเดิม', ['long', 'background'], '2. ข้อสั่งการ', ['long', 'order'], '3. ข้อเท็จจริง/การดำเนินการสืบสวน', ['long', 'facts'], ['photos', 'photos'], '4. ข้อพิจารณาและข้อเสนอแนะ', ['long', 'opinion']] },
+
+    // รอบ 74 ขั้น 1: รายงานการสืบสวนแบบตาราง + ภาพประกอบ — หัวข้อย่อยของข้อ 3 เรียงเลขเอง (3.{sub}) · ตารางบุคคล/บัญชีขึ้นเมื่อเพิ่มรายการแล้ว
+    { id: 'inv_report_table', cat: 'investigation', kind: 'memo', title: 'รายงานการสืบสวน (แบบตาราง + ภาพประกอบ)', code: '', digits: 'arabic',
+      desc: 'รายงานการสืบสวน 4 หัวข้อ จัดข้อมูลเป็นตาราง: ลำดับเหตุการณ์ · บุคคลที่เกี่ยวข้อง · บัญชีธนาคาร/ช่องทางออนไลน์ · ตารางภาพพร้อมคำบรรยาย (2 ภาพต่อแถว)',
+      keywords: 'รายงานสืบสวน รายงานการสืบสวน ตาราง ภาพประกอบ ภาพถ่าย คำบรรยายภาพ ลำดับเหตุการณ์ บัญชีธนาคาร บุคคลที่เกี่ยวข้อง',
+      note: 'ตารางบุคคลที่เกี่ยวข้อง และบัญชี/ช่องทางออนไลน์ ขึ้นในเอกสารเมื่อเพิ่มรายการแล้ว · ภาพ: ลากมาวางในช่อง "ภาพประกอบการสืบสวน" แล้วพิมพ์คำบรรยายใต้ภาพ',
+      fields: dtMemoHead('รายงานการสืบสวน', '[ตำแหน่งผู้บังคับบัญชา] (ผ่าน [ตำแหน่งผู้บังคับบัญชาชั้นต้น])').concat([
+        dtL('background', '1. เรื่องเดิม', '[วัน เดือน ปี ที่รับเรื่อง ผู้แจ้งหรือผู้เสียหาย และเหตุที่เกิดโดยสรุป]'),
+        dtL('order', '2. ข้อสั่งการ', '[ข้อสั่งการของผู้บังคับบัญชา ผู้สั่ง และวันที่สั่ง]'),
+        dtL('facts', '3. ข้อเท็จจริง (สรุปผลการสืบสวน)', '[สรุปผลการสืบสวนโดยย่อ: สืบทราบอะไร จากแหล่งใด เชื่อมโยงถึงผู้กระทำผิดอย่างไร]'),
+        dtRows('timeline', 'ลำดับเหตุการณ์การสืบสวน', [dtF('when', 'วัน เวลา', '[วัน เดือน ปี เวลา]'), dtF('action', 'การดำเนินการ', '[สิ่งที่ชุดสืบสวนดำเนินการ]', { max: 800 }),
+          dtF('result', 'ผลที่พบ', '[สิ่งที่พบหรือได้มา]', { max: 800 }), dtF('evidence', 'พยานหลักฐาน', '[เอกสาร/ภาพ/ไฟล์ที่อ้างถึง]')]),
+        dtRows('persons', 'บุคคลที่เกี่ยวข้อง', [dtF('name', 'ชื่อ-นามสกุล', '[ชื่อ-นามสกุล]'), dtF('role', 'ฐานะ/ความเกี่ยวข้อง', '[ผู้ต้องสงสัย/พยาน/ผู้เสียหาย]'),
+          dtF('info', 'ข้อมูลที่ตรวจพบ', '[ที่อยู่ หมายเลขโทรศัพท์ ประวัติ]', { max: 800 })]),
+        dtRows('accounts', 'บัญชีธนาคาร/ช่องทางออนไลน์', [dtF('bank', 'ธนาคาร/แพลตฟอร์ม', '[ธนาคาร/แพลตฟอร์ม]'), dtF('acct', 'เลขบัญชี/ไอดี', '[เลขบัญชี/ไอดี]'),
+          dtF('holder', 'ชื่อบัญชี', '[ชื่อบัญชี]'), dtF('note', 'การใช้ในการกระทำผิด', '[การใช้งานที่ตรวจพบ]', { max: 800 })]),
+        dtPh('photos', 'ภาพประกอบการสืบสวน', { ph: 2 }),
         dtL('opinion', '4. ข้อพิจารณาและข้อเสนอแนะ', '[ความเห็นของผู้รายงาน และสิ่งที่เสนอให้ผู้บังคับบัญชาพิจารณาสั่งการ]')]).concat(dtMemoSign()),
       header: DT_MEMO_HEADER, closing: 'จึงเรียนมาเพื่อโปรดพิจารณา\n' + DT_MEMO_SIGN,
-      body: ['1. เรื่องเดิม', ['long', 'background'], '2. ข้อสั่งการ', ['long', 'order'], '3. ข้อเท็จจริง/การดำเนินการสืบสวน', ['long', 'facts'], '4. ข้อพิจารณาและข้อเสนอแนะ', ['long', 'opinion']] },
+      body: ['1. เรื่องเดิม', ['long', 'background'], '2. ข้อสั่งการ', ['long', 'order'], '3. ข้อเท็จจริง/การดำเนินการสืบสวน', ['long', 'facts'],
+        '3.{sub} ลำดับเหตุการณ์การสืบสวน ปรากฏตามตาราง', ['table', 'timeline', { no: true }],
+        ['if', 'persons', ['3.{sub} บุคคลที่เกี่ยวข้อง', ['table', 'persons', { no: true }]]],
+        ['if', 'accounts', ['3.{sub} บัญชีธนาคาร/ช่องทางออนไลน์ที่ตรวจพบ', ['table', 'accounts', { no: true }]]],
+        '3.{sub} ภาพประกอบการสืบสวน', ['photos', 'photos'],
+        '4. ข้อพิจารณาและข้อเสนอแนะ', ['long', 'opinion']] },
 
     { id: 'inv_search_report', cat: 'investigation', kind: 'memo', title: 'รายงานสืบสวนประกอบคำร้องขอหมายค้น (บันทึกข้อความ)', code: '', digits: 'arabic',
       desc: 'รายงานผลการสืบสวนสถานที่เป้าหมายเสนอผู้บังคับบัญชาเพื่อขออนุมัติไปร้องขอหมายค้นต่อศาล แนบแผนที่และภาพถ่าย',
@@ -88,11 +116,12 @@
         dtF('offenceAct', 'การกระทำที่พบ', '[การกระทำที่สืบทราบว่าเกิดขึ้นในสถานที่]', { max: 500 }),
         dtF('law', 'กฎหมายที่เกี่ยวข้อง', '[ชื่อกฎหมาย มาตรา]', { max: 500 }),
         dtL('facts', 'พฤติการณ์จากการสืบสวน', '[ลำดับเหตุการณ์ที่สืบสวนพบ: วันเวลา ผู้สืบสวน สิ่งที่เห็นหรือได้มา และผลการตรวจสอบ]'),
+        dtPh('photos', 'ภาพถ่ายสถานที่เป้าหมาย (ไม่บังคับ — ใส่แล้วตารางภาพขึ้นต่อจากพฤติการณ์)'),
         dtF('believe', 'เชื่อว่าสถานที่เป็น', '[ลักษณะการใช้สถานที่ เช่น สถานที่เก็บของกลาง]')]).concat(dtMemoSign()),
       header: DT_MEMO_HEADER, closing: 'จึงเรียนมาเพื่อโปรดพิจารณา\n' + DT_MEMO_SIGN,
       body: ['1. ตามคำสั่ง {orderRef} ภายใต้การอำนวยการของ {director} สั่งการให้ {team} ดำเนินการสืบสวนป้องกันและปราบปรามความผิดเกี่ยวกับ {offenceKind} และความผิดอื่นที่เกี่ยวเนื่อง ด้วยปรากฏจากการสืบสวนได้รับแจ้งและสืบทราบว่า {targetPlace} (ตามแผนที่และภาพถ่าย) สถานที่ดังกล่าวมี {offenceAct} อันเป็นความผิดตาม {law}',
         '2. จากการสืบสวนพบว่าสถานที่ดังกล่าวข้างต้นเป็นสถานที่ที่มีการกระทำความผิด รายละเอียดข้อมูลและหลักฐานพร้อมภาพถ่าย แผนที่สังเขป ปรากฏตามเอกสารที่แนบมาพร้อมนี้ พฤติการณ์ดังกล่าวคือ',
-        ['long', 'facts'],
+        ['long', 'facts'], ['photos', 'photos'],
         '3. จึงเห็นควรรายงานข้อเท็จจริงต่อศาล เพื่อขออนุมัติหมายค้น {targetPlace} ซึ่งเชื่อว่าเป็น {believe} และดำเนินการตามกฎหมายต่อไป พร้อมนี้ได้แนบรูปถ่ายและแผนที่โดยสังเขปมาประกอบการพิจารณาด้วยแล้ว'] },
 
     { id: 'place_profile_34', cat: 'investigation', kind: 'form', title: 'แบบประวัติสถานที่ทั่วไป (แบบ 3.4)', code: 'แบบ 3.4', digits: 'thai',
@@ -528,7 +557,21 @@
         .filter(r => f.cols.some(c => r[c.k]));
     }
     if (f.type === 'long') return formText(v, f.max || 8000);
+    if (f.type === 'photos') return dtPhotoValue(v, f.perRow);
     return formLine(v, f.max || (f.type === 'date' ? 60 : f.type === 'time' ? 20 : 300));
+  }
+  // รอบ 74: { cols: 1|2|3, border, items: [{ id: รหัสไฟล์ภาพ ('' = ช่องว่างไว้ติดภาพ), cap: คำบรรยาย }] } (≤ 40 ภาพ)
+  function dtPhotoValue(v, cols) {
+    const o = v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    const items = (Array.isArray(o.items) ? o.items : []).filter(x => x && typeof x === 'object' && /^[A-Za-z0-9_-]{0,40}$/.test(String(x.id == null ? '' : x.id))).slice(0, 40)
+      .map(x => ({ id: String(x.id == null ? '' : x.id), cap: formLine(String(x.cap == null ? '' : x.cap).replace(/[{}]/g, ''), 300) }));
+    return { cols: [1, 2, 3].indexOf(Number(o.cols)) !== -1 ? Number(o.cols) : (cols || 2), border: o.border !== false, items: items };
+  }
+  // ย่อหน้าตารางภาพของบันทึกข้อความ (รูปเดียวกับ script_docphotos phFormat / docx.js photoTableParse_) · ไม่มีภาพ → ช่องว่าง ph ช่อง หรือ '' (ไม่มีตาราง)
+  function dtPhotoText(v, ph) {
+    const items = v.items.length ? v.items : Array.from({ length: ph || 0 }, () => ({ id: '', cap: '[คำบรรยายภาพ]' }));
+    if (!items.length) return '';
+    return '[ตารางภาพ ' + v.cols + ' ต่อแถว' + (v.border === false ? ' ไม่มีเส้น' : '') + ']\n' + items.map(x => '{' + x.id + '} ' + String(x.cap || '').replace(/\s*\n\s*/g, ' ')).join('\n');
   }
   function dtDigits(t, d) {
     if (t.lockDigits) return t.digits;
@@ -640,7 +683,7 @@
   function dtDefaults(id) {
     const t = dtNeed(id);
     const out = { digits: t.digits || 'thai' };
-    (t.fields || []).forEach(f => { out[f.k] = f.type === 'list' ? JSON.parse(JSON.stringify(f.def || [])) : (f.def || ''); });
+    (t.fields || []).forEach(f => { out[f.k] = f.type === 'list' ? JSON.parse(JSON.stringify(f.def || [])) : f.type === 'photos' ? dtPhotoValue(null, f.perRow) : (f.def || ''); });
     return out;
   }
   // ตัวอย่าง: ทุกช่องเป็น Placeholder เช่น [ชื่อ-นามสกุล] (ช่องที่มีค่าตั้งต้นใช้ค่าตั้งต้น)
@@ -648,6 +691,7 @@
     const t = dtNeed(id);
     const out = { digits: t.digits || 'thai' };
     (t.fields || []).forEach(f => {
+      if (f.type === 'photos') { out[f.k] = dtPhotoValue(null, f.perRow); return; }
       if (f.type !== 'list') { out[f.k] = f.def || f.ph; return; }
       out[f.k] = (f.def || [{}]).map(r => { const o = {}; f.cols.forEach(c => { o[c.k] = r[c.k] || c.def || c.ph; }); return o; });
     });
@@ -830,12 +874,25 @@
       const ps = String(s).split(/\n\s*\n/).map(x => x.trim()).filter(Boolean);
       ps.forEach((p, j) => items.push({ key: ps.length > 1 ? key + '.' + j : key, text: p }));
     };
-    t.body.forEach((b, i) => {
-      if (typeof b === 'string') return paras(dtFill(b, ctx, true), 'b' + i);
+    // รอบ 74: "{sub}" ในหัวข้อ = เลขข้อย่อยถัดไป (หัวข้อในบล็อก 'if' ที่ไม่ได้แสดงไม่นับ) · ['if', ช่องรายการ, [บล็อก]] = แสดงเมื่อช่องมีรายการ · ['photos', ช่องภาพ] = ตารางภาพ
+    let sub = 0;
+    const run = (blocks, pre) => blocks.forEach((b, j) => {
+      const i = pre + j;
+      if (typeof b === 'string') return paras(dtFill(b.indexOf('{sub}') !== -1 ? b.replace(/\{sub\}/g, String(++sub)) : b, ctx, true), 'b' + i);
+      if (b[0] === 'if') {
+        const v = d[b[1]];
+        if (Array.isArray(v) ? v.length : v && typeof v === 'object' ? (v.items || []).length : String(v || '').trim()) run(b[2], i + '_');
+        return;
+      }
       const f = ctx.fmap[b[1]];
+      if (b[0] === 'photos') {
+        const text = dtPhotoText(d[b[1]], f.ph);
+        if (text) items.push({ key: null, text: text });
+        return;
+      }
       if (b[0] === 'long') {
         if (!d[b[1]]) return items.push({ key: 'b' + i + '.0', text: f.ph });
-        return d[b[1]].split(/\n+/).map(x => x.trim()).filter(Boolean).forEach((p, j) => items.push({ key: 'b' + i + '.' + j, text: p }));
+        return d[b[1]].split(/\n+/).map(x => x.trim()).filter(Boolean).forEach((p, k) => items.push({ key: 'b' + i + '.' + k, text: p }));
       }
       if (b[0] === 'table') {
         const no = (b[2] || {}).no;
@@ -847,6 +904,7 @@
       if (b[0] === 'page') return items.push({ key: null, text: '[ขึ้นหน้าใหม่]' });
       throw new Error('แม่แบบ ' + t.id + ': ไม่รู้จักบล็อก ' + b[0]);
     });
+    run(t.body, '');
     const list = dtEdList(items, d._ed);
     // ย่อหน้าว่าง = U+200B (ตัวแบ่งย่อหน้าตัดย่อหน้าว่างทิ้ง → ลำดับรูปแบบ fmt จะเลื่อน)
     const body = list.map(x => (String(x.text).trim() ? x.text : '​')).join('\n\n');
@@ -887,7 +945,14 @@
     if (t.kind === 'link') return t.title;
     if (t.kind === 'memo') {
       const m = dtMemo(id, raw);
-      return ['บันทึกข้อความ', 'ส่วนราชการ ' + m.header.department, 'ที่ ' + m.header.docNumber + ' วันที่ ' + m.header.date, 'เรื่อง ' + m.header.subject, 'เรียน ' + m.header.to, '', m.body, '', m.closing].join('\n');
+      // รอบ 74: ย่อหน้าตารางภาพ → "ภาพที่ N คำบรรยาย"
+      let photoNo = 0;
+      const body = String(m.body).split(/\n\n/).map(p => {
+        const ls = p.split('\n');
+        if (!/^\[\s*ตารางภาพ/.test(ls[0] || '') || ls.length < 2 || !ls.slice(1).every(l => /^\{[A-Za-z0-9_-]{0,40}\}/.test(l.trim()))) return p;
+        return ls.slice(1).map(l => 'ภาพที่ ' + (++photoNo) + ' ' + l.trim().replace(/^\{[^}]*\}\s*/, '')).join('\n').trim();
+      }).join('\n\n');
+      return ['บันทึกข้อความ', 'ส่วนราชการ ' + m.header.department, 'ที่ ' + m.header.docNumber + ' วันที่ ' + m.header.date, 'เรื่อง ' + m.header.subject, 'เรียน ' + m.header.to, '', body, '', m.closing].join('\n');
     }
     if (t.kind === 'letter') {
       const L = dtLetter(id, raw);

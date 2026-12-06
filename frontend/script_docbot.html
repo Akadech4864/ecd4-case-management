@@ -320,7 +320,7 @@
   /* ---------- ถามทีละช่อง ---------- */
   function dbFieldsOf(id, data) {
     const t = dtFind(id);
-    const f = (t.fields || []).filter(x => x.type !== 'list' && !x.def && dbIsBlank(data[x.k]));
+    const f = (t.fields || []).filter(x => x.type !== 'list' && x.type !== 'photos' && !x.def && dbIsBlank(data[x.k]));
     return f.filter(x => x.req).concat(f.filter(x => !x.req));
   }
   function dbBuildQueue() {

@@ -41,7 +41,7 @@
     const byKey = {};
     ids.forEach(id => (dtFind(id).fields || []).forEach(f => {
       const n = id + '.' + f.k;
-      if (f.type === 'list' || f.def || DS_OWN.indexOf(f.k) !== -1 || ((def && def.own) || []).indexOf(n) !== -1) return;
+      if (f.type === 'list' || f.type === 'photos' || f.def || DS_OWN.indexOf(f.k) !== -1 || ((def && def.own) || []).indexOf(n) !== -1) return;
       parent[n] = n;
       (byKey[f.k] = byKey[f.k] || []).push(n);
     }));

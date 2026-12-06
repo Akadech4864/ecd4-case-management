@@ -1,0 +1,284 @@
+<script>
+  /* ================= รอบ 74 ขั้น 3–4: ลำดับผู้เกษียนหนังสือ — backend/endorseroute.js =================
+     - กองของฉัน → เลือกหน่วย → แท็บ "การเกษียนหนังสือ": ผู้เกษียนคนแรก · ผู้สรุปเรื่อง · ตารางความรับผิดชอบ · ผู้รักษาราชการแทน
+     - แผงเกษียน: "เลือกผู้เกษียน" (จากสายการบังคับบัญชา/รายชื่อ · พิมพ์เองได้เหมือนเดิม) และ "ลำดับผู้เกษียนที่แนะนำ" จากหนังสือรับ */
+  const ER = { data: null, loading: null };
+  const ER_ROLE_LABEL = { summary: 'ผู้สรุปเรื่อง', propose: 'ผู้เสนอความเห็น', command: 'ผู้บังคับบัญชาสั่งการ' };
+
+  function erLoad(force) {
+    if (!force && ER.data) return Promise.resolve(ER.data);
+    if (!force && typeof Units !== 'undefined' && Units.data) return Promise.resolve(ER.data = Units.data);
+    if (!ER.loading) ER.loading = callApi('apiGetUnits').then(r => { ER.loading = null; if (r && r.success) ER.data = r; return ER.data; }).catch(() => { ER.loading = null; return null; });
+    return ER.loading;
+  }
+  // ตัวเลือกบุคคล: สายการบังคับบัญชาทุกหน่วย + รายชื่อเจ้าหน้าที่ของหน่วยตัวเอง (กองที่เลือก)
+  function erPeople(data, unitId) {
+    if (!data) return [];
+    const out = [];
+    const mine = unitId || (data.me || {}).unitId;
+    const units = data.units.slice().sort((a, b) => (b.unitId === mine) - (a.unitId === mine));
+    units.forEach(u => {
+      (u.chain || []).forEach(c => { if (c.name || c.position) out.push({ group: 'สายการบังคับบัญชา ' + u.name, unitId: u.unitId, rank: c.rank || '', name: c.name || '', position: c.position || '', role: c.role || '' }); });
+      if (u.unitId === mine) data.staff.filter(s => s.unitId === u.unitId).forEach(s => out.push({ group: 'เจ้าหน้าที่ ' + u.name, unitId: u.unitId, rank: s.rank || '', name: [s.first, s.last].filter(Boolean).join(' '), position: s.position || '', role: s.team || '' }));
+    });
+    return out;
+  }
+  const erLabel = p => [p.role && p.role !== p.position ? p.role + ' ·' : '', [p.rank, p.name].filter(Boolean).join(''), p.position ? '— ' + p.position : ''].filter(Boolean).join(' ');
+  const erSignName = p => (p.rank || '') + (p.name || '');
+  // ผู้รักษาราชการแทนที่มีผลวันนี้ (ตามค่าตั้งของหน่วยใดก็ได้)
+  function erActingFor(data, p) {
+    if (!data || !p || !p.position) return null;
+    const t = new Date();
+    const day = t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0');   // วันที่ตามเวลาเครื่อง (ไม่ใช่ UTC)
+    const norm = s => String(s || '').replace(/\s+/g, '');
+    for (const u of data.units) {
+      const a = ((u.route || {}).acting || []).find(x => norm(x.forPos) === norm(p.position) && (!x.from || x.from <= day) && (!x.to || x.to >= day));
+      if (a) return a;
+    }
+    return null;
+  }
+
+  // select "เลือกผู้เกษียน…" → onPick({ rank, name, position, signPos, acting })
+  function erPicker(onPick, opts) {
+    const o = opts || {};
+    const s = el('select', 'form-select form-select-sm er-pick');
+    s.setAttribute('aria-label', o.label || 'เลือกผู้เกษียนจากสายการบังคับบัญชา / รายชื่อ');
+    s.append(Object.assign(el('option', '', o.placeholder || 'เลือกผู้เกษียน…'), { value: '' }));
+    let people = [], loaded = null;
+    erLoad().then(data => {
+      loaded = data;
+      people = erPeople(data, o.unitId);
+      if (!people.length) { s.append(Object.assign(el('option', '', '(ยังไม่มีสายการบังคับบัญชา — ตั้งที่ กองของฉัน)'), { value: '', disabled: true })); return; }
+      const groups = {};
+      people.forEach((p, i) => {
+        if (!groups[p.group]) { groups[p.group] = el('optgroup'); groups[p.group].label = p.group; s.append(groups[p.group]); }
+        groups[p.group].append(Object.assign(el('option', '', erLabel(p)), { value: String(i) }));
+      });
+      if (o.value) { const i = people.findIndex(p => p.name === o.value.name && p.position === o.value.position); if (i !== -1) s.value = String(i); }
+    });
+    s.addEventListener('change', () => {
+      const p = people[Number(s.value)];
+      if (!p || s.value === '') return;
+      const act = o.acting === false ? null : erActingFor(ER.data || loaded, p);
+      const who = act ? Object.assign({}, act.by) : { rank: p.rank, name: p.name, position: p.position };
+      onPick(Object.assign(who, { signPos: act ? act.by.position + ' ' + act.kind + ' ' + p.position : p.position, acting: act, forPos: p.position }));
+      if (act && typeof rbToastSafe === 'function') rbToastSafe('info', act.by.position + ' ' + act.kind + ' ' + p.position);
+      if (!o.keep) s.value = '';
+    });
+    return s;
+  }
+  // datalist ตำแหน่ง (ช่องเรียน / ผู้รับผิดชอบ)
+  function erPosList() {
+    let dl = document.getElementById('erPosList');
+    if (dl) return dl;
+    dl = el('datalist');
+    dl.id = 'erPosList';
+    document.body.append(dl);
+    erLoad().then(data => { [...new Set(erPeople(data).map(p => p.position).filter(Boolean))].forEach(v => dl.append(Object.assign(el('option'), { value: v }))); });
+    return dl;
+  }
+
+  /* ---------- แผงเกษียน: ลำดับผู้เกษียนที่แนะนำ ---------- */
+  async function erSuggest(ctx, st, redraw) {
+    const ref = ctx.ref ? ctx.ref() : {};
+    const text = ctx.text ? String(ctx.text() || '') : '';
+    const orig = ctx.orig ? ctx.orig() : null;
+    showLoader(true);
+    try {
+      const res = await callApi('apiSuggestEndorseRoute', { ref: ref, text: text, unitId: ER.unitId || '',
+        file: !text && orig && orig.base64 ? { fileName: orig.name, mimeType: orig.mime, base64: orig.base64 } : null });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'แนะนำลำดับผู้เกษียนไม่สำเร็จ');
+      if (res.info && ctx.onInfo) ctx.onInfo(res.info);
+      st._suggest = res;
+      redraw();
+    } catch (e) {
+      showError(e);
+    }
+  }
+  function erSuggestCard(ctx, st, list, changed, redraw) {
+    const res = st._suggest;
+    const card = el('div', 'er-card');
+    const head = el('div', 'd-flex flex-wrap align-items-center gap-2');
+    head.append(el('i', 'fas fa-route text-accent'), el('b', '', 'ลำดับผู้เกษียนที่แนะนำ'), el('span', 'small text-secondary', res.unit ? '(' + res.unit.name + ')' : ''));
+    card.append(head);
+    const info = res.info || {};
+    const meta = ['เรื่อง ' + (info.subject || '-'), info.from ? 'จาก ' + info.from : '', info.to ? 'เรียน ' + info.to : '', info.no ? 'ที่ ' + info.no : '', info.date ? 'ลงวันที่ ' + info.date : ''].filter(Boolean).join(' · ');
+    card.append(el('div', 'small mt-1', meta));
+    if (res.topic && res.topic.name) card.append(el('div', 'small mt-1', '📌 งาน "' + res.topic.name + '" — ' + ({ keyword: 'จากคำสำคัญ', ai: 'AI เลือก', none: '' }[res.topic.method] || '') + (res.topic.reason ? ': ' + res.topic.reason : '')));
+    (res.notes || []).forEach(n => card.append(el('div', 'app-notice small mt-1', n)));
+    const steps = res.steps || [];
+    const ol = el('ol', 'er-steps');
+    steps.forEach((s, i) => {
+      const li = el('li', 'er-step');
+      const role = el('select', 'form-select form-select-sm w-auto');
+      role.setAttribute('aria-label', 'ฐานะของระดับที่ ' + (i + 1));
+      Object.keys(ER_ROLE_LABEL).forEach(k => role.append(Object.assign(el('option', '', ER_ROLE_LABEL[k]), { value: k })));
+      role.value = s.role;
+      role.addEventListener('change', () => { s.role = role.value; s.kase = role.value === 'summary' ? 'summary' : role.value === 'propose' ? 'inform' : (steps[i + 1] ? 'assign' : 'act'); });
+      const who = el('span', 'er-who', erLabel(Object.assign({}, s.person, { position: s.signPos })));
+      const pick = erPicker(p => { s.person = { rank: p.rank, name: p.name, position: p.position }; s.signPos = p.signPos; who.textContent = erLabel(Object.assign({}, s.person, { position: s.signPos }));
+        if (steps[i - 1]) { steps[i - 1].assignee = p.forPos || p.position; if (steps[i - 1].role === 'summary') steps[i - 1].to = p.forPos || p.position; } }, { placeholder: 'เปลี่ยน…', unitId: res.unit && res.unit.unitId });
+      pick.classList.add('w-auto');
+      const del = actionButton('btn-sm btn-outline-light', 'fa-xmark', '', () => { steps.splice(i, 1); redraw(); });
+      del.setAttribute('aria-label', 'เอาระดับนี้ออก');
+      li.append(role, who, pick, del, el('div', 'small text-secondary er-why', s.why || ''));
+      ol.append(li);
+    });
+    card.append(steps.length ? ol : el('div', 'small text-secondary mt-2', 'ยังไม่มีลำดับที่แนะนำได้'));
+    const bar = el('div', 'd-flex flex-wrap gap-2 mt-2');
+    if (steps.length) bar.append(actionButton('btn-sm btn-primary fw-bold', 'fa-check', 'ใช้ลำดับนี้ (' + steps.length + ' ระดับ)', () => {
+      steps.forEach((s, i) => {
+        const b = edNewBlock(s.role);
+        b.kase = s.kase || (s.role === 'summary' ? 'summary' : 'inform');
+        b.signName = erSignName(s.person);
+        b.signPos = s.signPos || s.person.position || '';
+        b.to = s.role === 'command' ? '' : (s.to || (steps[i + 1] ? steps[i + 1].person.position : b.to));
+        if (s.role === 'summary') b.content = (res.info || {}).subject ? 'เรื่อง ' + res.info.subject + ((res.info || {}).from ? ' จาก ' + res.info.from : '') : '';
+        if (s.assignee) { b.assignee = s.assignee; b.action = 'มอบ'; }
+        b.pos = null;
+        b.page = st.page || 0;
+        b.text = edCompose(b);
+        list.push(b);
+      });
+      st._suggest = null;
+      changed();
+      redraw();
+      if (typeof rbToastSafe === 'function') rbToastSafe('success', 'สร้างการเกษียน ' + steps.length + ' ระดับแล้ว — ตรวจข้อความและผู้ลงนามอีกครั้ง');
+    }));
+    bar.append(actionButton('btn-sm btn-outline-light', 'fa-gear', 'ตั้งค่าลำดับ (กองของฉัน)', () => { st._suggest = null; if (typeof showPage === 'function') { Units.tab = 'route'; showPage('unit'); } }),
+      actionButton('btn-sm btn-outline-light', 'fa-xmark', 'ปิด', () => { st._suggest = null; redraw(); }));
+    card.append(bar);
+    return card;
+  }
+
+  /* ---------- กองของฉัน → การเกษียนหนังสือ ---------- */
+  function erRouteSection(unit) {
+    const data = Units.data;
+    const sec = el('section', 'sheet mt-3');
+    const can = !!unit.canRoute;
+    const r = Units.routeDraft && Units.routeDraft.unitId === unit.unitId ? Units.routeDraft.route : JSON.parse(JSON.stringify(unit.route || {}));
+    Units.routeDraft = { unitId: unit.unitId, route: r };
+    r.first = r.first || { mode: 'person', person: null };
+    if (r.first.mode !== 'to' && !r.first.person) { const c = (unit.chain || []).find(x => x.role === 'ผกก.') || (unit.chain || [])[0]; if (c) r.first.person = { rank: c.rank, name: c.name, position: c.position }; }
+    r.summarizer = r.summarizer || { on: false, person: null };
+    r.topics = Array.isArray(r.topics) ? r.topics : [];
+    r.acting = Array.isArray(r.acting) ? r.acting : [];
+    const t = el('h2', 'sheet-title mb-1', '');
+    t.append(el('i', 'fas fa-pen-nib me-2 text-accent'), document.createTextNode('การเกษียนหนังสือ — ' + unit.name));
+    sec.append(t, el('div', 'small text-secondary mb-2', 'ใช้แนะนำลำดับผู้เกษียนจากหนังสือรับ (หน้าเกษียน/แปลงเอกสาร → "ลำดับผู้เกษียนที่แนะนำ") · เก็บใน Google Sheet ของระบบเท่านั้น' +
+      (can ? '' : ' · แก้ได้เฉพาะผู้สร้างหน่วยนี้หรือ Admin (ดูได้อย่างเดียว)')));
+    const fs = el('fieldset');
+    fs.disabled = !can;
+    const people = erPeople(data, unit.unitId);
+    // บุคคล: เลือกจากรายชื่อ หรือพิมพ์ ยศ/ชื่อ/ตำแหน่ง เอง
+    const personBox = (obj, key, ph) => {
+      const p = obj[key] = obj[key] || { rank: '', name: '', position: '' };
+      const box = el('div', 'er-person');
+      const s = el('select', 'form-select form-select-sm');
+      s.setAttribute('aria-label', 'เลือกจากรายชื่อ');
+      s.append(Object.assign(el('option', '', 'เลือกจากรายชื่อ…'), { value: '' }));
+      people.forEach((x, i) => s.append(Object.assign(el('option', '', erLabel(x)), { value: String(i) })));
+      const inp = (k, label, w) => { const n = el('input', 'form-control form-control-sm'); n.value = p[k] || ''; n.placeholder = label; n.setAttribute('aria-label', label); n.style.maxWidth = w; n.addEventListener('input', () => { p[k] = n.value; }); return n; };
+      const rank = inp('rank', 'ยศ', '7rem'), name = inp('name', ph || 'ชื่อ-สกุล', '14rem'), pos = inp('position', 'ตำแหน่ง', '18rem');
+      s.addEventListener('change', () => { const x = people[Number(s.value)]; if (!x) return; Object.assign(p, { rank: x.rank, name: x.name, position: x.position }); rank.value = x.rank; name.value = x.name; pos.value = x.position; s.value = ''; });
+      box.append(s, rank, name, pos);
+      return box;
+    };
+    // ผู้เกษียนคนแรก
+    const f1 = el('div', 'fe-card');
+    f1.append(el('div', 'small fw-bold mb-1', '1. ผู้เกษียนคนแรก (เมื่อหนังสือเข้าหน่วย)'));
+    const radio = (val, label) => {
+      const lab = el('label', 'form-check form-check-inline small');
+      const x = el('input', 'form-check-input');
+      x.type = 'radio';
+      x.name = 'erFirst';
+      x.checked = (r.first.mode === 'to') === (val === 'to');
+      x.addEventListener('change', () => { r.first.mode = val; renderUnitPage(); });
+      lab.append(x, el('span', 'form-check-label', label));
+      return lab;
+    };
+    f1.append(radio('person', 'บุคคลที่กำหนด'), radio('to', 'ตามคำว่า "เรียน" ในหนังสือรับ (เทียบตำแหน่งในสายการบังคับบัญชา)'));
+    if (r.first.mode !== 'to') f1.append(personBox(r.first, 'person'));
+    // ผู้สรุปเรื่อง
+    const f2 = el('div', 'fe-card mt-2');
+    const sl = el('label', 'form-check small fw-bold');
+    const sc = el('input', 'form-check-input');
+    sc.type = 'checkbox';
+    sc.checked = !!r.summarizer.on;
+    sc.addEventListener('change', () => { r.summarizer.on = sc.checked; renderUnitPage(); });
+    sl.append(sc, el('span', 'form-check-label', '2. มีผู้สรุปเรื่องก่อนเสนอ (ธุรการ / หัวหน้างาน)'));
+    f2.append(sl);
+    if (r.summarizer.on) f2.append(personBox(r.summarizer, 'person'));
+    // ตารางความรับผิดชอบ
+    const f3 = el('div', 'fe-card mt-2');
+    f3.append(el('div', 'small fw-bold', '3. ตารางความรับผิดชอบ — เรื่องเกี่ยวกับอะไร ใครเกษียนต่อ'), el('div', 'small text-secondary mb-2', 'ระบบหาคำสำคัญในเรื่อง/เนื้อหาหนังสือก่อน ไม่พบจึงให้ AI เลือกจากหัวข้อในตารางนี้เท่านั้น (บอกเหตุผล) · "ชั้นถัดไป" = ผู้ที่ผู้รับผิดชอบมอบต่อ (ไม่บังคับ)'));
+    r.topics.forEach((tp, i) => {
+      const row = el('div', 'er-topic');
+      const top = el('div', 'd-flex flex-wrap gap-2 align-items-center');
+      const name = el('input', 'form-control form-control-sm');
+      name.placeholder = 'หัวข้องาน เช่น งานสืบสวนออนไลน์';
+      name.value = tp.topic || '';
+      name.style.maxWidth = '16rem';
+      name.addEventListener('input', () => { tp.topic = name.value; });
+      const kw = el('input', 'form-control form-control-sm');
+      kw.placeholder = 'คำสำคัญ คั่นด้วย , เช่น เว็บพนัน, บัญชีม้า, ออนไลน์';
+      kw.value = Array.isArray(tp.keywords) ? tp.keywords.join(', ') : (tp.keywords || '');
+      kw.addEventListener('input', () => { tp.keywords = kw.value; });
+      const del = actionButton('btn-sm btn-outline-danger', 'fa-trash', '', () => { r.topics.splice(i, 1); renderUnitPage(); });
+      del.setAttribute('aria-label', 'ลบหัวข้อ ' + (tp.topic || ''));
+      top.append(el('span', 'er-no', String(i + 1)), name, kw, del);
+      const p1 = el('div', 'small mt-1', 'ผู้รับผิดชอบ (เกษียนต่อ)');
+      const p2 = el('div', 'small mt-1', 'ชั้นถัดไป (ไม่บังคับ)');
+      row.append(top, p1, personBox(tp, 'person'), p2, personBox(tp, 'next'));
+      f3.append(row);
+    });
+    f3.append(actionButton('btn-sm btn-outline-primary mt-1', 'fa-plus', 'เพิ่มหัวข้องาน', () => { if (r.topics.length < 30) { r.topics.push({ topic: '', keywords: '', person: null, next: null }); renderUnitPage(); } }));
+    // ผู้รักษาราชการแทน
+    const f4 = el('div', 'fe-card mt-2');
+    f4.append(el('div', 'small fw-bold', '4. ผู้รักษาราชการแทน / ปฏิบัติราชการแทน'), el('div', 'small text-secondary mb-2', 'ในช่วงวันที่กำหนด ระบบใช้ผู้รักษาราชการแทนเป็นผู้เกษียน และเขียนตำแหน่ง "... รักษาราชการแทน ..." ให้'));
+    r.acting.forEach((a, i) => {
+      const row = el('div', 'er-topic');
+      const top = el('div', 'd-flex flex-wrap gap-2 align-items-center');
+      const kind = el('select', 'form-select form-select-sm w-auto');
+      kind.setAttribute('aria-label', 'ชนิด');
+      ['รักษาราชการแทน', 'ปฏิบัติราชการแทน'].forEach(k => kind.append(Object.assign(el('option', '', k), { value: k })));
+      kind.value = a.kind || 'รักษาราชการแทน';
+      kind.addEventListener('change', () => { a.kind = kind.value; });
+      const forPos = el('input', 'form-control form-control-sm');
+      forPos.placeholder = 'แทนตำแหน่ง เช่น ผกก.4 บก.ปอศ.';
+      forPos.value = a.forPos || '';
+      forPos.setAttribute('list', erPosList().id);
+      forPos.style.maxWidth = '16rem';
+      forPos.addEventListener('input', () => { a.forPos = forPos.value; });
+      const date = (k, label) => { const d = el('input', 'form-control form-control-sm w-auto'); d.type = 'date'; d.value = a[k] || ''; d.setAttribute('aria-label', label); d.addEventListener('change', () => { a[k] = d.value; }); return d; };
+      const del = actionButton('btn-sm btn-outline-danger', 'fa-trash', '', () => { r.acting.splice(i, 1); renderUnitPage(); });
+      del.setAttribute('aria-label', 'ลบรายการรักษาราชการแทน');
+      top.append(kind, forPos, el('span', 'small', 'ตั้งแต่'), date('from', 'ตั้งแต่วันที่'), el('span', 'small', 'ถึง'), date('to', 'ถึงวันที่'), del);
+      row.append(top, el('div', 'small mt-1', 'ผู้รักษาราชการแทน'), personBox(a, 'by'));
+      f4.append(row);
+    });
+    f4.append(actionButton('btn-sm btn-outline-primary mt-1', 'fa-plus', 'เพิ่มผู้รักษาราชการแทน', () => { if (r.acting.length < 10) { r.acting.push({ kind: 'รักษาราชการแทน', forPos: '', by: null, from: '', to: '' }); renderUnitPage(); } }));
+    fs.append(f1, f2, f3, f4);
+    sec.append(fs);
+    if (can) {
+      const bar = el('div', 'd-flex gap-2 mt-2');
+      bar.append(actionButton('btn-sm btn-primary', 'fa-floppy-disk', 'บันทึกการตั้งค่าการเกษียน', async () => {
+        showLoader(true);
+        try {
+          const res = await callApi('apiSaveEndorseRoute', unit.unitId, r);
+          showLoader(false);
+          if (!res || !res.success) return showApiError(res, 'บันทึกไม่สำเร็จ');
+          Units.routeDraft = null;
+          ER.data = null;
+          Swal.fire({ icon: 'success', title: res.message, timer: 1600, showConfirmButton: false });
+          loadUnitPage();
+        } catch (e) {
+          showError(e);
+        }
+      }), actionButton('btn-sm btn-outline-light', 'fa-rotate-left', 'คืนค่าที่บันทึกไว้', () => { Units.routeDraft = null; renderUnitPage(); }));
+      sec.append(bar);
+    }
+    return sec;
+  }
+</script>

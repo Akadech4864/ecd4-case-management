@@ -3,7 +3,7 @@
      ตารางที่ทำงาน (กอง/หน่วย) → เลือกกอง → ตารางรายชื่อเจ้าหน้าที่ (เพิ่ม / แก้ / ลบรายบุคคล)
      นำเข้ารายชื่อจากไฟล์อะไรก็ได้: Excel/CSV อ่านเป็นตารางในเบราว์เซอร์ · Word/PDF/ภาพ/ข้อความ ให้ AI ถอด → ตรวจแก้ในตารางก่อนบันทึก
      รายชื่อของกองใช้เติมเจ้าพนักงานในแบบฟอร์ม ส.56 ได้ทั้งกองหรือทั้งชุด (script_formdocs) */
-  const Units = { data: null, selected: '', editUnit: null, editStaff: null, preview: null, previewMethod: '' };
+  const Units = { data: null, selected: '', editUnit: null, editStaff: null, preview: null, previewMethod: '', tab: 'staff', routeDraft: null };
 
   async function loadUnitPage() {
     const host = document.getElementById('unitBody');
@@ -81,6 +81,22 @@
 
     host.replaceChildren(unitSec);
     if (!unit) return;
+
+    // รอบ 74 ขั้น 3: แท็บของหน่วยที่เลือก — เจ้าหน้าที่ | การเกษียนหนังสือ (script_endorseroute)
+    const tabs = el('div', 'er-tabs mt-3');
+    tabs.setAttribute('role', 'tablist');
+    [['staff', 'fa-users', 'เจ้าหน้าที่'], ['route', 'fa-pen-nib', 'การเกษียนหนังสือ']].forEach(([k, icon, label]) => {
+      const on = (Units.tab || 'staff') === k;
+      const b = el('button', 'btn btn-sm ' + (on ? 'btn-primary' : 'btn-outline-light'));
+      b.type = 'button';
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+      b.append(el('i', 'fas ' + icon + ' me-1'), document.createTextNode(label + ' · ' + unit.name));
+      b.addEventListener('click', () => { Units.tab = k; renderUnitPage(); });
+      tabs.append(b);
+    });
+    host.append(tabs);
+    if (Units.tab === 'route' && typeof erRouteSection === 'function') { host.append(erRouteSection(unit)); return; }
 
     // ---- รายชื่อเจ้าหน้าที่ของกองที่เลือก ----
     const members = staff.filter(s => s.unitId === unit.unitId);
@@ -199,7 +215,7 @@
       }));
     };
     draw();
-    const add = actionButton('btn-sm btn-outline-primary mt-1', 'fa-plus', 'เพิ่มบทบาท', () => { if (u.chain.length < 10) { u.chain.push({ role: '', rank: '', name: '', position: '' }); draw(); } });
+    const add = actionButton('btn-sm btn-outline-primary mt-1', 'fa-plus', 'เพิ่มบทบาท', () => { if (u.chain.length < 20) { u.chain.push({ role: '', rank: '', name: '', position: '' }); draw(); } });
     chainBox.append(el('div', 'small fw-bold mt-2', 'สายการบังคับบัญชา'), el('div', 'small text-secondary mb-1', 'ตำแหน่งใช้เป็นตัวเลือก "เรียน" (เช่น เรียน ผกก.4 บก.ปอศ. (ผ่าน รอง ผกก.4 บก.ปอศ.)) · หัวหน้าหน่วยใช้เป็นผู้ลงนามเริ่มต้น · แถวที่ไม่มีชื่อและตำแหน่งไม่บันทึก'),
       roles, rows, add);
     upd();

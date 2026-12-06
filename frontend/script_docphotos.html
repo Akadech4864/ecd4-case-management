@@ -1,0 +1,358 @@
+<script>
+  /* ================= รอบ 74 ขั้น 1: ตารางภาพพร้อมคำบรรยาย =================
+     ย่อหน้าตารางภาพในเนื้อหาบันทึกข้อความ (รูปเดียวกับ backend/docx.js photoTableParse_):
+       [ตารางภาพ 2 ต่อแถว]            ← 1 / 2 / 3 ต่อแถว · ต่อท้าย "ไม่มีเส้น" = ไม่มีเส้นตาราง
+       {F0012} สภาพด้านหน้าอาคาร       ← บรรทัดละภาพ: {รหัสไฟล์} คำบรรยาย · {} = ช่องว่างไว้ติดภาพ
+     เลข "ภาพที่ N" เรียงให้เองทั้งเอกสาร · ภาพย่อในเบราว์เซอร์ (ด้านยาว ≤ 1600 px, JPEG) แล้วเก็บใน Drive (apiUploadDocImage)
+     ใช้ใน: ตัวแก้บันทึกข้อความ (cmdMemoSheet) · ช่อง "ภาพ" ของแม่แบบ (dtPh) · ตัวอย่างกระดาษของแม่แบบ */
+  const PH = { cache: {}, waiting: new Set(), failed: new Set(), timer: 0, busy: false };
+  const PH_HEAD_RE = /^\[\s*ตารางภาพ(?:\s*([1-3])\s*(?:ภาพ)?\s*ต่อแถว)?\s*(?:[,·]\s*)?(ไม่มีเส้น)?\s*\]$/;
+  const PH_ITEM_RE = /^\{\s*([A-Za-z0-9_-]{0,40})\s*\}\s*(.*)$/;
+  const PH_CAP_NO_RE = /^\s*ภาพ(?:ประกอบการสืบสวน)?ที่\s*[0-9๐-๙]+\s*[.:]?\s*/;
+  const PH_REF_RE = /(ภาพ(?:ประกอบการสืบสวน)?ที่\s*)([0-9๐-๙]+)/g;
+  const PH_MAX = 40;
+  const PH_CAP_PH = 'คำบรรยายภาพ เช่น สภาพด้านหน้าอาคารเป้าหมาย';
+
+  function phArabic(s) { return String(s == null ? '' : s).replace(/[๐-๙]/g, c => String(c.charCodeAt(0) - 0x0E50)); }
+  function phCapClean(s) { return String(s == null ? '' : s).replace(/\s*\n\s*/g, ' ').replace(/[{}]/g, '').replace(PH_CAP_NO_RE, '').trim().slice(0, 300); }
+  // ข้อความย่อหน้า → { cols, border, items: [{ id, cap }] } หรือ null
+  function phParse(text) {
+    const lines = String(text || '').split('\n').map(l => l.trim()).filter(Boolean);
+    if (lines.length < 2) return null;
+    const m = phArabic(lines[0]).match(PH_HEAD_RE);
+    if (!m) return null;
+    const items = [];
+    for (let i = 1; i < lines.length; i++) {
+      const im = lines[i].match(PH_ITEM_RE);
+      if (!im) return null;
+      items.push({ id: im[1], cap: phCapClean(im[2]) });
+    }
+    return { cols: Number(m[1]) || 2, border: !m[2], items: items.slice(0, PH_MAX) };
+  }
+  function phIsTable(text) { return !!phParse(text); }
+  function phFormat(o) {
+    const items = (o && o.items) || [];
+    if (!items.length) return '';
+    return '[ตารางภาพ ' + (Number(o.cols) || 2) + ' ต่อแถว' + (o.border === false ? ' ไม่มีเส้น' : '') + ']\n' + items.map(x => '{' + (x.id || '') + '} ' + phCapClean(x.cap)).join('\n');
+  }
+  // ค่าในช่อง "ภาพ" ของแม่แบบ (dtValue ทำความสะอาดซ้ำ)
+  function phValue(v, cols) {
+    const o = v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    return { cols: [1, 2, 3].indexOf(Number(o.cols)) !== -1 ? Number(o.cols) : (cols || 2), border: o.border !== false,
+      items: (Array.isArray(o.items) ? o.items : []).filter(x => x && /^[A-Za-z0-9_-]{0,40}$/.test(String(x.id || ''))).slice(0, PH_MAX).map(x => ({ id: String(x.id || ''), cap: phCapClean(x.cap) })) };
+  }
+  // จำนวนภาพในย่อหน้าตารางภาพก่อนย่อหน้าที่ upto (เลขภาพเริ่มต้นของตาราง = ค่านี้ + 1)
+  function phCountBefore(paras, upto) {
+    let n = 0;
+    paras.slice(0, upto).forEach(p => { const o = phParse(p); if (o) n += o.items.length; });
+    return n;
+  }
+  // เปลี่ยนเลข "ภาพที่ N" ในข้อความตามลำดับใหม่ (map[เลขเดิม] = เลขใหม่) · คงชนิดตัวเลข (ไทย/อารบิก)
+  function phRenumberText(text, map) {
+    return String(text == null ? '' : text).replace(PH_REF_RE, (all, pre, num) => {
+      const n = Number(phArabic(num));
+      if (!map[n] || map[n] === n) return all;
+      const out = String(map[n]);
+      return pre + (/[๐-๙]/.test(num) ? out.replace(/[0-9]/g, d => String.fromCharCode(0x0E50 + Number(d))) : out);
+    });
+  }
+  // ลำดับเดิม → ลำดับใหม่ (รายการ id/อ้างอิงวัตถุ) → map เลขภาพทั้งเอกสาร (start = เลขก่อนตารางนี้)
+  function phOrderMap(before, after, start) {
+    const map = {};
+    before.forEach((x, i) => { const j = after.indexOf(x); if (j !== -1 && j !== i) map[start + i + 1] = start + j + 1; });
+    return map;
+  }
+
+  /* ---------- ภาพ: ย่อ/แปลง → อัปโหลด · โหลดภาพที่บันทึกไว้ ---------- */
+  function phLoadImage(file) {
+    return new Promise((ok, bad) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => { ok({ img: img, url: url }); };
+      img.onerror = () => { URL.revokeObjectURL(url); bad(new Error('decode')); };
+      img.src = url;
+    });
+  }
+  // ด้านยาวไม่เกิน 1600 px · JPEG คุณภาพ 0.82 · พื้นขาว (PNG โปร่งใส) · หมุนตาม EXIF (เบราว์เซอร์ทำให้)
+  async function phCompress(file) {
+    const r = await phLoadImage(file);
+    try {
+      const w0 = r.img.naturalWidth, h0 = r.img.naturalHeight;
+      if (!w0 || !h0) throw new Error('decode');
+      const k = Math.min(1, 1600 / Math.max(w0, h0));
+      const w = Math.max(1, Math.round(w0 * k)), h = Math.max(1, Math.round(h0 * k));
+      const cv = document.createElement('canvas');
+      cv.width = w;
+      cv.height = h;
+      const g = cv.getContext('2d');
+      g.fillStyle = '#ffffff';
+      g.fillRect(0, 0, w, h);
+      g.drawImage(r.img, 0, 0, w, h);
+      const dataUrl = cv.toDataURL('image/jpeg', 0.82);
+      return { dataUrl: dataUrl, base64: dataUrl.slice(dataUrl.indexOf(',') + 1), w: w, h: h };
+    } finally {
+      URL.revokeObjectURL(r.url);
+    }
+  }
+  function phIsImageFile(f) { return f && (/^image\//.test(f.type || '') || /\.(heic|heif|jpe?g|png|gif|webp|bmp|avif)$/i.test(f.name || '')); }
+  function phProgress(i, n) {
+    let box = document.getElementById('phProgress');
+    if (!n) { if (box) box.remove(); return; }
+    if (!box) {
+      box = el('div', 'ph-progress');
+      box.id = 'phProgress';
+      box.setAttribute('role', 'status');
+      document.body.append(box);
+    }
+    box.textContent = 'กำลังย่อและอัปโหลดภาพ ' + i + '/' + n + ' …';
+  }
+  // ไฟล์ภาพ → [{ id, cap: '' }] (ภาพที่เปิดไม่ได้/อัปโหลดไม่สำเร็จ แจ้งรวมท้าย)
+  async function phUpload(files, room) {
+    const all = [...(files || [])];
+    const list = all.filter(phIsImageFile);
+    const limit = Math.max(0, room == null ? PH_MAX : room);
+    const errs = all.filter(f => !phIsImageFile(f)).map(f => (f.name || 'ไฟล์') + ': ไม่ใช่ไฟล์ภาพ');
+    if (list.length > limit) errs.push('ใส่ได้อีก ' + limit + ' ภาพ (ตารางภาพละไม่เกิน ' + PH_MAX + ' ภาพ) — ข้าม ' + (list.length - limit) + ' ภาพ');
+    const take = list.slice(0, limit);
+    const out = [];
+    if (PH.busy) { rbToastSafe('info', 'กำลังอัปโหลดภาพชุดก่อนอยู่ รอสักครู่'); return out; }
+    PH.busy = true;
+    try {
+      for (let i = 0; i < take.length; i++) {
+        phProgress(i + 1, take.length);
+        const f = take[i];
+        try {
+          const c = await phCompress(f);
+          const res = await callApi('apiUploadDocImage', { fileName: String(f.name || 'ภาพ').replace(/\.[^.]+$/, '').slice(0, 80) + '.jpg', mimeType: 'image/jpeg', base64: c.base64 });
+          if (!res || !res.success) { errs.push((f.name || 'ภาพ') + ': ' + ((res && res.message) || 'อัปโหลดไม่สำเร็จ')); continue; }
+          PH.cache[res.id] = c.dataUrl;
+          out.push({ id: res.id, cap: '' });
+        } catch (e) {
+          errs.push((f.name || 'ภาพ') + ': ' + (e && e.message === 'decode' ? 'เปิดไฟล์ภาพนี้ไม่ได้ (เช่น HEIC บนคอมพิวเตอร์) — บันทึก/ส่งออกเป็น JPG แล้วลองใหม่' : (e && e.message) || 'ผิดพลาด'));
+        }
+      }
+    } finally {
+      PH.busy = false;
+      phProgress(0);
+    }
+    if (errs.length) {
+      const ul = el('ul', 'text-start small mb-0');
+      errs.slice(0, 12).forEach(t => ul.append(el('li', '', t)));
+      Swal.fire({ icon: out.length ? 'warning' : 'error', title: out.length ? 'ใส่ภาพแล้ว ' + out.length + ' ภาพ บางภาพใส่ไม่ได้' : 'ใส่ภาพไม่ได้', html: ul });
+    } else if (out.length) rbToastSafe('success', 'ใส่ภาพแล้ว ' + out.length + ' ภาพ — พิมพ์คำบรรยายใต้ภาพได้เลย');
+    return out;
+  }
+  function rbToastSafe(icon, text) { if (typeof rbToast === 'function') rbToast(icon, text); }
+  // ภาพที่ยังไม่มีในเครื่อง (เปิดเอกสารที่บันทึกไว้) → ขอจาก server ทีละชุด แล้วใส่ให้ <img data-ph-id> ทุกตัว
+  function phWant(ids) {
+    ids.forEach(id => { if (id && !PH.cache[id] && !PH.failed.has(id)) PH.waiting.add(id); });
+    if (!PH.waiting.size) return;
+    clearTimeout(PH.timer);
+    PH.timer = setTimeout(phFetch, 40);
+  }
+  async function phFetch() {
+    const ids = [...PH.waiting].slice(0, 40);
+    if (!ids.length) return;
+    ids.forEach(id => PH.waiting.delete(id));
+    try {
+      const res = await callApi('apiGetDocImages', ids);
+      if (res && res.success) {
+        Object.keys(res.images || {}).forEach(id => { const x = res.images[id]; PH.cache[id] = 'data:' + (x.mime || 'image/jpeg') + ';base64,' + x.base64; });
+        (res.missing || []).forEach(id => PH.failed.add(id));
+      } else ids.forEach(id => PH.failed.add(id));
+    } catch (e) {
+      ids.forEach(id => PH.failed.add(id));
+    }
+    phPaint();
+    if (PH.waiting.size) phFetch();
+  }
+  function phPaint() {
+    document.querySelectorAll('img[data-ph-id]').forEach(img => {
+      const id = img.dataset.phId;
+      const cell = img.closest('.ph-pic, .ph-thumb');
+      if (PH.cache[id]) { if (img.getAttribute('src') !== PH.cache[id]) img.src = PH.cache[id]; if (cell) cell.classList.remove('is-loading', 'is-missing'); }
+      else if (PH.failed.has(id) && cell) { cell.classList.remove('is-loading'); cell.classList.add('is-missing'); cell.title = 'เปิดภาพนี้ไม่ได้ (ภาพของผู้ใช้อื่น หรือถูกลบ)'; }
+    });
+  }
+  function phImg(id, alt) {
+    const img = el('img');
+    img.dataset.phId = id;
+    img.alt = alt || 'ภาพ';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    if (PH.cache[id]) img.src = PH.cache[id];
+    else phWant([id]);
+    return img;
+  }
+  // ปุ่มเลือกไฟล์ภาพ (หลายภาพ) · capture = ถ่ายจากกล้องมือถือ
+  function phPick(onFiles, capture) {
+    const inp = el('input');
+    inp.type = 'file';
+    inp.accept = 'image/*';
+    inp.multiple = !capture;
+    if (capture) inp.setAttribute('capture', 'environment');
+    inp.addEventListener('change', () => { if (inp.files && inp.files.length) onFiles(inp.files); });
+    inp.click();
+  }
+  // ลาก/วางไฟล์ + วางจากคลิปบอร์ด
+  function phDropTarget(node, onFiles) {
+    node.addEventListener('dragover', e => { if ([...(e.dataTransfer.types || [])].indexOf('Files') !== -1) { e.preventDefault(); node.classList.add('is-drop'); } });
+    node.addEventListener('dragleave', () => node.classList.remove('is-drop'));
+    node.addEventListener('drop', e => {
+      node.classList.remove('is-drop');
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (files && files.length) { e.preventDefault(); onFiles(files); }
+    });
+    node.addEventListener('paste', e => {
+      const files = [...((e.clipboardData && e.clipboardData.items) || [])].filter(x => x.kind === 'file').map(x => x.getAsFile()).filter(Boolean);
+      if (files.length) { e.preventDefault(); onFiles(files); }
+    });
+  }
+
+  /* ---------- ตารางภาพบนหน้ากระดาษ ----------
+     o = { cols, border, items } · start = เลขภาพก่อนตารางนี้ · ed = { change(), remove(), renumber(map) } (ไม่ส่ง = อ่านอย่างเดียว) */
+  function phGrid(o, start, ed) {
+    const wrap = el('div', 'ph-wrap');
+    const grid = el('div', 'ph-grid ph-cols-' + (o.cols || 2) + (o.border === false ? ' no-line' : ''));
+    let dragFrom = -1;
+    const move = (from, to) => {
+      if (from === to || from < 0 || to < 0 || to >= o.items.length) return;
+      const before = o.items.slice();
+      o.items.splice(to, 0, o.items.splice(from, 1)[0]);
+      if (ed.renumber) ed.renumber(phOrderMap(before, o.items, start));
+      ed.change(true);
+    };
+    o.items.forEach((it, i) => {
+      const cell = el('figure', 'ph-cell');
+      const pic = el('div', 'ph-pic' + (it.id && !PH.cache[it.id] ? ' is-loading' : ''));
+      if (it.id) pic.append(phImg(it.id, 'ภาพที่ ' + (start + i + 1)));
+      else pic.append(el('span', 'ph-empty', 'ช่องว่างไว้ติดภาพ'));
+      const cap = el('figcaption', 'ph-cap');
+      cap.append(el('span', 'ph-no', 'ภาพที่ ' + (start + i + 1)));
+      if (ed) {
+        const c = cmdEditable('span', 'ph-cap-txt', it.cap, v => { it.cap = phCapClean(v); ed.change(false); });
+        c.dataset.ph = PH_CAP_PH;
+        c.setAttribute('aria-label', 'คำบรรยายภาพที่ ' + (start + i + 1));
+        cap.append(' ', c);
+        const tools = el('div', 'ph-cell-tools');
+        const btn = (icon, tip, fn, dis) => { const b = el('button', 'cmd-tool'); b.type = 'button'; b.title = tip; b.setAttribute('aria-label', tip); b.disabled = !!dis; b.append(el('i', 'fas ' + icon)); b.addEventListener('click', fn); return b; };
+        tools.append(btn('fa-arrow-left', 'เลื่อนไปก่อนหน้า', () => move(i, i - 1), i === 0),
+          btn('fa-arrow-right', 'เลื่อนไปถัดไป', () => move(i, i + 1), i === o.items.length - 1),
+          btn('fa-image', it.id ? 'เปลี่ยนภาพ' : 'ใส่ภาพในช่องนี้', () => phPick(async files => { const got = await phUpload([files[0]], 1); if (got[0]) { it.id = got[0].id; ed.change(true); } })),
+          btn('fa-xmark', 'เอาภาพนี้ออก', () => { const before = o.items.slice(); o.items.splice(i, 1); if (ed.renumber) ed.renumber(phOrderMap(before, o.items, start)); if (!o.items.length) ed.remove(); else ed.change(true); }));
+        cell.append(tools);
+        cell.draggable = true;
+        cell.addEventListener('dragstart', e => { if (e.target.closest && e.target.closest('[contenteditable]')) return; dragFrom = i; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', 'ph' + i); cell.classList.add('is-drag'); });
+        cell.addEventListener('dragend', () => cell.classList.remove('is-drag'));
+        cell.addEventListener('dragover', e => { if (dragFrom !== -1) { e.preventDefault(); cell.classList.add('is-over'); } });
+        cell.addEventListener('dragleave', () => cell.classList.remove('is-over'));
+        cell.addEventListener('drop', e => { cell.classList.remove('is-over'); if (dragFrom === -1) return; e.preventDefault(); e.stopPropagation(); const f = dragFrom; dragFrom = -1; move(f, i); });
+      } else if (it.cap) cap.append(' ' + it.cap);
+      else cap.append(el('span', 'ph-cap-ph', ' [คำบรรยายภาพ]'));
+      cell.prepend(pic);
+      cell.append(cap);
+      grid.append(cell);
+    });
+    wrap.append(grid);
+    if (!ed) return wrap;
+    // แถบเครื่องมือใต้ตาราง: เพิ่มภาพ · ถ่ายภาพ · ช่องว่าง · ภาพต่อแถว · เส้นตาราง · ลบตาราง
+    const bar = el('div', 'ph-bar');
+    const add = async files => { const got = await phUpload(files, PH_MAX - o.items.length); if (got.length) { o.items.push(...got); ed.change(true); } };
+    const b = (icon, text, tip, fn) => { const x = el('button', 'cmd-tool is-wide'); x.type = 'button'; x.title = tip; x.append(el('i', 'fas ' + icon), document.createTextNode(' ' + text)); x.addEventListener('click', fn); return x; };
+    bar.append(b('fa-images', 'เพิ่มภาพ', 'เลือกภาพหลายภาพพร้อมกัน (ลากไฟล์มาวาง หรือวางจากคลิปบอร์ดได้)', () => phPick(add)),
+      b('fa-camera', 'ถ่ายภาพ', 'ถ่ายจากกล้อง (มือถือ/แท็บเล็ต)', () => phPick(add, true)),
+      b('fa-square', 'ช่องว่างไว้ติดภาพ', 'เพิ่มช่องว่าง (พิมพ์แล้วติดภาพจริงภายหลัง)', () => { if (o.items.length < PH_MAX) { o.items.push({ id: '', cap: '' }); ed.change(true); } }));
+    const cols = docSeg([['1', '1'], ['2', '2'], ['3', '3']], String(o.cols || 2), v => { o.cols = Number(v); ed.change(true); }, 'ภาพต่อแถว');
+    const colsBox = el('span', 'ph-bar-set');
+    colsBox.append(el('span', 'small text-secondary', 'ภาพต่อแถว'), cols);
+    const line = b(o.border === false ? 'fa-border-none' : 'fa-border-all', o.border === false ? 'ไม่มีเส้น' : 'มีเส้นตาราง', 'สลับเส้นขอบตาราง', () => { o.border = o.border === false; ed.change(true); });
+    bar.append(colsBox, line, b('fa-trash', 'ลบตารางภาพ', 'ลบตารางภาพทั้งตาราง (ไฟล์ภาพยังเก็บใน Drive)', () => ed.remove()));
+    wrap.append(bar);
+    phDropTarget(wrap, add);
+    return wrap;
+  }
+
+  /* ---------- ช่อง "ภาพ" ของแม่แบบ (แผงช่องกรอก) ---------- */
+  // f = ช่อง (type 'photos') · d = ข้อมูลแม่แบบ · onChange(structural) · renumber(map) = เปลี่ยนเลขที่อ้างในข้อความ
+  function phField(f, d, onChange, renumber, startOf) {
+    d[f.k] = phValue(d[f.k], f.perRow);
+    const o = d[f.k];
+    const box = el('fieldset', 'tpl-list ph-field');
+    box.dataset.k = f.k;
+    box.tabIndex = -1;
+    const legend = el('legend', 'tpl-label', f.label + (f.req ? ' *' : ''));
+    const drop = el('div', 'ph-drop');
+    drop.tabIndex = 0;
+    drop.setAttribute('role', 'button');
+    drop.setAttribute('aria-label', 'เพิ่มภาพ: กดเพื่อเลือกภาพ ลากไฟล์มาวาง หรือวางจากคลิปบอร์ด');
+    drop.append(el('i', 'fas fa-images'), el('div', 'ph-drop-t', 'ลากภาพมาวางที่นี่ หรือกดเพื่อเลือกภาพ'), el('div', 'small text-secondary', 'เลือกหลายภาพได้ · วาง (Ctrl+V) ได้ · ระบบย่อภาพให้เอง'));
+    const list = el('div', 'ph-list');
+    const start = () => (typeof startOf === 'function' ? startOf() : 0);
+    const changed = structural => { draw(); onChange(structural); };
+    const add = async files => { const got = await phUpload(files, PH_MAX - o.items.length); if (got.length) { o.items.push(...got); changed(true); setTimeout(() => { const c = list.querySelectorAll('.ph-row input'); const t = c[c.length - got.length]; if (t) t.focus(); }, 30); } };
+    drop.addEventListener('click', () => phPick(add));
+    drop.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); phPick(add); } });
+    phDropTarget(box, add);
+    let dragFrom = -1;
+    const move = (from, to) => {
+      if (from === to || to < 0 || to >= o.items.length) return;
+      const before = o.items.slice();
+      o.items.splice(to, 0, o.items.splice(from, 1)[0]);
+      if (renumber) renumber(phOrderMap(before, o.items, start()));
+      changed(true);
+    };
+    const draw = () => {
+      const s = start();
+      list.replaceChildren(...o.items.map((it, i) => {
+        const row = el('div', 'ph-row');
+        const th = el('div', 'ph-thumb' + (it.id && !PH.cache[it.id] ? ' is-loading' : ''));
+        if (it.id) th.append(phImg(it.id, 'ภาพที่ ' + (s + i + 1))); else th.append(el('i', 'far fa-square'));
+        const mid = el('label', 'ph-row-mid');
+        mid.append(el('span', 'ph-no', 'ภาพที่ ' + (s + i + 1)));
+        const inp = el('input', 'form-control form-control-sm');
+        inp.type = 'text';
+        inp.maxLength = 300;
+        inp.placeholder = PH_CAP_PH;
+        inp.value = it.cap || '';
+        inp.addEventListener('input', () => { it.cap = phCapClean(inp.value); onChange(false); });
+        mid.append(inp);
+        const tools = el('div', 'ph-row-tools');
+        const btn = (icon, tip, fn, dis) => { const b = actionButton('btn-sm btn-outline-light', icon, '', fn); b.querySelector('i').classList.remove('me-1'); b.title = tip; b.setAttribute('aria-label', tip + ' ภาพที่ ' + (s + i + 1)); b.disabled = !!dis; return b; };
+        tools.append(btn('fa-arrow-up', 'เลื่อนขึ้น', () => move(i, i - 1), i === 0), btn('fa-arrow-down', 'เลื่อนลง', () => move(i, i + 1), i === o.items.length - 1),
+          btn('fa-image', it.id ? 'เปลี่ยนภาพ' : 'ใส่ภาพ', () => phPick(async files => { const got = await phUpload([files[0]], 1); if (got[0]) { it.id = got[0].id; changed(true); } })),
+          btn('fa-xmark', 'เอาออก', () => { const before = o.items.slice(); o.items.splice(i, 1); if (renumber) renumber(phOrderMap(before, o.items, s)); changed(true); }));
+        row.append(th, mid, tools);
+        row.draggable = true;
+        row.addEventListener('dragstart', e => { if (e.target === inp) return; dragFrom = i; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', 'ph' + i); row.classList.add('is-drag'); });
+        row.addEventListener('dragend', () => row.classList.remove('is-drag'));
+        row.addEventListener('dragover', e => { if (dragFrom !== -1) { e.preventDefault(); row.classList.add('is-over'); } });
+        row.addEventListener('dragleave', () => row.classList.remove('is-over'));
+        row.addEventListener('drop', e => { row.classList.remove('is-over'); if (dragFrom === -1) return; e.preventDefault(); e.stopPropagation(); const fr = dragFrom; dragFrom = -1; move(fr, i); });
+        return row;
+      }));
+      count.textContent = o.items.length ? o.items.length + ' ภาพ · ลากเพื่อสลับลำดับ' : (f.ph ? 'ยังไม่มีภาพ — กระดาษแสดงช่องว่างไว้ติดภาพ ' + f.ph + ' ช่อง' : 'ยังไม่มีภาพ (ไม่ใส่ = ไม่มีตารางภาพในเอกสาร)');
+    };
+    const count = el('div', 'small text-secondary ph-count');
+    const opts = el('div', 'ph-opts');
+    const cols = docSeg([['1', '1'], ['2', '2'], ['3', '3']], String(o.cols), v => { o.cols = Number(v); onChange(true); }, 'ภาพต่อแถว');
+    const line = el('label', 'form-check form-check-inline small mb-0');
+    const cb = el('input', 'form-check-input');
+    cb.type = 'checkbox';
+    cb.checked = o.border !== false;
+    cb.addEventListener('change', () => { o.border = cb.checked; onChange(true); });
+    line.append(cb, el('span', 'form-check-label', 'เส้นตาราง'));
+    const cam = actionButton('btn-sm btn-outline-secondary', 'fa-camera', 'ถ่ายภาพ', () => phPick(add, true));
+    const blank = actionButton('btn-sm btn-outline-secondary', 'fa-square', 'ช่องว่างไว้ติดภาพ', () => { if (o.items.length < PH_MAX) { o.items.push({ id: '', cap: '' }); changed(true); } });
+    blank.title = 'เพิ่มช่องว่าง (พิมพ์แล้วติดภาพจริงภายหลัง)';
+    opts.append(el('span', 'small text-secondary', 'ภาพต่อแถว'), cols, line, cam, blank);
+    draw();
+    box.append(legend, drop, list, count, opts);
+    return box;
+  }
+  // ข้อความล้วนของย่อหน้าตารางภาพ (ปุ่มคัดลอก) → "ภาพที่ N คำบรรยาย"
+  function phPlain(text, start) {
+    const o = phParse(text);
+    if (!o) return text;
+    return o.items.map((x, i) => 'ภาพที่ ' + (start + i + 1) + (x.cap ? ' ' + x.cap : '')).join('\n');
+  }
+</script>

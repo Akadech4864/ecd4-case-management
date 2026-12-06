@@ -222,7 +222,12 @@
   // เลขภาพที่อ้างในเนื้อหา (รวมบรรทัด [ภาพที่ N])
   function referencedFigureNos(report) {
     const used = new Set();
-    report.sections.forEach(s => [...String(s.content || '').matchAll(/ภาพ(?:ประกอบการสืบสวน)?ที่\s*([0-9]+)/g)].forEach(m => used.add(Number(m[1]))));
+    report.sections.forEach(s => {
+      const text = String(s.content || '');
+      [...text.matchAll(/ภาพ(?:ประกอบการสืบสวน)?ที่\s*([0-9]+)/g)].forEach(m => used.add(Number(m[1])));
+      // รอบ 74: ตารางภาพ "[ตารางภาพที่ 1-4]" และบรรทัด "{#N}"
+      text.split(/\n\s*\n/).forEach(p => reportGridNos(p).forEach(g => used.add(g.no)));
+    });
     return used;
   }
 
@@ -340,6 +345,32 @@
       mode.append(lab);
     });
     html.append(mode);
+    // รอบ 74: วางภาพหลายภาพเป็นตาราง (ภาพที่ a ถึง b · 1/2/3 ภาพต่อแถว) — Word จัดเป็นตารางพร้อมคำบรรยายใต้ภาพ
+    if (list.length >= 2) {
+      const gbox = el('div', 'fig-grid-ins mb-3');
+      const num = (v) => { const i = el('input', 'form-control form-control-sm'); i.type = 'number'; i.min = 1; i.max = list.length; i.value = v; i.style.width = '4.5rem'; return i; };
+      const from = num(1), to = num(Math.min(list.length, 4));
+      const cols = el('select', 'form-select form-select-sm');
+      cols.style.width = '7.5rem';
+      [1, 2, 3].forEach(n => { const o = el('option', '', n + ' ภาพต่อแถว'); o.value = n; if (n === 2) o.selected = true; cols.append(o); });
+      const go = actionButton('btn-sm btn-accent fw-bold', 'fa-table-cells', 'วางเป็นตารางภาพ', () => {
+        const a = Math.max(1, Math.min(list.length, Number(from.value) || 1));
+        const b = Math.max(a, Math.min(list.length, Number(to.value) || a));
+        Swal.close();
+        const v = editor.value;
+        const before = v.slice(0, caret.start).replace(/[ \t]+$/, ''), after = v.slice(caret.end).replace(/^[ \t]+/, '');
+        const insert = (before && !/\n\s*\n$/.test(before) ? (before.endsWith('\n') ? '\n' : '\n\n') : '') + '[ตารางภาพที่ ' + a + '-' + b + ', ' + cols.value + ' ต่อแถว]' + (after && !/^\s*\n\s*\n/.test(after) ? (after.startsWith('\n') ? '\n' : '\n\n') : '');
+        editor.value = before + insert + after;
+        const pos = (before + insert).length;
+        editor.focus();
+        editor.setSelectionRange(pos, pos);
+        Report.fromAi = false;
+      });
+      const row = el('div', 'd-flex flex-wrap align-items-center gap-2');
+      row.append(el('span', 'small', 'ภาพที่'), from, el('span', 'small', 'ถึง'), to, cols, go);
+      gbox.append(el('div', 'small fw-bold mb-1', 'วางหลายภาพเป็นตาราง (คำบรรยายใต้ภาพ)'), row);
+      html.append(gbox);
+    }
     const pick = async (no, addItem) => {
       Swal.close();
       if (addItem) {

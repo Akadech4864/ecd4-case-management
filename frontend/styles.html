@@ -1394,6 +1394,96 @@
     font-size: 14pt;
   }
 
+  /* รอบ 74 ขั้น 2: ✨ ทำให้สมบูรณ์ — กล่องสั่งเพิ่มเติม · หน้าตรวจก่อน/หลัง · แถบเลิกทำ */
+  .pol-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pol-chip {
+    border: 1px solid rgba(148, 163, 184, .45);
+    background: transparent;
+    color: inherit;
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: .85rem;
+    cursor: pointer;
+  }
+  .pol-chip.is-on { background: #2563eb; border-color: #2563eb; color: #fff; }
+  .pol-chip:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
+  .pol-review { max-height: 64vh; overflow: auto; }
+  .pol-card {
+    border: 1px solid rgba(148, 163, 184, .35);
+    border-radius: 10px;
+    padding: 8px 12px;
+    margin-bottom: 8px;
+  }
+  .pol-card.is-off { opacity: .45; }
+  .pol-card-top { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin-bottom: 4px; }
+  .pol-why { font-size: .8rem; color: #94a3b8; }
+  .pol-diff {
+    white-space: pre-wrap;
+    font-size: .92rem;
+    line-height: 1.7;
+    background: rgba(148, 163, 184, .08);
+    border-radius: 8px;
+    padding: 6px 10px;
+  }
+  .pol-diff del { background: rgba(239, 68, 68, .18); color: #fca5a5; text-decoration: line-through; }
+  .pol-diff ins { background: rgba(34, 197, 94, .18); color: #86efac; text-decoration: none; }
+  [data-theme="light"] .pol-diff del { color: #b91c1c; }
+  [data-theme="light"] .pol-diff ins { color: #15803d; }
+  /* รอบ 74 ขั้น 3–4: ลำดับผู้เกษียน (script_endorseroute) */
+  .er-card {
+    border: 1px solid rgba(245, 158, 11, .45);
+    background: rgba(245, 158, 11, .07);
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin: 8px 0;
+  }
+  .er-steps { margin: 8px 0 0; padding-left: 1.4rem; }
+  .er-step { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 0; border-bottom: 1px dashed rgba(148, 163, 184, .25); }
+  .er-step:last-child { border-bottom: 0; }
+  .er-who { font-weight: 600; min-width: 12rem; }
+  .er-why { flex-basis: 100%; }
+  .er-person { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+  .er-person select { max-width: 16rem; }
+  .er-topic { border: 1px solid rgba(148, 163, 184, .25); border-radius: 8px; padding: 8px; margin: 6px 0; }
+  .er-no {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 1.6rem; height: 1.6rem; border-radius: 50%;
+    background: var(--accent, #f59e0b); color: #111; font-weight: 700; font-size: .8rem;
+  }
+  .pol-undo {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    transform: translateX(-50%);
+    z-index: 2000;
+    background: #1e293b;
+    color: #fff;
+    border-radius: 999px;
+    padding: 6px 10px 6px 18px;
+    display: flex;
+    align-items: center;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, .3);
+    font-size: .9rem;
+  }
+  .pol-report-btns { flex: 0 0 auto; }
+
+  /* รอบ 74: ตารางภาพในรายงานคดี */
+  .a4-figgrid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 4pt 8pt;
+    margin: 6pt 0;
+    border: 1px solid #c9ced6;
+    padding: 4pt;
+  }
+
+  .a4-figgrid.ph-cols-1 { grid-template-columns: 1fr; }
+  .a4-figgrid.ph-cols-3 { grid-template-columns: repeat(3, 1fr); }
+  .a4-figgrid .a4-figure { margin: 0; }
+  .a4-figgrid .a4-figure-img img { max-width: 100%; max-height: 6.2cm; }
+  .a4-figgrid.ph-cols-3 .a4-figure-img img { max-height: 4.4cm; }
+  .a4-figgrid.ph-cols-1 .a4-figure-img img { max-height: 9cm; }
+
   .a4-figure-img.is-missing {
     color: #b54708;
     font-size: 12pt;
@@ -8784,4 +8874,55 @@
   @media print { .db-fab, .db-panel { display: none !important; } }
   @media print { .rb, .tpl-mobile-sw, .ds-strip { display: none !important; } }
   html.cmd-printing .rb { display: none !important; }
+  /* ===== รอบ 74 ขั้น 1: ตารางภาพพร้อมคำบรรยาย (script_docphotos) ===== */
+  .cmd-blk.is-ph { margin: 6pt 0; }
+  .ph-wrap { position: relative; }
+  .ph-wrap.is-drop, .ph-field.is-drop { outline: 2px dashed #2563eb; outline-offset: 4px; background: rgba(37, 99, 235, 0.04); }
+  .ph-grid { display: grid; grid-template-columns: repeat(var(--ph-cols, 2), minmax(0, 1fr)); border: 1px solid #000; border-right: 0; border-bottom: 0; }
+  .ph-grid.ph-cols-1 { --ph-cols: 1; } .ph-grid.ph-cols-2 { --ph-cols: 2; } .ph-grid.ph-cols-3 { --ph-cols: 3; }
+  .ph-grid.no-line, .ph-grid.no-line .ph-cell { border-color: transparent !important; }
+  .ph-cell { position: relative; margin: 0; padding: 4pt; border-right: 1px solid #000; border-bottom: 1px solid #000; display: flex; flex-direction: column; align-items: center; break-inside: avoid; page-break-inside: avoid; }
+  .ph-pic { width: 100%; display: flex; align-items: center; justify-content: center; min-height: 3cm; }
+  .ph-cols-1 .ph-pic { height: 9cm; } .ph-cols-2 .ph-pic { height: 6.2cm; } .ph-cols-3 .ph-pic { height: 4.4cm; }
+  .ph-pic img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+  .ph-pic.is-loading { background: repeating-linear-gradient(45deg, #f1f5f9, #f1f5f9 8px, #e2e8f0 8px, #e2e8f0 16px); }
+  .ph-pic.is-loading img { opacity: 0; }
+  .ph-pic.is-missing { background: #fef2f2; } .ph-pic.is-missing::after { content: "เปิดภาพไม่ได้"; color: #b91c1c; font: 600 12px var(--bs-body-font-family); }
+  .ph-pic.is-missing img { display: none; }
+  .ph-empty { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; border: 1px dashed #94a3b8; color: #94a3b8; font: 12px var(--bs-body-font-family); }
+  .ph-cap { margin-top: 3pt; font-size: 14pt; line-height: 1.25; text-align: center; width: 100%; }
+  .ph-no { white-space: nowrap; }
+  .ph-cap-txt { min-width: 3em; display: inline; outline: none; }
+  .ph-cap-txt:empty::before { content: attr(data-ph); color: #94a3b8; font-size: 12pt; }
+  .ph-cap-txt:focus { background: #fffbeb; box-shadow: 0 0 0 2px #fde68a; border-radius: 2px; }
+  .ph-cap-ph { color: #64748b; }
+  .ph-cell-tools { position: absolute; top: 4px; right: 4px; display: none; gap: 2px; background: rgba(255, 255, 255, 0.92); border-radius: 6px; padding: 2px; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.2); z-index: 2; }
+  .ph-cell:hover .ph-cell-tools, .ph-cell:focus-within .ph-cell-tools { display: flex; }
+  .ph-cell.is-drag { opacity: 0.4; } .ph-cell.is-over { box-shadow: inset 0 0 0 3px #2563eb; }
+  .ph-cell[draggable="true"] .ph-pic { cursor: grab; }
+  .ph-bar { display: none; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-family: var(--bs-body-font-family); font-size: 12px; }
+  .ph-bar-set { display: inline-flex; align-items: center; gap: 4px; }
+  .cmd-blk.is-ph:hover .ph-bar, .cmd-blk.is-ph:focus-within .ph-bar { display: flex; }
+  .doc-ro .cmd-blk.is-ph { cursor: pointer; } .doc-ro .cmd-blk.is-ph:hover { outline: 2px solid rgba(37, 99, 235, 0.35); outline-offset: 2px; }
+  @media (hover: none) { .ph-cell-tools, .ph-bar { display: flex; } }
+  /* ช่องภาพในแผงช่องกรอก */
+  .ph-field { transition: box-shadow .2s; } .ph-field.is-flash { box-shadow: 0 0 0 3px #fbbf24; }
+  .ph-drop { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 14px 10px; border: 2px dashed #94a3b8; border-radius: 10px; color: #334155; text-align: center; cursor: pointer; background: #f8fafc; }
+  .ph-drop:hover, .ph-drop:focus-visible { border-color: #2563eb; background: #eff6ff; outline: none; }
+  .ph-drop > i { font-size: 22px; color: #2563eb; } .ph-drop-t { font-weight: 600; }
+  .ph-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+  .ph-row { display: flex; align-items: center; gap: 8px; padding: 6px; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; }
+  .ph-row.is-drag { opacity: 0.4; } .ph-row.is-over { box-shadow: 0 0 0 2px #2563eb; }
+  .ph-thumb { flex: none; width: 64px; height: 48px; border-radius: 6px; overflow: hidden; background: #f1f5f9; display: flex; align-items: center; justify-content: center; color: #94a3b8; cursor: grab; }
+  .ph-thumb img { width: 100%; height: 100%; object-fit: cover; }
+  .ph-thumb.is-loading img { opacity: 0; } .ph-thumb.is-missing { background: #fef2f2; }
+  .ph-row-mid { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; margin: 0; }
+  .ph-row-mid .ph-no { font-size: 12px; font-weight: 600; color: #475569; }
+  .ph-row-tools { flex: none; display: flex; gap: 2px; }
+  .ph-row-tools .btn { color: #475569; border-color: #e2e8f0; }
+  .ph-count { margin-top: 6px; }
+  .ph-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+  .ph-progress { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 3000; background: #0f172a; color: #fff; padding: 8px 16px; border-radius: 999px; font-size: 14px; box-shadow: 0 6px 20px rgba(15, 23, 42, 0.3); }
+  @media (max-width: 575.98px) { .ph-row { flex-wrap: wrap; } .ph-row-mid { flex-basis: calc(100% - 80px); } .ph-row-tools { width: 100%; justify-content: flex-end; } }
+  @media print { .ph-cell-tools, .ph-bar, .ph-cap-txt:empty::before { display: none !important; } .ph-pic.is-loading { background: none; } .doc-ro .cmd-blk.is-ph:hover { outline: none; } }
 </style>

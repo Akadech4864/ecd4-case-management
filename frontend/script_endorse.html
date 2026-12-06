@@ -12,14 +12,17 @@
       cases: [['inform', 'ทราบ / แจ้ง / มอบ'], ['approve', 'อนุเคราะห์ / อนุญาต / อนุมัติ'], ['deny', 'ไม่เห็นควรอนุเคราะห์ / อนุญาต / อนุมัติ']] },
     command: { label: 'ผู้บังคับบัญชาสั่งการ', hint: 'สั่งการสั้น ชัดเจน "1. ทราบ 2. ..." — เลือกกรณีตามท่าทีต่อข้อเสนอ',
       cases: [['inform', 'ทราบ / แจ้ง / มอบ (ตามเสนอ)'], ['disagree', 'ไม่เห็นด้วยตามเสนอ'], ['approve', 'อนุเคราะห์ / อนุญาต / อนุมัติ (เห็นด้วยตามเสนอ)'],
-        ['deny', 'ไม่อนุเคราะห์ / อนุญาต / อนุมัติ'], ['defer', 'รักษาน้ำใจ (ชะลอ)'], ['principle', 'แบ่งรับแบ่งสู้ (ตามหลักการ)'], ['review', 'ดึงเรื่องให้ช้าลง (ให้ทบทวน)']] }
+        ['deny', 'ไม่อนุเคราะห์ / อนุญาต / อนุมัติ'], ['defer', 'รักษาน้ำใจ (ชะลอ)'], ['principle', 'แบ่งรับแบ่งสู้ (ตามหลักการ)'], ['review', 'ดึงเรื่องให้ช้าลง (ให้ทบทวน)'],
+        // รอบ 74 ขั้น 4: ลำดับผู้เกษียนจากหนังสือรับ
+        ['assign', 'มอบหมายงาน (สั่งการโดยตรง)'], ['act', 'รับทราบ ดำเนินการ']] }
   };
   const ED_ORDER = ['summary', 'propose', 'command'];
   // ช่องที่ใช้ของแต่ละกรณี (task = งานที่มอบให้ทำจริง เช่น จัดตารางเวรใหม่ แล้วให้...ปฏิบัติหน้าที่...)
   const ED_NEED = { 'summary.summary': ['to', 'content', 'extra', 'propose'], 'propose.inform': ['to', 'action', 'assignee', 'task', 'reason'],
     'propose.approve': ['to', 'verb', 'reason', 'regulation', 'assignee', 'task'], 'propose.deny': ['to', 'verb', 'reason'], 'command.inform': ['action'],
     'command.disagree': ['action', 'assignee', 'task', 'regulation', 'via'], 'command.approve': ['verb', 'assignee', 'task', 'regulation'],
-    'command.deny': ['verb', 'reason'], 'command.defer': ['reason'], 'command.principle': ['verb'], 'command.review': ['regulation'] };
+    'command.deny': ['verb', 'reason'], 'command.defer': ['reason'], 'command.principle': ['verb'], 'command.review': ['regulation'],
+    'command.assign': ['action', 'assignee', 'task', 'via'], 'command.act': ['task'] };
   const ED_LABELS = { to: 'เรียน', action: 'แจ้ง / มอบ', verb: 'อนุเคราะห์ / อนุญาต / อนุมัติ', assignee: 'ผู้รับผิดชอบ (ตำแหน่ง งาน หรือหน่วย)',
     task: 'งานที่มอบ / สิ่งที่ให้ดำเนินการ (เช่น จัดตารางเวรใหม่ แล้วให้ ... ปฏิบัติหน้าที่ ...)', reason: 'เหตุผล',
     regulation: 'ระเบียบ / กฎหมายที่เกี่ยวข้อง (ระบุจะดีมาก)', via: 'รายงานผู้ใด (ตามลำดับ)', content: 'สาระสำคัญของหนังสือ', extra: 'ข้อมูลเพิ่มเติม (เรื่องเดิม กำหนดเวลา ผลต่องาน)', propose: 'ข้อเสนอ' };
@@ -114,6 +117,8 @@
       case 'command.defer': return ['ทราบ', 'ชะลอไว้ก่อน เนื่องจาก ' + d('reason')];
       case 'command.principle': return ['ทราบ', verb + ' ตามหลักการ'];
       case 'command.review': return ['ทราบ', 'ให้นำกลับไปทบทวน แล้วเสนอหลักการ วิธีดำเนินงาน ให้เป็นไปตาม' + (reg || 'ระเบียบ' + ED_DOTS)];
+      case 'command.assign': return ['ทราบ', action + ' ' + d('assignee') + ' ' + job('ดำเนินการในส่วนที่เกี่ยวข้อง') + ' แล้วรายงาน' + (v('via') ? ' ' + v('via') + ' ' : 'ผู้บังคับบัญชา') + 'ทราบตามลำดับ'];
+      case 'command.act': return ['ทราบ', v('task') || 'ดำเนินการ'];
     }
     return [];
   }
@@ -171,9 +176,15 @@
         ex.push(['fa-copy', 'คัดลอกข้อความเกษียน', () => edCopy(list)]);
         tools.append(docMenu('btn-sm btn-outline-primary', 'fa-file-export', 'ส่งออก', ex, false));
       }
+      // รอบ 74 ขั้น 4: ลำดับผู้เกษียนที่แนะนำจากหนังสือรับ (script_endorseroute)
+      if (typeof erSuggest === 'function') {
+        const sg = actionButton('btn-sm btn-outline-warning', 'fa-route', 'ลำดับผู้เกษียนที่แนะนำ', () => erSuggest(ctx, st, draw));
+        sg.title = 'อ่านหนังสือรับ (เรื่อง จาก เรียน) แล้วแนะนำว่าใครเกษียนก่อน-หลัง ตามที่ตั้งค่าไว้ในกองของฉัน';
+        tools.append(sg);
+      }
       const blocks = el('div', 'ed-blocks');
       list.forEach((b, i) => blocks.append(edBlockEditor(ctx, b, i, draw)));
-      const parts = [head, el('div', 'small text-secondary mb-2', where), tools,
+      const parts = [head, el('div', 'small text-secondary mb-2', where), tools, st._suggest && typeof erSuggestCard === 'function' ? erSuggestCard(ctx, st, list, changed, draw) : '',
         list.length ? blocks : el('div', 'small text-secondary ed-empty', 'ยังไม่มีการเกษียน — เลือกฐานะแล้วกด "เพิ่มการเกษียน" (เกษียนต่อกันได้หลายระดับตามลำดับชั้น)')];
       if (orig) { const v = el('div', 'ed-orig'); ctx.view = v; parts.push(v); edOrigView(ctx, v); } else ctx.view = null;
       box.replaceChildren(...parts);
@@ -235,6 +246,7 @@
         inp.dataset.k = k;
         inp.placeholder = k === 'to' ? (b.role === 'summary' ? 'เช่น รอง ผกก.(สอบสวน)' : 'เช่น ผกก.') : k === 'propose' ? 'จึงเรียนมาเพื่อโปรดพิจารณา' : '';
         inp.addEventListener('input', () => { b[k] = inp.value; if (k === 'to') edMem('to_' + b.role, inp.value); regen(); });
+        if ((k === 'to' || k === 'assignee' || k === 'via') && typeof erPosList === 'function') inp.setAttribute('list', erPosList().id);   // รอบ 74: ตำแหน่งจากสายการบังคับบัญชา
       }
       lab.append(el('span', 'small text-secondary', ED_LABELS[k]), inp);
       grid.append(lab);
@@ -272,6 +284,19 @@
       lab.append(el('span', 'small text-secondary', t), row);
       sign.append(lab);
     });
+    // รอบ 74 ขั้น 3: เลือกผู้เกษียนจากสายการบังคับบัญชา/รายชื่อ (พิมพ์เองได้เหมือนเดิม · ผู้รักษาราชการแทนตามวันที่)
+    if (typeof erPicker === 'function') {
+      const pk = el('label', 'ed-field');
+      pk.append(el('span', 'small text-secondary', 'เลือกผู้เกษียน'), erPicker(p => {
+        b.signName = erSignName(p);
+        b.signPos = p.signPos;
+        edMem('sign_' + b.role, b.signName);
+        edMem('pos_' + b.role, b.signPos);
+        changed();
+        redraw();
+      }));
+      sign.prepend(pk);
+    }
     card.append(grid, tl, sign);
     // ซิงก์ช่องกรอกจากการแก้ในกล่องบนหน้า (ไม่แตะช่องที่กำลังพิมพ์อยู่)
     ctx.syncers.set(b, () => {
@@ -888,6 +913,7 @@
     Edo.state = { page: 0 };
     Edo.savedId = doc.id;
     Edo.savedFile = true;
+    Edo.info = (doc.data || {}).info || null;   // รอบ 74: เรื่อง/จาก/เรียน ที่อ่านจากหนังสือ
     Edo.note = 'เปิด "' + doc.title + '" ที่เก็บไว้ (แก้ล่าสุด ' + String(doc.updatedAt || '').slice(0, 16) + ') — แก้ต่อได้ ระบบบันทึกให้เอง';
     edoRender();
     window.scrollTo(0, 0);
@@ -898,7 +924,7 @@
     clearTimeout(Edo.timer);
     Edo.timer = setTimeout(async () => {
       const id = await odSave({ id: Edo.savedId, page: 'endorse', kind: 'file', title: Edo.orig.name.replace(/\.[a-z0-9]+$/i, ''), orig: Edo.orig, hasFile: Edo.savedFile,
-        data: { endorse: Edo.list, fileName: Edo.orig.name } }, true);
+        data: { endorse: Edo.list, fileName: Edo.orig.name, info: Edo.info || null } }, true);
       if (!id) return;
       const first = !Edo.savedId;
       Edo.savedId = id;
@@ -919,6 +945,7 @@
     Edo.state = { page: 0 };
     Edo.savedId = '';
     Edo.savedFile = false;
+    Edo.info = null;
     const saved = edStoreGet(edoKey());
     Edo.list = saved || [];
     Edo.note = saved ? 'นำการเกษียนที่บันทึกไว้ของหนังสือนี้กลับมาแล้ว (' + saved.length + ' ระดับ) — แก้ต่อได้' : '';
@@ -933,10 +960,10 @@
     const head = el('div', 'd-flex flex-wrap gap-2 align-items-center mb-2');
     head.append(el('i', 'fas fa-file-lines'), el('span', 'fw-bold', Edo.orig.name),
       actionButton('btn-sm btn-outline-primary ms-auto', 'fa-folder-open', 'เปิดหนังสืออื่น', () => document.getElementById('edoFile').click()),
-      actionButton('btn-sm btn-outline-light', 'fa-xmark', 'ปิดหนังสือนี้', () => { Edo.orig = null; Edo.list = []; Edo.note = ''; Edo.savedId = ''; Edo.savedFile = false; edoRender(); edoRenderSaved(); }));
+      actionButton('btn-sm btn-outline-light', 'fa-xmark', 'ปิดหนังสือนี้', () => { Edo.orig = null; Edo.list = []; Edo.note = ''; Edo.savedId = ''; Edo.savedFile = false; Edo.info = null; edoRender(); edoRenderSaved(); }));
     host.replaceChildren(head, Edo.note ? el('div', 'app-notice mb-2', Edo.note) : '',
       edPanel({ list: Edo.list, state: Edo.state, orig: () => Edo.orig, text: () => '', onChange: edoQueueSave,
-        ref: () => ({ subject: Edo.orig.name.replace(/\.[a-z0-9]+$/i, '') }), saveNote: 'บันทึกต้นฉบับและการเกษียนไว้ให้อัตโนมัติ — เปิดต่อได้จาก "หนังสือที่เคยเกษียน" ด้านบน' }));
+        ref: () => Object.assign({ subject: Edo.orig.name.replace(/\.[a-z0-9]+$/i, '') }, Edo.info || {}), onInfo: info => { Edo.info = info; edoQueueSave(); }, saveNote: 'บันทึกต้นฉบับและการเกษียนไว้ให้อัตโนมัติ — เปิดต่อได้จาก "หนังสือที่เคยเกษียน" ด้านบน' }));
   }
 
   async function edCopy(list) {

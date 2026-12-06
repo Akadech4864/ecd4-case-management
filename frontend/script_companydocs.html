@@ -802,8 +802,8 @@
     return edPanel({ list: D.endorse, onChange: cmdMarkDirty, state: Co.edState = Co.edState || { page: 0 }, saveNote: 'เก็บกับร่างเมื่อกด "บันทึกร่าง" (แก้ต่อภายหลังได้)',
       page: box => (box && box.parentElement ? box.parentElement.querySelector('.cmd-sheets .cmd-page') : null),
       digits: () => memo ? (D.digits || 'arabic') : 'thai',
-      ref: () => memo ? { subject: (D.header || {}).subject || '', no: (D.header || {}).docNumber || '', date: (D.header || {}).date || '', from: (D.header || {}).department || '' }
-        : { subject: D.subject || '', no: D.no || '', date: D.date || '', from: String(D.office || '').split('\n')[0] },
+      ref: () => memo ? { subject: (D.header || {}).subject || '', no: (D.header || {}).docNumber || '', date: (D.header || {}).date || '', from: (D.header || {}).department || '', to: (D.header || {}).to || '' }
+        : { subject: D.subject || '', no: D.no || '', date: D.date || '', from: String(D.office || '').split('\n')[0], to: D.to || '' },
       text: () => memo ? [(D.header || {}).subject, D.body, String(D.closing || '').split('\n')[0]].filter(Boolean).join('\n\n')
         : [D.subject].concat((D.body || []).map(b => b.text || (b.rows ? b.rows.map(r => r.join(' | ')).join('\n') : ''))).filter(Boolean).join('\n\n') });
   }
@@ -862,6 +862,17 @@
     };
     const redraw = () => { const lay = layOf(); body.replaceChildren(...paras.map((text, i) => {
       if (text.trim() === CMD_PB) { const r = el('div', 'cmd-blk is-pb'); r.append(cmdPageBreak(() => { paras.splice(i, 1); fm.splice(i, 1); sync(); redraw(); cmdMarkDirty(); })); return r; }
+      // รอบ 74 ขั้น 1: ตารางภาพพร้อมคำบรรยาย (script_docphotos) · dr.ro = หน้าอ่านอย่างเดียว (ตัวอย่างของแม่แบบ — แก้ภาพที่ช่องกรอก)
+      const po = typeof phParse === 'function' ? phParse(text) : null;
+      if (po) {
+        const r = el('div', 'cmd-blk is-ph');
+        r.append(phGrid(po, phCountBefore(paras, i), dr.ro ? null : {
+          change: structural => { paras[i] = phFormat(po); sync(); cmdMarkDirty(); if (structural) redraw(); },
+          remove: () => { paras.splice(i, 1); fm.splice(i, 1); if (!paras.length) { paras.push(''); fm.push(null); } sync(); redraw(); cmdMarkDirty(); },
+          renumber: map => { paras.forEach((p, k) => { if (k !== i && !phIsTable(p)) paras[k] = phRenumberText(p, map); }); }
+        }));
+        return r;
+      }
       if (cmdIsTable(text)) {
         const r = el('div', 'cmd-blk is-t');
         const rows = cmdTextToRows(text);
@@ -898,7 +909,13 @@
     redraw();
     page.append(body);
     // รอบ 73: แถบเมนู — ลักษณะหัวข้อ/เรียงเลข · Enter แยกย่อหน้า (เลขข้อถัดไปให้เอง) · แทรกย่อหน้า/ตาราง/ขึ้นหน้าใหม่ (ตาราง/ขึ้นหน้าใหม่ไม่นับเป็นย่อหน้า)
-    const isText = p => String(p).trim() !== CMD_PB && !cmdIsTable(p);
+    const isText = p => String(p).trim() !== CMD_PB && !cmdIsTable(p) && !(typeof phIsTable === 'function' && phIsTable(p));
+    // รอบ 74: แทรกตารางภาพต่อจากย่อหน้า i — เลือกภาพ/ถ่ายภาพก่อน แล้วจึงแทรก · blank = ช่องว่างไว้ติดภาพ 2 ช่อง
+    const addPhotos = (i, how) => {
+      const put = items => { if (!items.length) return; paras.splice(i + 1, 0, phFormat({ cols: 2, border: true, items: items })); fm.splice(i + 1, 0, null); commit(null); };
+      if (how === 'blank') return put([{ id: '', cap: '' }, { id: '', cap: '' }]);
+      phPick(async files => put(await phUpload(files)), how === 'camera');
+    };
     const commit = (fi, at) => { sync(); redraw(); cmdMarkDirty(); if (fi != null) rbFocusAt(wrap, fi, at); };
     wrap._peDoc = {
       items: () => paras.map((p, i) => { const r = body.children[i]; return { node: r ? r.querySelector('.cmd-txt') : null, text: isText(p) ? p : null }; }),
@@ -914,6 +931,9 @@
       },
       insert: i => { paras.splice(i + 1, 0, ''); fm.splice(i + 1, 0, null); commit(i + 1, 0); },
       table: i => { paras.splice(i + 1, 0, cmdRowsToText([['', ''], ['', '']])); fm.splice(i + 1, 0, null); commit(null); },
+      photos: i => addPhotos(i, 'pick'),
+      photosCam: i => addPhotos(i, 'camera'),
+      photosBlank: i => addPhotos(i, 'blank'),
       pageBreak: i => { paras.splice(Math.max(0, i), 0, CMD_PB); fm.splice(Math.max(0, i), 0, null); commit(i + 1, 0); }
     };
     // ลงท้าย: บรรทัดแรก = ย่อหน้า "จึงเรียนมาเพื่อ..." · ที่เหลือ = ลงชื่อ/ชื่อ/ตำแหน่ง (กึ่งกลางด้านขวา)

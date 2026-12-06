@@ -237,7 +237,7 @@
     const t = dtFind(id);
     const box = el('div', 'dtl-paper');
     if (t.kind === 'form') box.append(...dtLayout(id, data).pages.map(formPaper));
-    else if (t.kind === 'memo') box.append(docReadOnly(cmdMemoSheet({ data: dtMemo(id, data) })));
+    else if (t.kind === 'memo') box.append(docReadOnly(cmdMemoSheet({ data: dtMemo(id, data), ro: true })));
     else if (t.kind === 'letter') { const L = dtLetter(id, data); box.append(docReadOnly(cmdSheet({ data: L, digits: L.digits }))); }
     return box;
   }
@@ -375,6 +375,10 @@
     let n = 0;
     (dtFind(toId).fields || []).forEach(f => {
       const v = fromData[f.k];
+      if (f.type === 'photos') {   // รอบ 74: ภาพย้ายไปแบบใหม่ที่มีช่องภาพชื่อเดียวกัน
+        if (v && Array.isArray(v.items) && v.items.length) { data[f.k] = dtPhotoValue(v, f.perRow); n++; }
+        return;
+      }
       if (f.type === 'list') {
         if (!Array.isArray(v) || !v.length) return;
         const keys = f.cols.map(c => c.k);
@@ -426,7 +430,27 @@
     return box;
   }
 
+  // รอบ 74: ลำดับภาพเปลี่ยน → เลข "ภาพที่ N" ที่อ้างในช่องข้อความ/รายการ/ย่อหน้าที่แก้เอง เปลี่ยนตาม
+  function tplRenumberPhotos(map) {
+    if (!Object.keys(map).length || typeof phRenumberText !== 'function') return;
+    const T = Conv.tpl;
+    const t = dtFind(T.id);
+    let changed = false;
+    const fix = v => { const n = phRenumberText(v, map); if (n !== v) changed = true; return n; };
+    (t.fields || []).forEach(f => {
+      const v = T.data[f.k];
+      if (f.type === 'list' && Array.isArray(v)) v.forEach(r => Object.keys(r || {}).forEach(k => { if (typeof r[k] === 'string') r[k] = fix(r[k]); }));
+      else if (f.type !== 'photos' && typeof v === 'string') T.data[f.k] = fix(v);
+    });
+    const ed = T.data._ed;
+    if (ed) {
+      Object.keys(ed.p || {}).forEach(k => { if (typeof ed.p[k].t === 'string') ed.p[k].t = fix(ed.p[k].t); });
+      Object.keys(ed.a || {}).forEach(k => (ed.a[k] || []).forEach(x => { if (typeof x.t === 'string') x.t = fix(x.t); }));
+    }
+    if (changed) setTimeout(() => { renderConverter(); rbToastSafe('info', 'เลขภาพที่อ้างถึงในข้อความเปลี่ยนตามลำดับใหม่แล้ว'); }, 0);
+  }
   function tplField(f, d) {
+    if (f.type === 'photos') return phField(f, d, () => tplQueue(), tplRenumberPhotos, () => 0);
     if (f.type !== 'list') {
       const wrap = el('label', 'tpl-field' + (f.type === 'long' ? ' is-long' : ''));
       wrap.dataset.k = f.k;   // รอบ 73: ตรวจทาน › ช่องที่ยังไม่กรอก · ข้อมูลเรื่อง › หน่วยงาน
@@ -491,8 +515,21 @@
         // บันทึกข้อความ / หนังสือภายนอก: หน้ากระดาษของตัวแก้เดิม (อ่านอย่างเดียว) แล้วเปิดให้แก้เฉพาะย่อหน้าเนื้อหา
         const box = el('div', 'dtl-paper');
         const doc = t.kind === 'memo' ? dtMemo(T.id, T.data) : dtLetter(T.id, T.data);
-        box.append(docReadOnly(t.kind === 'memo' ? cmdMemoSheet({ data: doc }) : cmdSheet({ data: doc, digits: doc.digits })));
+        box.append(docReadOnly(t.kind === 'memo' ? cmdMemoSheet({ data: doc, ro: true }) : cmdSheet({ data: doc, digits: doc.digits })));
         host.replaceChildren(box);
+        // รอบ 74: คลิกตารางภาพบนกระดาษ → ไปช่องภาพด้านซ้าย (เพิ่ม/สลับ/คำบรรยาย)
+        box.querySelectorAll('.cmd-blk.is-ph').forEach(b => {
+          b.title = 'แก้ภาพและคำบรรยายที่ช่อง "ภาพ" ด้านซ้าย (คลิกเพื่อไปที่ช่อง)';
+          b.addEventListener('click', () => {
+            if (rbGet('rb_fields') === '0') { rbSet('rb_fields', '1'); renderConverter(); }
+            setTimeout(() => {
+              const fld = document.querySelector('.tpl-form .ph-field');
+              const ed = document.querySelector('.tpl-ed');
+              if (ed) ed.classList.add('show-fields');
+              if (fld) { fld.scrollIntoView({ behavior: 'smooth', block: 'center' }); fld.classList.add('is-flash'); setTimeout(() => fld.classList.remove('is-flash'), 1600); }
+            }, 30);
+          });
+        });
         peBindTpl(host, t.kind, doc.pe);
         issues = dtIssues(t, dtClean(T.id, T.data));
         // รอบ 73: ข้อย่อยที่มีข้อเดียวในระดับนั้น — คงเลขตามที่พิมพ์ แต่เตือนตามหลักการเขียน (ข้อความตัวอย่าง [..] ยังไม่เตือน)
@@ -544,7 +581,7 @@
   }
   function tplHasValues() {
     const d = Conv.tpl.data;
-    return Object.keys(d).some(k => k !== 'digits' && (Array.isArray(d[k]) ? d[k].length : String(d[k] || '').trim()));
+    return Object.keys(d).some(k => k !== 'digits' && (Array.isArray(d[k]) ? d[k].length : d[k] && typeof d[k] === 'object' ? (k === '_ed' || (d[k].items || []).length) : String(d[k] || '').trim()));
   }
   async function tplReplace(data, ask) {
     if (tplHasValues()) {

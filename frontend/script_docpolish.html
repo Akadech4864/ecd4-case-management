@@ -1,0 +1,323 @@
+<script>
+  /* ================= รอบ 74 ขั้น 2: "✨ ทำให้สมบูรณ์" ในคลิกเดียว + พร้อมท์เพิ่มเติม =================
+     ใช้ได้กับ: บันทึกข้อความ · หนังสือภายนอก (หน้าแปลงเอกสาร) · แบบฟอร์มในคลัง · รายงานคดี
+     ขั้นตอน: เก็บข้อความ (ตัวปรับของเอกสารแต่ละชนิด) → apiPolishDoc → เทียบ "ก่อน → หลัง" ทีละจุด → ใช้ทั้งหมด / เฉพาะที่เลือก / ยกเลิก → เลิกทำได้
+     ระบบไม่แต่งชื่อ/ตัวเลข/วันที่ (ตัวกันฝั่งเครื่องแม่ข่าย) · ตารางภาพ/ตาราง/การอ้าง "ภาพที่ N" คงเดิม */
+  const POL_TOOLS = {
+    concise: ['fa-compress', 'กระชับ', 'ตัดคำฟุ่มเฟือย ความซ้ำ'],
+    chrono: ['fa-clock-rotate-left', 'เรียงตามเวลา', 'เรียงข้อเท็จจริงตามลำดับเวลา'],
+    evidence: ['fa-link', 'เชื่อมพยานหลักฐาน', 'อ้าง "(ปรากฏตามภาพที่ N)" ในตำแหน่งที่เหมาะสม'],
+    tables: ['fa-table', 'จัดเป็นตาราง', 'ข้อมูลหลายรายการ → ตาราง'],
+    captions: ['fa-image', 'คำบรรยายภาพ', 'เติมคำบรรยายภาพที่ยังว่างจากข้อความรอบภาพ'],
+    opinion: ['fa-scale-balanced', 'ความเห็น/ข้อเสนอ', 'ข้อพิจารณาชัดเจน เสนอให้สั่งการเรื่องใด'],
+    fill: ['fa-fill-drip', 'เติมช่องที่ว่าง', 'เติมช่องที่ยังว่างจากข้อมูลที่มีในเอกสาร'],
+    request: ['fa-handshake', 'ถ้อยคำขอร้อง', 'หนังสือภายนอกใช้ "โปรด..."']
+  };
+  const POL_PROMPT_HINT = {
+    memo: 'เช่น "เน้นให้เห็นความเชื่อมโยงของบัญชีม้า" · "เขียนให้สั้นลง ไม่เกิน 1 หน้า" · "ขอให้ ผกก. อนุมัติออกหมายค้น"',
+    letter: 'เช่น "ขอความอนุเคราะห์ข้อมูลผู้ใช้บริการ ให้สุภาพที่สุด" · "เน้นความเร่งด่วน"',
+    template: 'เช่น "เรียงลำดับเหตุการณ์ให้ชัด" · "ข้อพิจารณาเสนอให้ขยายผลไปยังผู้ร่วมขบวนการ"',
+    report: 'เช่น "สรุปพฤติการณ์ให้กระชับ" · "เน้นพยานหลักฐานที่เชื่อมโยงผู้ต้องหา"'
+  };
+
+  function polToolsFor(a) {
+    const k = a.kind;
+    const list = k === 'letter' ? ['concise', 'request', 'tables', 'opinion']
+      : k === 'report' ? ['concise', 'chrono', 'evidence', 'opinion']
+        : k === 'template' ? ['fill', 'concise', 'chrono', 'evidence', 'opinion'].concat(a.memoLike ? ['tables'] : [])
+          : ['concise', 'chrono', 'evidence', 'tables', 'opinion'];
+    if (a.hasPhotos) list.push('captions');
+    return list;
+  }
+  function polRemember(a, tools) { try { localStorage.setItem('pol_tools_' + a.kind, JSON.stringify(tools || [])); } catch (e) { /* โหมดส่วนตัว */ } }
+  function polRemembered(a) {
+    try { const v = JSON.parse(localStorage.getItem('pol_tools_' + a.kind) || 'null'); if (Array.isArray(v)) return v.filter(t => polToolsFor(a).includes(t)); } catch (e) { /* ค่าเสีย */ }
+    return a.kind === 'template' ? ['fill'] : [];
+  }
+
+  // ---------- เรียก API แล้วเปิดหน้าตรวจ "ก่อน → หลัง" ----------
+  async function polRun(a, opts) {
+    const o = opts || {};
+    let payload;
+    try { payload = Object.assign({ kind: a.kind, title: a.title || '', prompt: o.prompt || '', tools: o.tools || [] }, a.collect()); } catch (e) { return showError(e); }
+    showLoader(true);
+    try {
+      const res = await callApi('apiPolishDoc', payload);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'ทำให้สมบูรณ์ไม่สำเร็จ');
+      if (!(res.changes || []).length) {
+        const box = el('div', 'text-start small');
+        (res.notes || []).forEach(n => box.append(el('div', 'app-notice mb-1', n)));
+        if ((res.issues || []).length) { box.append(el('div', 'fw-bold mt-2', 'ข้อควรตรวจเอง')); (res.issues || []).forEach(i => box.append(el('div', '', '• ' + i.where + ': ' + i.msg))); }
+        return Swal.fire({ icon: 'success', title: res.message || 'เอกสารนี้ไม่มีจุดที่ต้องปรับ', html: box.childNodes.length ? box : undefined });
+      }
+      return polReview(a, res);
+    } catch (error) {
+      showError(error);
+    }
+  }
+  function polOneClick(a) { return polRun(a, { tools: polRemembered(a) }); }
+
+  // ---------- กล่องสั่งเพิ่มเติม (พร้อมท์ + เครื่องมือเฉพาะเอกสาร) ----------
+  async function polDialog(a, preset) {
+    const chosen = new Set(preset || polRemembered(a));
+    const html = el('div', 'text-start pol-dlg');
+    html.append(el('label', 'small fw-bold mb-1', 'สั่งเพิ่มเติม (ไม่บังคับ)'));
+    const ta = el('textarea', 'form-control');
+    ta.rows = 3;
+    ta.maxLength = 2000;
+    ta.placeholder = POL_PROMPT_HINT[a.kind] || POL_PROMPT_HINT.memo;
+    ta.setAttribute('aria-label', 'คำสั่งเพิ่มเติมสำหรับเอกสารนี้');
+    html.append(ta, el('div', 'small fw-bold mt-3 mb-1', 'เครื่องมือสำหรับเอกสารนี้'));
+    const chips = el('div', 'pol-chips');
+    polToolsFor(a).forEach(k => {
+      const [icon, label, hint] = POL_TOOLS[k];
+      const b = el('button', 'pol-chip' + (chosen.has(k) ? ' is-on' : ''));
+      b.type = 'button';
+      b.title = hint;
+      b.setAttribute('aria-pressed', chosen.has(k) ? 'true' : 'false');
+      b.append(el('i', 'fas ' + icon + ' me-1'), document.createTextNode(label));
+      b.addEventListener('click', () => { chosen.has(k) ? chosen.delete(k) : chosen.add(k); b.classList.toggle('is-on', chosen.has(k)); b.setAttribute('aria-pressed', chosen.has(k) ? 'true' : 'false'); });
+      chips.append(b);
+    });
+    const keep = el('label', 'form-check small mt-3');
+    const kc = el('input', 'form-check-input');
+    kc.type = 'checkbox';
+    kc.checked = true;
+    keep.append(kc, el('span', 'form-check-label', 'จำเครื่องมือที่เลือกไว้ใช้กับปุ่ม "ทำให้สมบูรณ์" ครั้งต่อไป'));
+    html.append(chips, keep, el('div', 'small text-secondary mt-2', 'ระบบใช้เฉพาะข้อเท็จจริงในเอกสาร ไม่แต่งชื่อ ตัวเลข วันที่ — ตรวจทุกจุดก่อนกดใช้'));
+    setTimeout(() => ta.focus(), 50);
+    const r = await Swal.fire({ title: '✨ ทำให้สมบูรณ์', html: html, width: 720, showCancelButton: true,
+      confirmButtonText: '<i class="fas fa-wand-magic-sparkles me-1"></i>ทำให้สมบูรณ์', cancelButtonText: 'ยกเลิก',
+      preConfirm: () => ({ prompt: ta.value.trim(), tools: [...chosen] }) });
+    if (!r.isConfirmed) return;
+    if (kc.checked) polRemember(a, r.value.tools);
+    return polRun(a, r.value);
+  }
+
+  // ---------- เทียบข้อความ (ตัดคำไทยด้วย Intl.Segmenter ถ้ามี) ----------
+  function polTokens(s) {
+    const t = String(s || '');
+    if (typeof Intl !== 'undefined' && Intl.Segmenter) { try { return [...new Intl.Segmenter('th', { granularity: 'word' }).segment(t)].map(x => x.segment); } catch (e) { /* เบราว์เซอร์เก่า */ } }
+    return t.match(/\s+|[^\s]/g) || [];
+  }
+  function polDiff(before, after) {
+    const box = el('div', 'pol-diff');
+    const a = polTokens(before), b = polTokens(after);
+    if (!before) { box.append(el('ins', '', after)); return box; }
+    if (a.length * b.length > 1200000) { box.append(el('del', '', before), el('br'), el('ins', '', after)); return box; }
+    const n = a.length, m = b.length;
+    const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = a[i] === b[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    let i = 0, j = 0, cur = null, buf = '';
+    const flush = () => { if (!buf) return; box.append(cur ? el(cur, '', buf) : document.createTextNode(buf)); buf = ''; };
+    const put = (kind, s) => { if (kind !== cur) { flush(); cur = kind; } buf += s; };
+    while (i < n && j < m) {
+      if (a[i] === b[j]) { put(null, a[i]); i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) { put('del', a[i]); i++; } else { put('ins', b[j]); j++; }
+    }
+    while (i < n) put('del', a[i++]);
+    while (j < m) put('ins', b[j++]);
+    flush();
+    return box;
+  }
+
+  // ---------- หน้าตรวจ: ใช้ทั้งหมด / เฉพาะที่เลือก / ยกเลิก ----------
+  async function polReview(a, res) {
+    const list = res.changes || [];
+    const pick = list.map(() => true);
+    const html = el('div', 'text-start pol-review');
+    html.append(el('div', 'small text-secondary mb-2', (res.method === 'AI' ? 'AI เสนอ' : 'ระบบเสนอ (ไม่ใช้ AI)') + ' ' + list.length + ' จุด · ติ๊กออกจุดที่ไม่ต้องการ · ข้อความสีแดง = ตัดออก · สีเขียว = เพิ่ม'));
+    (res.notes || []).forEach(n => html.append(el('div', 'app-notice small mb-1', n)));
+    const all = el('label', 'form-check small fw-bold my-2');
+    const allc = el('input', 'form-check-input');
+    allc.type = 'checkbox';
+    allc.checked = true;
+    all.append(allc, el('span', 'form-check-label', 'เลือกทั้งหมด'));
+    html.append(all);
+    const boxes = [];
+    list.forEach((c, i) => {
+      const card = el('div', 'pol-card');
+      const top = el('label', 'form-check pol-card-top');
+      const cb = el('input', 'form-check-input');
+      cb.type = 'checkbox';
+      cb.checked = true;
+      cb.addEventListener('change', () => { pick[i] = cb.checked; card.classList.toggle('is-off', !cb.checked); allc.checked = pick.every(Boolean); });
+      boxes.push(cb);
+      const what = { para: 'ย่อหน้า', insert: 'แทรกตาราง', subject: 'เรื่อง', closing: 'ประโยคสรุป', date: 'วันที่', field: 'ช่อง' }[c.target] || '';
+      top.append(cb, el('span', 'form-check-label fw-bold', (i + 1) + '. ' + (c.label || what)), el('span', 'pol-why', c.why || ''));
+      card.append(top);
+      if (c.target === 'field' && Array.isArray(c.after)) card.append(el('div', 'pol-diff', c.after.map(r => Object.values(r).filter(Boolean).join(' · ')).join('\n')));
+      else card.append(polDiff(c.before, c.after));
+      html.append(card);
+    });
+    allc.addEventListener('change', () => boxes.forEach((cb, i) => { cb.checked = allc.checked; pick[i] = allc.checked; cb.closest('.pol-card').classList.toggle('is-off', !allc.checked); }));
+    if ((res.issues || []).length) {
+      const d = el('details', 'mt-3 small');
+      d.append(el('summary', 'fw-bold', 'ข้อควรตรวจเองตามหลักการเขียน (' + res.issues.length + ')'));
+      res.issues.forEach(x => d.append(el('div', '', '• ' + x.where + ': ' + x.msg)));
+      html.append(d);
+    }
+    const r = await Swal.fire({ title: 'ตรวจก่อนใช้', html: html, width: 980, showDenyButton: true, showCancelButton: true,
+      confirmButtonText: '<i class="fas fa-check-double me-1"></i>ใช้ทั้งหมด', denyButtonText: 'ใช้เฉพาะที่เลือก', cancelButtonText: 'ยกเลิก' });
+    if (r.isDismissed) return;
+    const chosen = r.isConfirmed ? list : list.filter((c, i) => pick[i]);
+    if (!chosen.length) return;
+    try {
+      await a.apply(chosen);
+    } catch (e) {
+      return showError(e);
+    }
+    polUndoBar(chosen.length, a.undo);
+  }
+
+  function polUndoBar(n, undo) {
+    document.querySelectorAll('.pol-undo').forEach(x => x.remove());
+    const bar = el('div', 'pol-undo no-print');
+    bar.setAttribute('role', 'status');
+    bar.append(el('span', '', '✨ ใช้การปรับแล้ว ' + n + ' จุด'));
+    if (undo) {
+      const b = el('button', 'btn btn-sm btn-light ms-2', 'เลิกทำ');
+      b.type = 'button';
+      b.addEventListener('click', async () => { bar.remove(); try { await undo(); } catch (e) { showError(e); } });
+      bar.append(b);
+    }
+    const x = el('button', 'btn btn-sm btn-link text-white ms-1', '×');
+    x.type = 'button';
+    x.setAttribute('aria-label', 'ปิด');
+    x.addEventListener('click', () => bar.remove());
+    bar.append(x);
+    document.body.append(bar);
+    setTimeout(() => bar.remove(), 15000);
+  }
+
+  // ---------- ปุ่มบนแถบเมนู (แท็บตรวจทาน + แท็บผู้ช่วย AI) ----------
+  function polRibbonGroup(adapter) {
+    return { label: 'ทำให้สมบูรณ์ (คลิกเดียว)', items: [
+      { icon: 'fa-wand-magic-sparkles', label: '✨ ทำให้สมบูรณ์', big: true, title: 'ขัดเกลาสำนวนภาษาราชการ เติมส่วนที่ขาดจากข้อมูลในเอกสาร ตรวจหลักการเขียน — เทียบก่อน/หลังให้เลือกรับ', fn: () => polOneClick(adapter()) },
+      { icon: 'fa-comment-dots', label: 'สั่งเพิ่มเติม…', title: 'พิมพ์คำสั่งเพิ่มเติม และเลือกเครื่องมือเฉพาะเอกสารนี้', fn: () => polDialog(adapter()) }] };
+  }
+  function polChipGroup(adapter) {
+    const a = adapter();
+    return { label: 'เครื่องมือเฉพาะเอกสารนี้', items: polToolsFor(a).map(k => ({ icon: POL_TOOLS[k][0], label: POL_TOOLS[k][1], title: POL_TOOLS[k][2], fn: () => polRun(adapter(), { tools: [k] }) })) };
+  }
+
+  // ---------- ตัวปรับ: บันทึกข้อความ (หน้าแปลงเอกสาร) ----------
+  function polMemoAdapter() {
+    const d = Conv.doc;
+    const h = d.header || (d.header = {});
+    const paras = String(d.body || '').split(/\n\s*\n/);
+    return { kind: 'memo', title: h.subject || 'บันทึกข้อความ', hasPhotos: paras.some(p => typeof phIsTable === 'function' && phIsTable(p)),
+      collect: () => ({ header: { subject: h.subject || '', to: h.to || '', date: h.date || '' }, closing: d.closing || '',
+        paras: paras.map((t, i) => ({ key: 'p' + i, text: t, lock: t.trim() === '[ขึ้นหน้าใหม่]' })) }),
+      apply: list => {
+        rbHistCheck();
+        const ps = paras.slice();
+        const ins = {};
+        list.forEach(c => {
+          if (c.target === 'para') ps[Number(c.key.slice(1))] = c.after;
+          else if (c.target === 'insert') (ins[c.key] = ins[c.key] || []).push(c.after);
+          else if (c.target === 'subject') h.subject = c.after;
+          else if (c.target === 'date') h.date = c.after;
+          else if (c.target === 'closing') { const l = String(d.closing || '').split('\n'); l[0] = c.after; d.closing = l.join('\n'); }
+        });
+        d.body = ps.flatMap((t, i) => [t].concat(ins['p' + i] || [])).join('\n\n');
+        renderConverter();
+        rbHistCheck();
+      },
+      undo: () => rbHistGo(-1) };
+  }
+
+  // ---------- ตัวปรับ: หนังสือภายนอก ----------
+  function polLetterAdapter() {
+    const L = Conv.ext;
+    const body = (L.body || []).slice();
+    return { kind: 'letter', title: L.subject || 'หนังสือภายนอก',
+      collect: () => ({ header: { subject: L.subject || '', to: L.to || '', date: L.date || '' },
+        paras: body.map((b, i) => ({ key: 'e' + i, text: b.t === 't' ? (b.rows || []).map(r => '| ' + r.join(' | ') + ' |').join('\n') : String(b.text || ''), lock: b.t === 't' || b.t === 'pb' })) }),
+      apply: list => {
+        rbHistCheck();
+        const out = body.map(b => Object.assign({}, b));
+        const ins = {};
+        list.forEach(c => {
+          if (c.target === 'para') { const b = out[Number(c.key.slice(1))]; if (b && b.t !== 't' && b.t !== 'pb') b.text = c.after; }
+          else if (c.target === 'insert') (ins[c.key] = ins[c.key] || []).push({ t: 't', rows: String(c.after).split('\n').map(l => l.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map(x => x.trim())) });
+          else if (c.target === 'subject') L.subject = c.after;
+          else if (c.target === 'date') L.date = c.after;
+        });
+        L.body = out.flatMap((b, i) => [b].concat(ins['e' + i] || []));
+        renderConverter();
+        rbHistCheck();
+      },
+      undo: () => rbHistGo(-1) };
+  }
+
+  // ---------- ตัวปรับ: แบบฟอร์มในคลัง ----------
+  function polTemplateAdapter() {
+    const T = Conv.tpl;
+    const t = dtFind(T.id);
+    const ph = (t.fields || []).find(f => f.type === 'photos');
+    return { kind: 'template', title: t.title, memoLike: t.kind === 'memo', hasPhotos: !!(ph && ((T.data[ph.k] || {}).items || []).length),
+      collect: () => ({ templateId: T.id, data: T.data }),
+      apply: list => {
+        rbHistCheck();
+        const filled = [];
+        list.forEach(c => {
+          const k = String(c.key);
+          if (c.target === 'field') { T.data[k] = c.after; filled.push(k); }
+          else if (c.target === 'para' && k.startsWith('f:')) T.data[k.slice(2)] = c.after;
+          else if (c.target === 'para' && k.startsWith('ed:')) { const x = ((T.data._ed || {}).p || {})[k.slice(3)]; if (x) x.t = c.after; }
+          else if (c.target === 'para' && k.startsWith('ea:')) { const [, ak, i] = k.split(':'); const x = (((T.data._ed || {}).a || {})[ak] || [])[Number(i)]; if (x) x.t = c.after; }
+          else if (c.target === 'insert' && k.startsWith('f:')) T.data[k.slice(2)] = String(T.data[k.slice(2)] || '').replace(/\s+$/, '') + '\n\n' + c.after;
+        });
+        if (filled.length) T.ai = [...new Set((T.ai || []).concat(filled))];   // ช่องที่ระบบเติมมีพื้นเหลืองจนกว่าจะแก้ (เหมือน AI เติมช่อง)
+        Conv.tplDirty = true;
+        renderConverter();
+        tplQueue();
+        rbHistCheck();
+      },
+      undo: () => rbHistGo(-1) };
+  }
+
+  // ---------- ตัวปรับ: รายงานคดี (ทีละหัวข้อ · บันทึกลงระบบ) ----------
+  function polReportAdapter() {
+    const report = currentReport();
+    const secs = (report.sections || []).filter(s => String(s.content || '').trim());
+    const orig = {};
+    secs.forEach(s => { orig[s.key] = s.content; });
+    const saveAll = async (map, fromAi) => {
+      showLoader(true);
+      try {
+        const now = currentReport();
+        for (const key of Object.keys(map)) {
+          const s = (now.sections || []).find(x => x.key === key);
+          if (!s) continue;
+          const r = await callApi('apiSaveReportSection', now.reportId, key, map[key], fromAi, s.updatedAt);
+          if (!r || !r.success) { showLoader(false); return showApiError(r, 'บันทึกหัวข้อ "' + (s.title || key) + '" ไม่สำเร็จ'); }
+        }
+        showLoader(false);
+        await loadReportPane(true);
+        queueDriveSave(now.reportId);
+      } catch (e) {
+        showLoader(false);
+        throw e;
+      }
+    };
+    let applied = {};
+    return { kind: 'report', title: report.title, hasPhotos: false,
+      collect: () => ({ header: { subject: report.title || '' }, paras: secs.map(s => ({ key: s.key, text: s.content, label: s.title || '' })) }),
+      apply: list => {
+        applied = {};
+        list.forEach(c => { if (c.target === 'para' && orig[c.key] != null) applied[c.key] = c.after; });
+        return Object.keys(applied).length ? saveAll(applied, true) : null;
+      },
+      undo: () => { const back = {}; Object.keys(applied).forEach(k => { back[k] = orig[k]; }); return saveAll(back, false); } };
+  }
+  function polReportButtons() {
+    const g = el('div', 'btn-group btn-group-sm pol-report-btns no-print');
+    const one = actionButton('btn-sm btn-accent fw-bold', 'fa-wand-magic-sparkles', 'ทำให้สมบูรณ์', () => polOneClick(polReportAdapter()));
+    one.title = 'ขัดเกลาทุกหัวข้อเป็นภาษาราชการ เทียบก่อน/หลังให้เลือกรับ (ไม่แต่งชื่อ/ตัวเลข)';
+    const more = actionButton('btn-sm btn-outline-light', 'fa-comment-dots', 'สั่งเพิ่มเติม', () => polDialog(polReportAdapter()));
+    g.append(one, more);
+    return g;
+  }
+</script>

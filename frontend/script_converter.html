@@ -432,8 +432,8 @@
       saveNote: 'บันทึกการเกษียนไว้ในเครื่องนี้อัตโนมัติ (เปิดหนังสือเดิมอีกครั้งแล้วแก้ต่อได้)',
       page: box => (box && box.parentElement ? box.parentElement.querySelector('.cmd-sheets .cmd-page') : null),
       digits: () => (ext() ? Conv.extDigits : ((Conv.doc || {}).digits || 'arabic')),
-      ref: () => { if (ext()) { const x = Conv.ext; return { subject: x.subject || '', no: x.no || '', date: x.date || '', from: String(x.office || '').split('\n')[0] }; }
-        const h = (Conv.doc || {}).header || {}; return { subject: h.subject || '', no: h.docNumber || '', date: h.date || '', from: h.department || '' }; },
+      ref: () => { if (ext()) { const x = Conv.ext; return { subject: x.subject || '', no: x.no || '', date: x.date || '', from: String(x.office || '').split('\n')[0], to: x.to || '' }; }
+        const h = (Conv.doc || {}).header || {}; return { subject: h.subject || '', no: h.docNumber || '', date: h.date || '', from: h.department || '', to: h.to || '' }; },
       text: () => ext() ? [Conv.ext.subject].concat((Conv.ext.body || []).map(b => b.text || '')).filter(Boolean).join('\n\n')
         : [((Conv.doc || {}).header || {}).subject, (Conv.doc || {}).body, String((Conv.doc || {}).closing || '').split('\n')[0]].filter(Boolean).join('\n\n') });
   }

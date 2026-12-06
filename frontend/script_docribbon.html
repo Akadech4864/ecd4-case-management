@@ -98,6 +98,8 @@
       insert: [
         { label: 'ย่อหน้า', items: [{ icon: 'fa-paragraph', label: 'ย่อหน้าใหม่', big: true, keepFocus: true, title: 'แทรกย่อหน้าต่อจากย่อหน้าที่เลือก (หรือกด Enter ในหน้ากระดาษ)', fn: () => rbDocAct(host(), 'insert') }] },
         // แบบพิมพ์ราชการจัดหน้าตามแบบ = ปิดปุ่มพร้อมคำอธิบาย · บันทึกข้อความ/หนังสือภายนอก = เปิดในตัวแก้ที่แทรกได้ทุกตำแหน่ง
+        // รอบ 74 ขั้น 1: ตารางภาพ — แบบที่มีช่องภาพ = เลือกภาพใส่ช่องนั้นเลย · บันทึกข้อความอื่น = เปิดในตัวแก้แบบเต็ม (แทรกตารางภาพได้ทุกตำแหน่ง)
+        { label: 'ภาพ', items: [tplPhotoItem(t, T, free, toFree)] },
         { label: 'ตาราง / หน้า', items: [{ icon: 'fa-table', label: 'ตาราง', disabled: !free, title: free ? 'แทรกตาราง — เปิดเอกสารนี้ในตัวแก้แบบเต็ม (แทรกได้ทุกตำแหน่ง)' : 'แบบพิมพ์ราชการนี้จัดหน้าตามแบบ แทรกตารางเองไม่ได้', fn: toFree },
           { icon: 'fa-file-circle-plus', label: 'ขึ้นหน้าใหม่', disabled: !free, title: free ? 'ขึ้นหน้าใหม่ — เปิดเอกสารนี้ในตัวแก้แบบเต็ม' : 'แบบพิมพ์ราชการนี้จัดหน้าตามแบบ ขึ้นหน้าใหม่เองไม่ได้', fn: toFree }] },
         { label: 'ข้อความ', items: [{ icon: 'fa-quote-left', label: 'ถ้อยคำมาตรฐาน', keepFocus: true, menu: RB_PHRASES.map(p => ['fa-quote-left', p, () => rbInsertText(p + ' ')]) },
@@ -105,16 +107,17 @@
       ],
       facts: [rbUnitGroup((u, part, val) => tplApplyUnit(u, part, val), { to: t.kind === 'memo' && (t.fields || []).some(f => f.k === 'to'), sign: (t.fields || []).some(f => f.k === 'signName') }), rbSetGroup(true),
         { label: 'ข้อมูลในช่อง', items: [{ icon: 'fa-flask', label: 'ข้อมูลตัวอย่าง', title: 'ใส่ข้อมูลตัวอย่าง (Placeholder) ดูหน้าตาเอกสาร', fn: tplFillExample }, { icon: 'fa-eraser', label: 'ล้างช่องทั้งหมด', fn: tplClear }] }],
-      review: [{ label: 'ตรวจเอกสาร', items: [{ icon: 'fa-spell-check', label: 'ตรวจหลักการเขียน', big: true, disabled: t.kind === 'form', title: t.kind === 'form' ? 'แบบพิมพ์ใช้ถ้อยคำตามแบบทางราชการ' : 'ตรวจตามหลักการเขียนหนังสือราชการ', fn: govdoc },
+      // รอบ 74 ขั้น 2: ✨ ทำให้สมบูรณ์ (คลิกเดียว) + สั่งเพิ่มเติม · แท็บผู้ช่วย AI มีเครื่องมือเฉพาะเอกสารนี้
+      review: [polRibbonGroup(polTemplateAdapter), { label: 'ตรวจเอกสาร', items: [{ icon: 'fa-spell-check', label: 'ตรวจหลักการเขียน', big: true, disabled: t.kind === 'form', title: t.kind === 'form' ? 'แบบพิมพ์ใช้ถ้อยคำตามแบบทางราชการ' : 'ตรวจตามหลักการเขียนหนังสือราชการ', fn: govdoc },
         { icon: 'fa-list-check', label: 'ช่องที่ยังไม่กรอก', auto: true, fn: tplMissing },
         { icon: 'fa-i-cursor', label: 'ไปช่องว่างถัดไป', auto: true, keepFocus: true, title: 'เลือกช่องว่าง [...] หรือเส้นประถัดไปบนหน้ากระดาษให้พิมพ์แทน', fn: () => rbNextBlank(host()) },
         { icon: 'fa-arrow-down-1-9', label: 'เรียงเลขข้อใหม่', auto: true, keepFocus: true, fn: () => peRenumberAll(host()) }] }],
       view: rbViewGroups({ zoom: () => { renderConverter(); },
         extra: { label: 'แสดง', items: [{ icon: 'fa-table-columns', label: 'ช่องกรอก', on: fieldsOn, title: 'แสดง/ซ่อนช่องกรอกด้านซ้าย', fn: () => { rbSet('rb_fields', fieldsOn ? '0' : '1'); renderConverter(); } }] },
         digits: t.lockDigits ? null : { value: dtDigits(t, T.data), options: [['thai', 'ไทย'], ['arabic', 'อารบิก']], onChange: v => { T.data.digits = v; tplQueue(); } } }),
-      ai: rbAiGroup([{ icon: 'fa-wand-magic-sparkles', label: 'เติมจากข้อเท็จจริง', big: true, auto: true, title: 'พิมพ์/วางข้อเท็จจริง แล้ว AI เติมช่องให้ (ช่องที่กรอกไว้คงเดิม)', fn: tplAiFill }, rbChatItem(),
+      ai: [polRibbonGroup(polTemplateAdapter), polChipGroup(polTemplateAdapter)].concat(rbAiGroup([{ icon: 'fa-wand-magic-sparkles', label: 'เติมจากข้อเท็จจริง', big: true, auto: true, title: 'พิมพ์/วางข้อเท็จจริง แล้ว AI เติมช่องให้ (ช่องที่กรอกไว้คงเดิม)', fn: tplAiFill }, rbChatItem(),
         { icon: 'fa-pen-fancy', label: 'ร่างฉบับใหม่', title: 'ให้ AI ร่างเอกสารใหม่จากคำสั่ง', fn: () => convShowEntry('ai') },
-        { icon: 'fa-file-import', label: 'อ่านไฟล์ / ภาพ', title: 'อ่าน Word / PDF / ภาพ แล้วจัดลงแบบฟอร์ม', fn: () => convShowEntry('file') }])
+        { icon: 'fa-file-import', label: 'อ่านไฟล์ / ภาพ', title: 'อ่าน Word / PDF / ภาพ แล้วจัดลงแบบฟอร์ม', fn: () => convShowEntry('file') }]))
     };
     return docRibbon({ key: 'tpl', kind: kindText, ...setKind, back: { label: 'คลังแบบฟอร์ม', title: 'กลับไปเลือกแบบฟอร์มอื่นในคลัง', fn: () => tplBack('library') },
       // ชุดเอกสาร: ช่องชื่อ = ชื่อชุด (ชื่อไฟล์ zip และในเอกสารที่เคยทำ)
@@ -123,6 +126,24 @@
       hist: { owner: T, saved: !!Conv.savedId, get: () => JSON.stringify([T.data, T.title]),
         set: s => { const v = JSON.parse(s); T.data = v[0]; T.title = v[1]; Conv.tplDirty = true; rbHistKeep(T); renderConverter(); if (Conv.savedId) { clearTimeout(Conv.saveTimer); Conv.saveTimer = setTimeout(() => convSave(true), 2500); } } },
       pe: { note: 'คลิกข้อความบนหน้ากระดาษเพื่อพิมพ์แก้ · Enter ขึ้นย่อหน้าใหม่ (เลขข้อถัดไปให้เอง) · Tab / Shift+Tab เปลี่ยนระดับหัวข้อ' }, tabs: items });
+  }
+  function tplPhotoItem(t, T, free, toFree) {
+    const f = (t.fields || []).find(x => x.type === 'photos');
+    if (f) {
+      const add = async (files) => {
+        T.data[f.k] = dtPhotoValue(T.data[f.k], f.cols);
+        const got = await phUpload(files, 40 - T.data[f.k].items.length);
+        if (!got.length) return;
+        T.data[f.k].items.push(...got);
+        Conv.tplDirty = true;
+        renderConverter();
+        tplQueue();
+      };
+      return { icon: 'fa-images', label: 'ตารางภาพ', big: true, auto: true, title: 'ใส่ภาพลงช่อง "' + f.label + '" (เลือกหลายภาพได้ · ภาพเรียงเป็นตาราง มีคำบรรยายใต้ภาพ)',
+        menu: [['fa-images', 'เลือกภาพ… (หลายภาพพร้อมกัน)', () => phPick(add)], ['fa-camera', 'ถ่ายภาพ (มือถือ/แท็บเล็ต)', () => phPick(add, true)],
+          ['fa-pen-to-square', 'ไปที่ช่องภาพ (สลับลำดับ · คำบรรยาย)', () => { const x = document.querySelector('.tpl-form .ph-field'); if (x) { document.querySelector('.tpl-ed') && document.querySelector('.tpl-ed').classList.add('show-fields'); x.scrollIntoView({ behavior: 'smooth', block: 'center' }); } }]] };
+    }
+    return { icon: 'fa-images', label: 'ตารางภาพ', big: true, disabled: !free, title: free ? 'แทรกตารางภาพ — เปิดเอกสารนี้ในตัวแก้แบบเต็ม (แทรกตารางภาพได้ทุกตำแหน่ง) หรือเปลี่ยนเป็นแบบ "รายงานการสืบสวน (แบบตาราง + ภาพประกอบ)"' : 'แบบพิมพ์ราชการนี้จัดหน้าตามแบบ ใส่ตารางภาพไม่ได้', fn: toFree };
   }
   function tplSwitchItems(t) {
     const same = DT_TEMPLATES.filter(x => x.cat === t.cat && x.id !== t.id && x.kind !== 'link');
@@ -178,13 +199,17 @@
       home: page ? [] : [{ label: 'โหมดแบบข้อความ', items: [{ icon: 'fa-file-lines', label: 'แก้บนหน้ากระดาษ', big: true, title: 'กลับไปแก้บนหน้ากระดาษ (ลักษณะหัวข้อ · จัดย่อหน้า)', fn: () => { Conv.textMode = false; renderConverter(); } }] }],
       insert: [
         { label: 'ย่อหน้า', items: [{ icon: 'fa-paragraph', label: 'ย่อหน้าใหม่', big: true, keepFocus: true, disabled: !page, title: 'แทรกย่อหน้าต่อจากย่อหน้าที่เลือก (หรือกด Enter)', fn: () => rbDocAct(root(), 'insert') }] },
+        // รอบ 74 ขั้น 1: ตารางภาพพร้อมคำบรรยาย ต่อจากย่อหน้าที่เลือก
+        { label: 'ภาพ', items: [{ icon: 'fa-images', label: 'ตารางภาพ', big: true, keepFocus: true, disabled: !page, title: 'แทรกตารางภาพพร้อมคำบรรยาย ต่อจากย่อหน้าที่เลือก (2 ภาพต่อแถว · เปลี่ยนได้)',
+          menu: [['fa-images', 'เลือกภาพ… (หลายภาพพร้อมกัน)', () => rbDocAct(root(), 'photos')], ['fa-camera', 'ถ่ายภาพ (มือถือ/แท็บเล็ต)', () => rbDocAct(root(), 'photosCam')],
+            ['fa-square', 'ช่องว่างไว้ติดภาพ 2 ช่อง', () => rbDocAct(root(), 'photosBlank')]] }] },
         { label: 'ตาราง / หน้า', items: [{ icon: 'fa-table', label: 'ตาราง', keepFocus: true, disabled: !page, title: 'แทรกตาราง 2×2 ต่อจากย่อหน้าที่เลือก (เพิ่มแถว/คอลัมน์ได้ในตาราง)', fn: () => rbDocAct(root(), 'table') },
           { icon: 'fa-file-circle-plus', label: 'ขึ้นหน้าใหม่', keepFocus: true, disabled: !page, title: 'ขึ้นหน้าใหม่ก่อนย่อหน้าที่เลือก', fn: () => rbDocAct(root(), 'pageBreak') }] },
         { label: 'ข้อความ', items: [{ icon: 'fa-quote-left', label: 'ถ้อยคำมาตรฐาน', keepFocus: true, disabled: !page, menu: RB_PHRASES.map(p => ['fa-quote-left', p, () => rbInsertText(p + ' ')]) },
           { icon: 'fa-signature', label: 'คำลงท้าย', menu: RB_CLOSE_MEMO.map(p => ['fa-signature', p, () => setClose(p)]) }] }
       ],
       facts: [rbUnitGroup((u, part, val) => convApplyUnit(u, part, val), { to: true, sign: true }), rbSetGroup(false)],
-      review: [{ label: 'ตรวจเอกสาร', items: [{ icon: 'fa-spell-check', label: 'ตรวจหลักการเขียน', big: true, fn: () => cmdGovdocCheck('internal', d) },
+      review: [polRibbonGroup(polMemoAdapter), { label: 'ตรวจเอกสาร', items: [{ icon: 'fa-spell-check', label: 'ตรวจหลักการเขียน', big: true, fn: () => cmdGovdocCheck('internal', d) },
         { icon: 'fa-i-cursor', label: 'ไปช่องว่างถัดไป', auto: true, keepFocus: true, disabled: !page, fn: () => rbNextBlank(root()) },
         { icon: 'fa-arrow-down-1-9', label: 'เรียงเลขข้อใหม่', auto: true, keepFocus: true, disabled: !page, fn: () => peRenumberAll(root()) }] },
         { label: 'ผู้บังคับบัญชา', items: [{ icon: 'fa-pen-nib', label: 'เกษียนหนังสือ', big: true, title: 'เกษียนหนังสือต่อให้ผู้บังคับบัญชา (กล่องข้อความบนหนังสือ)', fn: convEndorseGo }] }],
@@ -192,8 +217,8 @@
         extra: { label: 'วิธีแก้', items: [{ icon: 'fa-file-lines', label: 'หน้ากระดาษ', on: page, fn: () => { Conv.textMode = false; renderConverter(); } },
           { icon: 'fa-keyboard', label: 'แบบข้อความ', on: !page, title: 'ช่องกรอก + ตัวอย่างกระดาษ', fn: () => { Conv.textMode = true; renderConverter(); } }] },
         digits: { value: d.digits || 'arabic', options: [['arabic', 'อารบิก'], ['thai', 'ไทย'], ['keep', 'ตามต้นฉบับ']], onChange: v => { d.digits = v; if (Conv.textMode) convQueuePreview(); else renderConverter(); } } }),
-      ai: rbAiGroup([rbChatItem(), { icon: 'fa-wand-magic-sparkles', label: 'ข้อความยาว → บันทึกข้อความ', big: true, auto: true, title: 'พิมพ์/วางเรื่องราว แล้ว AI เรียบเรียงลงแบบบันทึกข้อความ (หัวบันทึกเดิมคงไว้)', fn: () => convShowEntry('ai') },
-        { icon: 'fa-file-import', label: 'อ่านไฟล์ / ภาพ', fn: () => convShowEntry('file') }])
+      ai: [polRibbonGroup(polMemoAdapter), polChipGroup(polMemoAdapter)].concat(rbAiGroup([rbChatItem(), { icon: 'fa-wand-magic-sparkles', label: 'ข้อความยาว → บันทึกข้อความ', big: true, auto: true, title: 'พิมพ์/วางเรื่องราว แล้ว AI เรียบเรียงลงแบบบันทึกข้อความ (หัวบันทึกเดิมคงไว้)', fn: () => convShowEntry('ai') },
+        { icon: 'fa-file-import', label: 'อ่านไฟล์ / ภาพ', fn: () => convShowEntry('file') }]))
     };
     return docRibbon({ key: 'memo', kind: 'บันทึกข้อความ', kindMenu: [['fa-envelope', 'แปลงเป็นหนังสือภายนอก', () => convSwitch('external')]], title: { value: convTitleOf(), get: convTitleOf },
       save: () => convSave(false), saveLabel: Conv.savedId ? 'บันทึก' : 'บันทึกเก็บไว้', word: convDownload, print: convPdf, savedId: () => !!Conv.savedId,
@@ -225,12 +250,12 @@
       facts: [rbUnitGroup((u, part, val) => convApplyUnit(u, part, val), { to: false, sign: true }), rbSetGroup(false),
         { label: 'หัวหนังสือที่จำไว้', items: [{ icon: 'fa-id-card', label: 'ใช้หัวหนังสือที่จำไว้', fn: () => { const h = cmdHead(); Object.assign(L, { no: L.no || h.no, office: h.office, signName: h.signName, signPos: h.signPos, owner: h.owner }); renderConverter(); } },
           { icon: 'fa-bookmark', label: 'จำหัวหนังสือนี้', title: 'จำหัวหนังสือ / ผู้ลงนาม ไว้ใช้ฉบับต่อไป', fn: () => { cmdSaveHead(L); rbToast('success', 'จำหัวหนังสือ / ผู้ลงนามแล้ว'); } }] }],
-      review: [{ label: 'ตรวจเอกสาร', items: [{ icon: 'fa-spell-check', label: 'ตรวจหลักการเขียน', big: true, fn: () => cmdGovdocCheck('external', L) },
+      review: [polRibbonGroup(polLetterAdapter), { label: 'ตรวจเอกสาร', items: [{ icon: 'fa-spell-check', label: 'ตรวจหลักการเขียน', big: true, fn: () => cmdGovdocCheck('external', L) },
         { icon: 'fa-i-cursor', label: 'ไปช่องว่างถัดไป', auto: true, keepFocus: true, fn: () => rbNextBlank(root()) },
         { icon: 'fa-arrow-down-1-9', label: 'เรียงเลขข้อใหม่', auto: true, keepFocus: true, fn: () => peRenumberAll(root()) }] },
         { label: 'ผู้บังคับบัญชา', items: [{ icon: 'fa-pen-nib', label: 'เกษียนหนังสือ', big: true, fn: convEndorseGo }] }],
       view: rbViewGroups({ zoom: () => renderConverter(), digits: { value: Conv.extDigits, options: [['thai', 'ไทย'], ['arabic', 'อารบิก'], ['keep', 'ตามที่พิมพ์']], onChange: v => { Conv.extDigits = v; renderConverter(); } } }),
-      ai: rbAiGroup([rbChatItem(), { icon: 'fa-pen-fancy', label: 'ให้ AI ร่างฉบับใหม่', big: true, fn: () => convShowEntry('ai') }, { icon: 'fa-file-import', label: 'อ่านไฟล์ / ภาพ', fn: () => convShowEntry('file') }])
+      ai: [polRibbonGroup(polLetterAdapter), polChipGroup(polLetterAdapter)].concat(rbAiGroup([rbChatItem(), { icon: 'fa-pen-fancy', label: 'ให้ AI ร่างฉบับใหม่', big: true, fn: () => convShowEntry('ai') }, { icon: 'fa-file-import', label: 'อ่านไฟล์ / ภาพ', fn: () => convShowEntry('file') }]))
     };
     return docRibbon({ key: 'letter', kind: 'หนังสือภายนอก', kindMenu: [['fa-file-lines', 'แปลงเป็นบันทึกข้อความ (หนังสือภายใน)', () => convSwitch('internal')]], title: { value: convTitleOf(), get: convTitleOf },
       save: () => convSave(false), saveLabel: Conv.savedId ? 'บันทึก' : 'บันทึกเก็บไว้', word: convDownloadExternal, print: convPdf, savedId: () => !!Conv.savedId,

@@ -713,6 +713,7 @@
       el('div', 'small text-secondary', 'แตะหัวข้อในกระดาษเพื่อแก้ไข · แก้ล่าสุด ' + formatThaiStamp(report.updatedAt.slice(0, 16)) +
         (report.regenCount ? ' · ร่างใหม่แล้ว ' + report.regenCount + ' ครั้ง' : '') + (report.importedFrom ? ' · นำเข้าจากไฟล์' : '')));
     head.append(title);
+    if (typeof polReportButtons === 'function') head.append(polReportButtons());   // รอบ 74 ขั้น 2: ✨ ทำให้สมบูรณ์ทั้งฉบับ
     // รอบ 71 ขั้น 3: Action Bar เดียว — ส่งออก ▾ (หนังสือราชการ · ร่าง Word · PDF · คัดลอก) · ⋯ ร่างใหม่ทั้งฉบับ (บันทึกอัตโนมัติเมื่อแก้หัวข้อ)
     const tools = docBar({
       exports: [['fa-file-export', 'หนังสือราชการ (Word ตามแบบ)', openExportDialog], ['fa-file-word', 'ร่าง Word (.docx)', downloadDraftWord],
@@ -758,7 +759,7 @@
     Report.placedFigures = new Set();
     // ภาพที่มีบรรทัด [ภาพที่ N] วางตรงบรรทัดนั้นเท่านั้น
     Report.markerFigures = new Set();
-    report.sections.forEach(s => String(s.content || '').split(/\n\s*\n/).forEach(p => { const n = figureMarkerNo(p); if (n) Report.markerFigures.add(n); }));
+    report.sections.forEach(s => String(s.content || '').split(/\n\s*\n/).forEach(p => { const n = figureMarkerNo(p); if (n) Report.markerFigures.add(n); reportGridNos(p).forEach(g => Report.markerFigures.add(g.no)); }));
     const paper = el('div', 'report-paper a4');
     const garuda = el('img', 'a4-garuda');
     garuda.src = GARUDA_SRC;
@@ -819,6 +820,21 @@
     if (!startsWithTitle) block.append(numberedPara('a4-body a4-section-title', layout[0]));
     paragraphs.forEach((text, i) => {
       // บรรทัด [ภาพที่ N] = วางภาพตรงนี้ (ไม่พิมพ์ตัวบรรทัด) · ข้อความอื่น = ภาพใต้ย่อหน้าที่อ้าง "ภาพที่ N" ครั้งแรก
+      // รอบ 74: ตารางภาพ "[ตารางภาพที่ 1-4]" / "[ตารางภาพ 2 ต่อแถว]" + "{#N} คำบรรยาย" → ภาพเรียงเป็นตาราง (ตรงกับไฟล์ Word)
+      const grid = reportGridNos(text);
+      if (grid.length) {
+        const g = el('div', 'a4-figgrid ph-cols-' + grid.cols);
+        grid.forEach(x => {
+          Report.placedFigures.add(x.no);
+          const fig = el('figure', 'a4-figure');
+          fig.dataset.figure = String(x.no);
+          if (x.cap) fig.dataset.cap = x.cap;
+          fig.append(el('div', 'a4-figure-img', 'ภาพที่ ' + x.no), el('figcaption', '', 'ภาพที่ ' + x.no + (x.cap ? ' ' + x.cap : '')));
+          g.append(fig);
+        });
+        block.append(g);
+        return;
+      }
       const markerNo = figureMarkerNo(text);
       if (!markerNo || Report.placedFigures.has(markerNo)) block.append(numberedPara('a4-body', layout[startsWithTitle ? i : i + 1]));
       [...text.matchAll(/ภาพ(?:ประกอบการสืบสวน)?ที่\s*([0-9]+)/g)].map(m => Number(m[1])).forEach(no => {
@@ -920,6 +936,29 @@
     return p;
   }
 
+  // รอบ 74: เลขภาพในย่อหน้าตารางภาพของรายงานคดี → [{ no, cap }] (cols = ภาพต่อแถว) · ไม่ใช่ตารางภาพ = []
+  function reportGridNos(text) {
+    const lines = String(text || '').split('\n').map(l => l.trim()).filter(Boolean);
+    const out = [];
+    out.cols = 2;
+    if (!lines.length) return out;
+    const first = lines[0].replace(/[๐-๙]/g, c => String(c.charCodeAt(0) - 0x0E50));
+    const r = first.match(/^\[\s*ตารางภาพที่\s*([0-9]{1,3})\s*(?:-|–|ถึง)\s*([0-9]{1,3})\s*(?:[,·]\s*([1-3])\s*(?:ภาพ)?\s*ต่อแถว)?\s*\]$/);
+    if (r && lines.length === 1) {
+      const a = Number(r[1]), b = Number(r[2]);
+      if (!a || b < a || b - a > 39) return out;
+      for (let n = a; n <= b; n++) out.push({ no: n, cap: '' });
+      out.cols = Number(r[3]) || 2;
+      return out;
+    }
+    const h = first.match(/^\[\s*ตารางภาพ(?:\s*([1-3])\s*(?:ภาพ)?\s*ต่อแถว)?\s*(?:[,·]\s*)?(ไม่มีเส้น)?\s*\]$/);
+    if (!h || lines.length < 2) return out;
+    const items = lines.slice(1).map(l => l.match(/^\{#([0-9]{1,3})\}\s*(.*)$/));
+    if (items.some(m => !m)) return out;
+    items.forEach(m => out.push({ no: Number(m[1]), cap: m[2].replace(/^\s*ภาพ(?:ประกอบการสืบสวน)?ที่\s*[0-9๐-๙]+\s*/, '').trim() }));
+    out.cols = Number(h[1]) || 2;
+    return out;
+  }
   function figureMarkerNo(text) {
     const m = String(text || '').trim().match(/^\[\s*ภาพที่\s*([0-9]+)\s*\]$/);
     return m ? Number(m[1]) : 0;
@@ -935,7 +974,7 @@
         const fig = list.find(f => f.no === Number(slotEl.dataset.figure));
         const box = slotEl.querySelector('.a4-figure-img');
         if (!fig || fig.missing) { box.textContent = 'ไม่พบภาพที่ ' + slotEl.dataset.figure + ' ในรายการภาพของรายงาน — เพิ่มที่กล่อง "ภาพประกอบ" ด้านบน'; box.classList.add('is-missing'); continue; }
-        slotEl.querySelector('figcaption').textContent = fig.caption;
+        slotEl.querySelector('figcaption').textContent = slotEl.dataset.cap ? 'ภาพที่ ' + fig.no + ' ' + slotEl.dataset.cap : fig.caption;
         if (!/^image\//.test(fig.mimeType)) { box.textContent = fig.fileName; continue; }
         let src = Report.images[fig.attachmentId];
         if (!src) {

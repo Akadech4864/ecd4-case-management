@@ -425,8 +425,10 @@
     const L = dr.data;
     CMD_DIGITS = dr.digits || 'thai';   // หนังสือภายนอก: Word ใช้เลขไทยเป็นค่าเริ่มต้น
     const wrap = el('div', 'cmd-sheets');
-    wrap.append(peBar('คลิกย่อหน้าในเนื้อหาเพื่อตั้งรูปแบบ (จัดแนว · เยื้อง · ระยะก่อนย่อหน้า · ตัวหนา)'));
-    peWatch(wrap, wrap.firstChild);
+    // รอบ 73: มีแถบเมนู (dr.bar = แถบรูปแบบในแท็บหน้าแรก) → ไม่วางแถบรูปแบบซ้ำเหนือหน้ากระดาษ
+    const peb = dr.bar || peBar('คลิกย่อหน้าในเนื้อหาเพื่อตั้งรูปแบบ (จัดแนว · เยื้อง · ระยะก่อนย่อหน้า · ตัวหนา)');
+    if (!dr.bar) wrap.append(peb);
+    peWatch(wrap, peb);
     const page = el('div', 'cmd-page');
     const g = el('img', 'cmd-garuda');
     g.src = CMD_GARUDA;
@@ -444,6 +446,24 @@
     const redraw = () => body.replaceChildren(...L.body.map((b, i) => cmdBlock(L, b, i, redraw)));
     redraw();
     page.append(body);
+    // รอบ 73: แถบเมนู — ลักษณะหัวข้อ/เรียงเลข (ข้อย่อยระดับ 1.1 ขึ้นไป = ชนิดข้อย่อย) · Enter แยกย่อหน้า · แทรกย่อหน้า/ตาราง/ขึ้นหน้าใหม่
+    const isTextB = b => !!b && (b.t === 'p' || b.t === 'h' || b.t === 'i');
+    const typeOf = (b, t) => { const m = rbNum(t); return m && m.level >= 2 ? 'i' : b.t === 'i' ? 'p' : b.t; };
+    const commitL = (fi, at) => { redraw(); cmdMarkDirty(); if (fi != null) rbFocusAt(wrap, fi, at); };
+    wrap._peDoc = {
+      items: () => L.body.map((b, i) => { const r = body.children[i]; return { node: r ? r.querySelector('.cmd-txt') : null, text: isTextB(b) ? String(b.text || '') : null }; }),
+      apply: (texts, fi, at) => { texts.forEach((t, i) => { const b = L.body[i]; if (t == null || !isTextB(b)) return; b.t = typeOf(b, t); b.text = t; }); commitL(fi, at); },
+      split: (i, at) => {
+        const src = L.body.map(b => (isTextB(b) ? String(b.text || '') : null));
+        const r = rbSplitText(src, i, at);
+        if (r.texts.length > src.length) { L.body.splice(i + 1, 0, { t: L.body[i].t === 'h' ? 'p' : L.body[i].t, text: '' }); if (L.body[i].f) L.body[i + 1].f = Object.assign({}, L.body[i].f); }
+        r.texts.forEach((t, k) => { const b = L.body[k]; if (t == null || !isTextB(b)) return; b.t = typeOf(b, t); b.text = t; });
+        commitL(r.focus, r.at);
+      },
+      insert: i => { L.body.splice(i + 1, 0, { t: 'p', text: '' }); commitL(i + 1, 0); },
+      table: i => { L.body.splice(i + 1, 0, { t: 't', rows: [['', ''], ['', '']] }); commitL(null); },
+      pageBreak: i => { L.body.splice(Math.max(0, i), 0, { t: 'pb' }); commitL(i + 1, 0); }
+    };
     const close = el('div', 'cmd-closing');
     close.append(cmdEditable('span', '', L.closing, v => { L.closing = v; }));
     page.append(close);
@@ -766,7 +786,8 @@
       const res = await callApi('apiGovdocCheck', kind === 'external' ? { kind: kind, data: data } : { kind: kind, header: data.header || {}, body: data.body || '', closing: data.closing || '' });
       showLoader(false);
       if (!res || !res.success) return showApiError(res, 'ตรวจไม่สำเร็จ');
-      cmdShowIssues(res.message, [], res.issues, res.issues.length ? 'info' : 'success');
+      const issues = Array.isArray(res.issues) ? res.issues : [];
+      cmdShowIssues(res.message || (issues.length ? 'พบ ' + issues.length + ' จุดที่ควรแก้' : 'ไม่พบจุดที่ผิดหลักการเขียน'), [], issues, issues.length ? 'info' : 'success');
     } catch (error) {
       showError(error);
     }
@@ -799,8 +820,9 @@
     M.header = M.header || {};
     const H = M.header;
     const wrap = el('div', 'cmd-sheets');
-    wrap.append(peBar('คลิกย่อหน้าในเนื้อหาเพื่อตั้งรูปแบบ (จัดแนว · เยื้อง · ระยะก่อนย่อหน้า · ตัวหนา)'));
-    peWatch(wrap, wrap.firstChild);
+    const peb = dr.bar || peBar('คลิกย่อหน้าในเนื้อหาเพื่อตั้งรูปแบบ (จัดแนว · เยื้อง · ระยะก่อนย่อหน้า · ตัวหนา)');   // รอบ 73: dr.bar = แถบในแถบเมนู
+    if (!dr.bar) wrap.append(peb);
+    peWatch(wrap, peb);
     const page = el('div', 'cmd-page cmd-memo');
     const top = el('div', 'cmd-memo-top');
     const g = el('img', 'cmd-memo-garuda');
@@ -848,8 +870,10 @@
           remove: () => { paras.splice(i, 1); fm.splice(i, 1); if (!paras.length) { paras.push(''); fm.push(null); } sync(); redraw(); cmdMarkDirty(); } }));
         return r;
       }
-      const row = el('div', 'cmd-blk is-m' + cmdMemoLevel(text));
-      const txt = cmdEditable('div', 'cmd-txt', text, v => { paras[i] = v; sync(); const lv = 'is-m' + cmdMemoLevel(v); if (!row.classList.contains(lv)) { row.className = 'cmd-blk ' + lv; } const l2 = layOf(); [...body.children].forEach((r, k) => { const t = r.querySelector('.cmd-txt'); if (t) { indent(r, t, l2[k]); cmdFmtStyle(r, t, fm[k]); } }); }, false);
+      // รอบ 73: หัวข้อ "1." ตัวหนาเฉพาะหัวข้อสั้น (≤ 60 ตัวอักษร) ให้ตรงกับไฟล์ Word (docx.js boldHeadings) — ย่อหน้ายาวที่ขึ้นต้นด้วยเลขเป็นตัวปกติ
+      const mhCls = v => { const lv = cmdMemoLevel(v); const m = lv === 'h' && String(v).match(/^\s*[0-9๐-๙]+\.\s*([\s\S]*)$/); return 'cmd-blk is-m' + lv + (m && m[1].length > 60 ? ' is-mh-long' : ''); };
+      const row = el('div', mhCls(text));
+      const txt = cmdEditable('div', 'cmd-txt', text, v => { paras[i] = v; sync(); const lv = mhCls(v); if (!row.classList.contains('is-m' + cmdMemoLevel(v))) row.className = lv; row.classList.toggle('is-mh-long', / is-mh-long/.test(lv)); const l2 = layOf(); [...body.children].forEach((r, k) => { const t = r.querySelector('.cmd-txt'); if (t) { indent(r, t, l2[k]); cmdFmtStyle(r, t, fm[k]); } }); }, false);
       row.append(txt);
       indent(row, txt, lay[i]);
       cmdFmtStyle(row, txt, fm[i]);
@@ -873,6 +897,25 @@
     })); };
     redraw();
     page.append(body);
+    // รอบ 73: แถบเมนู — ลักษณะหัวข้อ/เรียงเลข · Enter แยกย่อหน้า (เลขข้อถัดไปให้เอง) · แทรกย่อหน้า/ตาราง/ขึ้นหน้าใหม่ (ตาราง/ขึ้นหน้าใหม่ไม่นับเป็นย่อหน้า)
+    const isText = p => String(p).trim() !== CMD_PB && !cmdIsTable(p);
+    const commit = (fi, at) => { sync(); redraw(); cmdMarkDirty(); if (fi != null) rbFocusAt(wrap, fi, at); };
+    wrap._peDoc = {
+      items: () => paras.map((p, i) => { const r = body.children[i]; return { node: r ? r.querySelector('.cmd-txt') : null, text: isText(p) ? p : null }; }),
+      apply: (texts, fi, at) => { texts.forEach((t, i) => { if (t != null && i < paras.length && isText(paras[i])) paras[i] = t; }); commit(fi, at); },
+      split: (i, at) => {
+        const src = paras.map(p => (isText(p) ? p : null));
+        const r = rbSplitText(src, i, at);
+        const grow = r.texts.length > src.length;
+        const next = r.texts.map((t, k) => (t != null ? t : paras[grow && k > i ? k - 1 : k]));
+        paras.splice(0, paras.length, ...next);
+        if (grow) fm.splice(i + 1, 0, fm[i] ? Object.assign({}, fm[i]) : null);
+        commit(r.focus, r.at);
+      },
+      insert: i => { paras.splice(i + 1, 0, ''); fm.splice(i + 1, 0, null); commit(i + 1, 0); },
+      table: i => { paras.splice(i + 1, 0, cmdRowsToText([['', ''], ['', '']])); fm.splice(i + 1, 0, null); commit(null); },
+      pageBreak: i => { paras.splice(Math.max(0, i), 0, CMD_PB); fm.splice(Math.max(0, i), 0, null); commit(i + 1, 0); }
+    };
     // ลงท้าย: บรรทัดแรก = ย่อหน้า "จึงเรียนมาเพื่อ..." · ที่เหลือ = ลงชื่อ/ชื่อ/ตำแหน่ง (กึ่งกลางด้านขวา)
     const lines = String(M.closing || '').split('\n');
     // "(พ.ต.ท.ชื่อ สกุล)" → บรรทัดยศ + "(ชื่อ สกุล)" (เหมือนไฟล์ Word)

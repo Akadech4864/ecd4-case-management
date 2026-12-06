@@ -1,0 +1,323 @@
+<script>
+  /* ================= รอบ 73 ขั้น 3: หน่วยงานในเอกสาร =================
+     ข้อมูลหน่วยงาน (กองของฉัน › แก้ไขที่ทำงาน › ข้อมูลสำหรับเอกสาร: ชื่อเต็ม/ย่อ · ส่วนราชการ · รหัสหนังสือ · โทร./โทรสาร/อีเมล · สายการบังคับบัญชา)
+     → แท็บ "ข้อมูลเรื่อง" ของแถบเมนู: เลือกหน่วยงาน = เติม ส่วนราชการ · โทร. · ที่ · เรียน (ผ่าน …) · ผู้ลงนาม ให้เอง
+     · จำหน่วยงานที่เลือกล่าสุดของผู้ใช้แต่ละคน (rb_unit) · เอกสารใหม่เติมให้เฉพาะช่องที่ยังว่าง · ข้อมูลอยู่ใน Google Sheets เท่านั้น */
+  const UD = { data: null, loading: null };
+  const UD_ROLES = ['หัวหน้าหน่วย', 'รอง ผกก.', 'ผกก.', 'รอง ผบก.', 'ผบก.', 'รอง ผบช.', 'ผบช.'];
+
+  function udLoad(force) {
+    if (!force && UD.data) return Promise.resolve(UD.data);
+    if (!force && typeof Units !== 'undefined' && Units.data) { UD.data = Units.data; return Promise.resolve(UD.data); }
+    if (UD.loading) return UD.loading;
+    UD.loading = Promise.resolve().then(() => callApi('apiGetUnits')).then(res => {
+      UD.loading = null;
+      if (res && res.success) UD.data = { units: res.units || [], staff: res.staff || [], me: res.me || null };
+      return UD.data;
+    }).catch(() => { UD.loading = null; return UD.data; });
+    return UD.loading;
+  }
+  function udUnits() { return (UD.data && UD.data.units) || []; }
+  // หน่วยงานของเอกสาร: ที่เลือกล่าสุด (ต่อผู้ใช้) → กองของผู้ใช้
+  function udCurrent() {
+    const list = udUnits();
+    const id = rbGet('rb_unit') || (UD.data && UD.data.me && UD.data.me.unitId) || '';
+    return list.find(u => u.unitId === id) || null;
+  }
+  function udPick(u) { if (u) rbSet('rb_unit', u.unitId); }
+  function udGoUnits() { if (typeof showPage === 'function') showPage('unit'); }
+  // มีข้อมูลสำหรับเอกสารแล้วหรือยัง (ยังไม่มี = คงหัวหนังสือแบบเดิมที่จำไว้ในเครื่อง)
+  function udHasDoc(u) { return !!(u && (u.fullName || u.shortName || u.deptLine || u.docPrefix || u.email || u.fax || (u.chain || []).length)); }
+
+  /* ---------- ข้อความจากข้อมูลหน่วยงาน ---------- */
+  function udShort(u) { return String(u.shortName || u.name || '').trim(); }
+  function udFull(u) { return String(u.fullName || u.name || '').trim(); }
+  function udPhone(u) { return String(u.phone || (String(u.deptLine || '').match(/โทร\.?\s*(.+)$/) || [])[1] || '').trim(); }
+  function udDept(u) { return String(u.deptLine || udShort(u)).replace(/\s*โทร\.?.*$/, '').trim(); }
+  function udDeptLine(u) { const p = udPhone(u); return udDept(u) + (p ? ' โทร. ' + p : ''); }
+  // ส่วนราชการเจ้าของหนังสือ (หนังสือภายนอก): ชื่อเต็ม + ที่ตั้ง
+  function udOffice(u) { return [udFull(u), String(u.address || '').trim()].filter(Boolean).join('\n'); }
+  // ส่วนราชการเจ้าของเรื่อง (ท้ายหนังสือภายนอก): ชื่อ · โทร. · โทรสาร · ไปรษณีย์อิเล็กทรอนิกส์
+  function udOwner(u) {
+    const p = udPhone(u);
+    return [udFull(u), p ? 'โทร. ' + p : '', u.fax ? 'โทรสาร ' + u.fax : '', u.email ? 'ไปรษณีย์อิเล็กทรอนิกส์ ' + u.email : ''].filter(Boolean).join('\n');
+  }
+  function udRankName(p) { const r = String(p.rank || '').trim(); const n = String(p.name || '').trim(); return r && n ? r + (/\.$/.test(r) ? '' : ' ') + n : (r || n); }
+  // "ที่" ยังว่างหรือมีแต่รหัส (ยังไม่มีเลขทะเบียน) → ใส่รหัสหนังสือของหน่วยงานได้
+  // บันทึกข้อความ (หนังสือภายใน) ไม่ใส่ "ตช" หน้าเลขที่หนังสือ — กติการอบ 69 (memoDocNumber_) ให้หน้าเว็บตรงกับไฟล์ Word
+  function udMemoNo(u) { return String((u && u.docPrefix) || '').replace(/^\s*ตช\.?\s*/, ''); }
+  function udNoIsBlank(v) { const s = String(v || '').trim(); return !s || /^ตช\.?$/.test(s) || /\/\s*$/.test(s) || /^\[.*\]$/.test(s); }
+  function udIsBlank(v) { const s = String(v || '').trim(); return !s || /^\[[^\]]*\]$/.test(s); }
+
+  // สายการบังคับบัญชาเรียงจากล่างขึ้นบน (บทบาทที่พิมพ์เองต่อท้าย)
+  function udChain(u) {
+    return (u.chain || []).map((c, i) => ({ c: c, o: UD_ROLES.indexOf(c.role) !== -1 ? UD_ROLES.indexOf(c.role) : 20 + i })).sort((a, b) => a.o - b.o).map(x => x.c);
+  }
+  function udRole(u, role) { return (u.chain || []).find(c => c.role === role) || null; }
+  // ตัวเลือก "เรียน": ตำแหน่งในสายบังคับบัญชา + แบบ "(ผ่าน ...)" ผ่านผู้บังคับบัญชาลำดับถัดลงมา
+  function udToOptions(u) {
+    const list = udChain(u).filter(c => String(c.position || '').trim());
+    const out = [];
+    list.forEach((c, i) => {
+      out.push(c.position.trim());
+      if (i > 0) out.push(c.position.trim() + ' (ผ่าน ' + list[i - 1].position.trim() + ')');
+    });
+    return out;
+  }
+  function udDefaultTo(u) { const c = udRole(u, 'ผกก.'); return c && c.position ? c.position.trim() : ''; }
+  function udDefaultSigner(u) { const c = udRole(u, 'หัวหน้าหน่วย'); return c && (c.name || c.position) ? c : null; }
+
+  // เลือกผู้ลงนามจากรายชื่อเจ้าหน้าที่ (จัดกลุ่มตามกอง/ชุด)
+  async function udPickStaff(u) {
+    await udLoad();
+    const staff = (UD.data && UD.data.staff) || [];
+    if (!staff.length) {
+      const r = await Swal.fire({ icon: 'info', title: 'ยังไม่มีรายชื่อเจ้าหน้าที่', text: 'เพิ่มหรือนำเข้ารายชื่อได้ที่หน้า "กองของฉัน"', showCancelButton: true, confirmButtonText: 'ไปหน้ากองของฉัน', cancelButtonText: 'ปิด' });
+      if (r.isConfirmed) udGoUnits();
+      return null;
+    }
+    const units = udUnits();
+    const groups = {};
+    const mine = staff.filter(s => u && s.unitId === u.unitId).concat(staff.filter(s => !u || s.unitId !== u.unitId));
+    mine.forEach(s => {
+      const un = (units.find(x => x.unitId === s.unitId) || {}).name || 'อื่น ๆ';
+      const g = un + (s.team ? ' · ' + s.team : '');
+      (groups[g] = groups[g] || {})[s.staffId] = escapeHtml([s.rank, s.first + ' ' + s.last].filter(Boolean).join(' ') + (s.position ? ' — ' + s.position : ''));
+    });
+    const r = await Swal.fire({ title: 'เลือกผู้ลงนาม', input: 'select', inputOptions: groups, inputPlaceholder: '— เลือกเจ้าหน้าที่ —', showCancelButton: true, confirmButtonText: 'ใช้คนนี้', cancelButtonText: 'ยกเลิก',
+      inputValidator: v => (!v ? 'เลือกรายชื่อก่อน' : undefined) });
+    if (!r.isConfirmed) return null;
+    const s = staff.find(x => x.staffId === r.value);
+    return s ? { rank: s.rank || '', name: (s.first + ' ' + s.last).trim(), position: s.position || '' } : null;
+  }
+
+  /* ---------- กลุ่ม "หน่วยงาน" ในแท็บข้อมูลเรื่อง ----------
+     apply(u, part, val): part '' = หัวหนังสือ · 'sign' = ผู้ลงนาม {rank,name,position} · 'to' = ข้อความเรียน */
+  function udUnitMenu(onPick, withApply) {
+    const list = udUnits();
+    if (!UD.data) { udLoad().then(() => { document.querySelectorAll('.rb-dd').forEach(w => { if (w._rbFill && w.querySelector('.dropdown-menu.show')) w._rbFill(); }); udRefreshLabels(); }); return [['fa-spinner fa-spin', 'กำลังโหลดหน่วยงาน…', null, 'disabled']]; }
+    const cur = udCurrent();
+    const items = ['หน่วยงานของเอกสาร'];
+    if (!list.length) items.push(['fa-plus', 'ยังไม่มีหน่วยงาน — เพิ่มที่หน้า "กองของฉัน"', udGoUnits]);
+    list.forEach(u => items.push(['fa-building', u.name + (udHasDoc(u) ? '' : ' (ยังไม่กรอกข้อมูลเอกสาร)'), () => { udPick(u); udRefreshLabels(); onPick(u); }, cur && cur.unitId === u.unitId ? 'is-on' : '']));
+    if (withApply && cur) items.push('-', ['fa-fill-drip', 'เติมหัวหนังสือจาก ' + cur.name + ' อีกครั้ง', () => onPick(cur)]);
+    items.push('-', ['fa-pen-to-square', 'แก้ข้อมูลหน่วยงาน / สายบังคับบัญชา…', udGoUnits]);
+    return items;
+  }
+  function udRefreshLabels() {
+    const cur = udCurrent();
+    document.querySelectorAll('[data-ud-label]').forEach(x => { x.textContent = cur ? udShort(cur) : 'เลือกหน่วยงาน'; });
+  }
+  function unitDocGroup(apply, o) {
+    const opt = o || {};
+    udLoad().then(udRefreshLabels);
+    const cur = udCurrent();
+    const unitDd = rbMenu({ icon: 'fa-building-shield', label: cur ? udShort(cur) : 'เลือกหน่วยงาน', big: true, auto: true,
+      title: 'หน่วยงานของเอกสาร — เลือกแล้วเติม ส่วนราชการ โทร. ที่' + (opt.to ? ' เรียน' : '') + (opt.sign ? ' ผู้ลงนาม' : '') + ' ให้ (กด Ctrl+Z ย้อนได้)',
+      menu: () => udUnitMenu(u => apply(u, ''), true) });
+    const lbl = unitDd.querySelector('.rb-lbl');
+    if (lbl) lbl.setAttribute('data-ud-label', '1');
+    const items = [{ node: unitDd }];
+    if (opt.sign) items.push({ icon: 'fa-signature', label: 'ผู้ลงนาม', auto: true, title: 'เลือกผู้ลงนามจากสายการบังคับบัญชาหรือรายชื่อเจ้าหน้าที่', menu: () => {
+      const u = udCurrent();
+      if (!UD.data) return udUnitMenu(() => {}, false);
+      const chain = u ? udChain(u).filter(c => c.name || c.position) : [];
+      const out = [];
+      if (chain.length) out.push('สายการบังคับบัญชา · ' + udShort(u));
+      chain.forEach(c => out.push(['fa-user-tie', c.role + ' — ' + [udRankName(c), c.position].filter(Boolean).join(' · '), () => apply(u, 'sign', c)]));
+      if (!chain.length) out.push(['fa-gear', u ? 'ตั้งสายบังคับบัญชาของ ' + udShort(u) + ' (ยังไม่มี) — ไปหน้ากองของฉัน' : 'ยังไม่ได้เลือกหน่วยงาน — ไปหน้ากองของฉัน', udGoUnits]);
+      out.push('-', ['fa-users', 'เลือกจากรายชื่อเจ้าหน้าที่…', async () => { const p = await udPickStaff(u); if (p) apply(u, 'sign', p); }]);
+      return out;
+    } });
+    if (opt.to) items.push({ icon: 'fa-share', label: 'เรียน', auto: true, title: 'เลือกผู้รับ (เรียน …) จากสายการบังคับบัญชา รวมแบบ "ผ่าน …"', menu: () => {
+      const u = udCurrent();
+      if (!UD.data) return udUnitMenu(() => {}, false);
+      const list = u ? udToOptions(u) : [];
+      if (!list.length) return [['fa-gear', u ? 'ตั้งสายบังคับบัญชาของ ' + udShort(u) + ' (ยังไม่มี) — ไปหน้ากองของฉัน' : 'ยังไม่ได้เลือกหน่วยงาน — ไปหน้ากองของฉัน', udGoUnits]];
+      return ['เรียน'].concat(list.map(t => ['fa-share', t, () => apply(u, 'to', t)]));
+    } });
+    return { label: 'หน่วยงาน (เติมหัวหนังสือ · ผู้ลงนาม)', items: items };
+  }
+
+  /* ---------- ค่าที่มาจากหน่วยงาน (ใช้ตัดสินว่าช่องไหน "ยังเป็นค่าของหน่วยงานเดิม") ----------
+     เปลี่ยนหน่วยงาน: ช่องที่ว่าง หรือยังเป็นค่าของหน่วยงานใดหน่วยงานหนึ่ง (ชื่อ โทร. รหัสหนังสือ เรียน ผู้ลงนามจากสายบังคับบัญชา) → แทนด้วยค่าของหน่วยใหม่
+     หน่วยใหม่ไม่มีค่านั้น → ล้าง · ค่าที่ผู้ใช้พิมพ์เองไม่แตะ (ไม่ผูกกับตัวแปรเอกสาร จึงใช้ได้หลังเลิกทำ/เปิดใหม่/สลับฉบับในชุด) */
+  function udPeople() {
+    const out = [];
+    udUnits().forEach(u => (u.chain || []).forEach(c => { if (c.name || c.position) out.push(c); }));
+    ((UD.data && UD.data.staff) || []).forEach(s => out.push({ rank: s.rank || '', name: ((s.first || '') + ' ' + (s.last || '')).trim(), position: s.position || '' }));
+    return out;
+  }
+  function udKnownTo() { const set = new Set(); udUnits().forEach(u => udToOptions(u).forEach(t => set.add(t))); return set; }
+  function udKnownSignNames(keys) {
+    const set = new Set();
+    udPeople().forEach(p => { const v = udTplSign(keys, p).signName; if (v) set.add(v); if (p.name) set.add(p.name); set.add(udRankName(p)); });
+    return set;
+  }
+  // ค่าหัวหนังสือทั้งหมดที่หน่วยงาน u ให้แม่แบบ t ได้ (ยังไม่ดูค่าในเอกสาร)
+  function udTplRaw(u, t) {
+    const keys = new Set((t.fields || []).filter(f => f.type !== 'list').map(f => f.k));
+    const out = {};
+    const put = (k, v) => { if (keys.has(k) && String(v || '').trim()) out[k] = v; };
+    put('unit', t.kind === 'memo' ? udDept(u) : udShort(u));
+    put('phone', udPhone(u));
+    if (u.docPrefix) put('docNo', t.kind === 'memo' ? udMemoNo(u) : u.docPrefix);
+    put('office', udOffice(u));
+    put('owner', udOwner(u));
+    put('unitFull', udFull(u));
+    put('replyEmail', u.email);
+    put('replyAddress', [udFull(u), u.address].filter(Boolean).join(' '));
+    if (t.kind === 'memo') put('to', udDefaultTo(u));
+    return out;
+  }
+  const UD_FORCE = ['unit', 'phone', 'office', 'owner', 'unitFull', 'replyEmail', 'replyAddress'];   // หัวหนังสือ: เลือกหน่วยงาน = ใช้ของหน่วยนั้นเสมอ
+  /* ---------- เติมลงตัวกรอกแม่แบบ ---------- */
+  // ค่าหัวหนังสือของแม่แบบจากหน่วยงาน · onlyEmpty = เติมเฉพาะช่องว่าง (เอกสารใหม่)
+  function udTplValues(u, t, d, onlyEmpty) {
+    const keys = new Set((t.fields || []).filter(f => f.type !== 'list').map(f => f.k));
+    const raw = udTplRaw(u, t);
+    const known = {};
+    if (!onlyEmpty) udUnits().forEach(x => { const r = udTplRaw(x, t); Object.keys(r).forEach(k => (known[k] = known[k] || new Set()).add(r[k])); });
+    const fromUnit = k => udIsBlank(d[k]) || (k === 'docNo' && udNoIsBlank(d[k])) || (known[k] && known[k].has(d[k])) || (k === 'to' && udKnownTo().has(d[k]));
+    const out = {};
+    new Set(Object.keys(raw).concat(Object.keys(known))).forEach(k => {
+      if (k in raw) { if (onlyEmpty ? fromUnit(k) : (UD_FORCE.indexOf(k) !== -1 || fromUnit(k))) out[k] = raw[k]; }
+      else if (!onlyEmpty && !udIsBlank(d[k]) && fromUnit(k)) out[k] = '';   // ค่าของหน่วยเดิมที่หน่วยใหม่ไม่มี
+    });
+    if (t.kind === 'memo' && !onlyEmpty && !('to' in raw) && udKnownTo().has(d.to)) out.to = '';
+    // ผู้ลงนาม: ทั้งชุด (ยศ ชื่อ ตำแหน่ง) เปลี่ยนพร้อมกันเมื่อยังว่างหรือเป็นคนในสายบังคับบัญชา/รายชื่อเจ้าหน้าที่
+    if (keys.has('signName')) {
+      const sg = udDefaultSigner(u);
+      const isKnown = !onlyEmpty && udKnownSignNames(keys).has(String(d.signName || '').trim());
+      if (sg && (udIsBlank(d.signName) || isKnown)) Object.assign(out, udTplSign(keys, sg));
+      else if (!sg && isKnown) ['signRank', 'signName', 'signPos'].forEach(k => { if (keys.has(k)) out[k] = ''; });
+    }
+    return out;
+  }
+  function udTplSign(keys, p) {
+    const out = {};
+    if (keys.has('signRank')) { out.signRank = p.rank || ''; out.signName = p.name || ''; } else out.signName = udRankName(p);
+    if (keys.has('signPos')) out.signPos = p.position || '';
+    return out;
+  }
+  function tplApplyUnit(u, part, val) {
+    const T = Conv.tpl;
+    if (!T || (!u && !part)) return;
+    const t = dtFind(T.id);
+    const keys = new Set((t.fields || []).filter(f => f.type !== 'list').map(f => f.k));
+    const set = part === 'sign' ? udTplSign(keys, val) : part === 'to' ? (keys.has('to') ? { to: val } : {}) : udTplValues(u, t, T.data, false);
+    const changed = Object.keys(set).filter(k => T.data[k] !== set[k]);
+    changed.forEach(k => { T.data[k] = set[k]; });
+    if (!changed.length) {
+      if (part) return rbToast('info', part === 'to' && !keys.has('to') ? 'แบบนี้ไม่มีช่อง "เรียน"' : 'ค่าเดิมตรงกันแล้ว');
+      return rbToast('info', Object.keys(udTplRaw(u, t)).length ? 'หัวหนังสือเป็นของ ' + udShort(u) + ' อยู่แล้ว' : 'แบบนี้ไม่มีช่องหัวหนังสือที่เติมจากหน่วยงานได้');
+    }
+    Conv.tplDirty = true;
+    renderConverter();
+    rbToast('success', (part === 'sign' ? 'ใส่ผู้ลงนามแล้ว' : part === 'to' ? 'ใส่ "เรียน" แล้ว' : 'เติมจาก ' + udShort(u) + ' แล้ว ' + changed.length + ' ช่อง') + ' · Ctrl+Z ย้อนได้');
+  }
+  // เปิดแม่แบบใหม่ (ไม่มีข้อมูลเดิม): เติมหัวหนังสือจากหน่วยงานที่จำไว้ เฉพาะช่องที่ว่าง
+  function udFreshTpl(id, data) {
+    const u = udCurrent();
+    const t = dtFind(id);
+    if (!u || !t || !udHasDoc(u)) return data;
+    Object.assign(data, udTplValues(u, t, data, true));
+    return data;
+  }
+
+  /* ---------- เติมลงตัวแก้บันทึกข้อความ / หนังสือภายนอก ---------- */
+  // ท้ายบันทึกข้อความ: คงบรรทัด "จึงเรียน..." แล้วแทนส่วนลงชื่อ (ยศ / (ชื่อ) / ตำแหน่ง)
+  function udMemoClosing(closing, p) {
+    const lines = String(closing || '').split('\n');
+    const nameAt = lines.findIndex(x => /^\s*\((?!ลงชื่อ).+\)\s*$/.test(x));
+    let keepTo = lines.length;
+    if (nameAt !== -1) {
+      keepTo = nameAt;
+      const prev = String(lines[nameAt - 1] || '').trim();
+      if (nameAt > 0 && prev && prev.length <= 30 && !/^จึง/.test(prev)) keepTo = nameAt - 1;
+    }
+    const keep = lines.slice(0, keepTo);
+    while (keep.length && !keep[keep.length - 1].trim()) keep.pop();
+    const sign = [p.rank || '', '(' + (p.name || '') + ')'].concat(String(p.position || '').split('\n'));
+    if (!p.rank) sign.shift();
+    return keep.concat(sign).join('\n');
+  }
+  function udMemoHasSigner(closing) { return /^\s*\((?!ลงชื่อ)[^)]*[ก-๙A-Za-z][^)]*\)\s*$/m.test(String(closing || '')); }
+  function udMemoSignerName(closing) { const m = String(closing || '').match(/^\s*\((?!ลงชื่อ)([^)]*)\)\s*$/m); return m ? m[1].trim() : ''; }
+  // ผู้ลงนามในเอกสารยังเป็นคนจากสายบังคับบัญชา/รายชื่อเจ้าหน้าที่ (ไม่ใช่ชื่อที่พิมพ์เอง) → เปลี่ยนตามหน่วยงานได้
+  function udIsKnownPerson(name) { const n = String(name || '').trim(); return !!n && udPeople().some(p => n === String(p.name || '').trim() || n === udRankName(p)); }
+  const UD_BLANK_SIGNER = { rank: '', name: '[ชื่อ-นามสกุล]', position: '[ตำแหน่ง]' };
+  function convApplyUnit(u, part, val) {
+    if (!u && !part) return;
+    let n = 0;
+    const setv = (o, k, v) => { if (v != null && o[k] !== v) { o[k] = v; n++; } };
+    const known = (get, cur) => udUnits().some(x => get(x) && get(x) === cur);
+    if (Conv.type === 'internal' && Conv.doc) {
+      const d = Conv.doc;
+      const h = d.header = d.header || {};
+      if (part === 'sign') setv(d, 'closing', udMemoClosing(d.closing, val));
+      else if (part === 'to') setv(h, 'to', val);
+      else {
+        setv(h, 'department', udDeptLine(u));
+        if (udNoIsBlank(h.docNumber) || known(udMemoNo, h.docNumber)) setv(h, 'docNumber', udMemoNo(u));
+        if (udIsBlank(h.to) || udKnownTo().has(h.to)) setv(h, 'to', udDefaultTo(u) || (udIsBlank(h.to) ? h.to : ''));
+        const sg = udDefaultSigner(u);
+        const signer = udMemoSignerName(d.closing);
+        if (!udMemoHasSigner(d.closing) || udIsKnownPerson(signer)) {
+          if (sg) setv(d, 'closing', udMemoClosing(d.closing, sg));
+          else if (udIsKnownPerson(signer)) setv(d, 'closing', udMemoClosing(d.closing, UD_BLANK_SIGNER));
+        }
+      }
+    } else if (Conv.type === 'external' && Conv.ext) {
+      const x = Conv.ext;
+      if (part === 'sign') { setv(x, 'signName', udRankName(val)); setv(x, 'signPos', val.position || ''); }
+      else if (part === 'to') setv(x, 'to', val);
+      else {
+        setv(x, 'office', udOffice(u));
+        if (udNoIsBlank(x.no) || known(y => y.docPrefix || '', x.no)) setv(x, 'no', u.docPrefix || 'ตช ');
+        setv(x, 'owner', udOwner(u));
+        const sg = udDefaultSigner(u);
+        if (udIsBlank(x.signName) || udIsKnownPerson(x.signName)) {
+          if (sg) { setv(x, 'signName', udRankName(sg)); setv(x, 'signPos', sg.position || ''); }
+          else if (udIsKnownPerson(x.signName)) { setv(x, 'signName', ''); setv(x, 'signPos', ''); }
+        }
+      }
+    } else return;
+    if (!n) return rbToast('info', part ? 'ค่าเดิมตรงกันแล้ว' : 'หัวหนังสือเป็นของ ' + udShort(u) + ' อยู่แล้ว');
+    renderConverter();
+    rbToast('success', (part === 'sign' ? 'ใส่ผู้ลงนามแล้ว' : part === 'to' ? 'ใส่ "เรียน" แล้ว' : 'เติมหัวหนังสือจาก ' + udShort(u) + ' แล้ว') + ' · Ctrl+Z ย้อนได้');
+  }
+  // ร่างใหม่ (convNew): หน่วยงานที่มีข้อมูลเอกสาร → ส่วนราชการ/โทร. ใช้ของหน่วยงานที่เลือก (แทนค่าที่จำไว้ในเครื่อง) · ส่วนอื่นเติมเฉพาะที่ยังว่าง/เป็นค่าเริ่มต้น
+  function udFreshConv() {
+    const u = udCurrent();
+    if (!u || !udHasDoc(u)) return false;
+    const x = Conv.ext;
+    const h = Conv.doc && Conv.doc.header;
+    const sg = udDefaultSigner(u);
+    if (sg && Conv.doc && !udMemoHasSigner(Conv.doc.closing)) Conv.doc.closing = udMemoClosing(Conv.doc.closing, sg);
+    if (sg && x && udIsBlank(x.signName)) { x.signName = udRankName(sg); x.signPos = sg.position || ''; }
+    if (x) {
+      if (!String(x.office || '').trim() || /\(ที่ตั้ง/.test(x.office || '')) x.office = udOffice(u);
+      if (u.docPrefix && udNoIsBlank(x.no)) x.no = u.docPrefix;
+      if (!String(x.owner || '').trim() || /โทร\.\s*(\n|$)/.test(x.owner || '')) x.owner = udOwner(u);
+    }
+    if (h) {
+      h.department = udDeptLine(u);
+      if (u.docPrefix && udNoIsBlank(h.docNumber)) h.docNumber = udMemoNo(u);
+      if (udIsBlank(h.to) && udDefaultTo(u)) h.to = udDefaultTo(u);
+    }
+    return true;
+  }
+
+  // คลังแบบฟอร์ม: ปุ่มเลือกหน่วยงานของเอกสารด้านบน (แบบที่เปิดใหม่จะเติมหัวหนังสือจากหน่วยงานนี้)
+  function udLibraryPicker() {
+    udLoad().then(udRefreshLabels);
+    const cur = udCurrent();
+    const dd = rbMenu({ icon: 'fa-building-shield', label: cur ? udShort(cur) : 'เลือกหน่วยงาน', title: 'หน่วยงานของเอกสาร — แบบฟอร์มที่เปิดจะเติมส่วนราชการ โทร. ที่ เรียน ผู้ลงนาม จากหน่วยงานนี้ (ช่องที่ว่าง)',
+      menu: () => udUnitMenu(u => rbToast('success', 'เอกสารที่สร้างต่อจากนี้ใช้หัวหนังสือของ ' + udShort(u)), false) });
+    dd.classList.add('dtl-unit');
+    const lbl = dd.querySelector('.rb-lbl');
+    if (lbl) lbl.setAttribute('data-ud-label', '1');
+    return dd;
+  }
+</script>

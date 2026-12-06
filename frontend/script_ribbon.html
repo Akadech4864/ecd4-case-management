@@ -1,0 +1,529 @@
+<script>
+  /* ================= รอบ 73 ขั้น 2: แถบเมนูแบบ Word (Ribbon) =================
+     ใช้ใน "สร้าง / แปลงเอกสาร" (ตัวกรอกแม่แบบ · ตัวแก้บันทึกข้อความ · ตัวแก้หนังสือภายนอก) และร่างหนังสือของบริษัท (หน้าอื่นยังใช้ docBar เดิม)
+     docRibbon(o):
+       แถวชื่อเอกสาร : ← กลับ · ชนิดเอกสาร · ชื่อไฟล์ · สถานะบันทึก · ↶ ↷ · บันทึก · Word
+       แถวแท็บ       : ไฟล์ | หน้าแรก | แทรก | ข้อมูลเรื่อง | ตรวจทาน | มุมมอง | ผู้ช่วย AI (จำแท็บล่าสุดของผู้ใช้ในเครื่อง) · ย่อแถบเมนู (ดับเบิลคลิกแท็บก็ได้)
+       แผงคำสั่ง      : กลุ่มปุ่ม + ชื่อกลุ่มใต้ปุ่ม · ปุ่มไอคอนสีฟ้า (is-auto) = ระบบทำให้อัตโนมัติ · มือถือ: แท็บและปุ่มเลื่อนแนวนอน
+     o = { key, kind, back: { label, fn }, title: { value, onInput }, save, saveLabel, word, print, savedId: () => bool, autoSave,
+           hist: { owner, get, set, saved }, pe: { note } (หน้าแรก = แถบรูปแบบย่อหน้า + ลักษณะหัวข้อ), tabs: { file, home, insert, facts, review, view, ai } }
+       กลุ่ม = { label, items: [ปุ่ม] } · ปุ่ม = { icon, label, fn, title, auto, big, danger, disabled, on, menu: [[icon, label, fn, cls] | '-'], node }
+     ย้อนกลับ/ทำซ้ำ: ภาพข้อมูลเอกสาร (JSON) ทุกครั้งที่เปลี่ยน (ตรวจทุก 0.8 วินาที · สูงสุด 80 ขั้น) — ย้อนข้อมูลของเอกสาร ทั้งช่องกรอกและหน้ากระดาษ
+     ปุ่มลัดแบบ Word: Ctrl+S บันทึก · Ctrl+P พิมพ์/PDF · Ctrl+Z / Ctrl+Y ย้อนกลับ/ทำซ้ำ (ในช่องกรอกใช้ของช่องเอง) · Ctrl+B U L E R J · Tab / Shift+Tab ระดับหัวข้อ
+     ลักษณะหัวข้อ (หน้าแรก): ย่อหน้าปกติ · 1. · 1.1 · 1.1.1 · (1) → ใส่เลขให้และเรียงเลขทั้งเอกสารใหม่ (เลขเป็นข้อความในย่อหน้า ระยะเยื้องตาม numberedLayout เดิม)
+       ตัวแก้แต่ละแบบให้ root._peDoc = { items(): [{ node, text|null }], apply(texts, i, at), insert?(i), split?(i, at), table?(i), pageBreak?(i) } */
+  const RB_TABS = [['file', 'ไฟล์', 'fa-folder-open'], ['home', 'หน้าแรก', 'fa-house'], ['insert', 'แทรก', 'fa-square-plus'], ['facts', 'ข้อมูลเรื่อง', 'fa-id-card'],
+    ['review', 'ตรวจทาน', 'fa-spell-check'], ['view', 'มุมมอง', 'fa-eye'], ['ai', 'ผู้ช่วย AI', 'fa-wand-magic-sparkles']];
+  const RB_STYLES = [[0, 'ก', 'ปกติ'], [1, '1.', 'หัวข้อใหญ่'], [2, '1.1', 'หัวข้อย่อย'], [3, '1.1.1', 'ข้อย่อย'], [4, '(1)', 'ข้อย่อย']];
+  const RB = { el: null, o: null, parts: null, timer: 0, seq: 0, keys: new WeakMap(), hist: { key: 0, list: [], at: -1, saved: null, get: null, set: null, busy: false } };
+
+  function rbUser() { return (typeof currentUser !== 'undefined' && currentUser && currentUser.username) || ''; }
+  function rbGet(k) { try { return localStorage.getItem(k + ':' + rbUser()); } catch (e) { return null; } }
+  function rbSet(k, v) { try { localStorage.setItem(k + ':' + rbUser(), v); } catch (e) { /* ไม่มี storage */ } }
+
+  /* ---------- ปุ่ม / กลุ่ม ---------- */
+  function rbBtn(it) {
+    const b = el('button', 'rb-btn' + (it.big ? ' is-big' : '') + (it.auto ? ' is-auto' : '') + (it.danger ? ' is-danger' : '') + (it.on ? ' is-on' : '') + (it.iconOnly ? ' is-icon' : ''));
+    b.type = 'button';
+    const tip = it.title || it.label;
+    b.title = tip;
+    b.setAttribute('aria-label', tip);
+    if (it.on != null) b.setAttribute('aria-pressed', String(!!it.on));
+    b.append(el('i', 'fas ' + it.icon));
+    if (!it.iconOnly) b.append(el('span', 'rb-lbl', it.label));
+    if (it.disabled) b.disabled = true;
+    if (it.keepFocus) b.addEventListener('mousedown', e => e.preventDefault());   // คงเคอร์เซอร์ในย่อหน้า
+    if (it.fn) b.addEventListener('click', e => it.fn(e));
+    return b;
+  }
+  function rbMenu(it) {
+    const wrap = el('div', 'dropdown rb-dd');
+    const b = rbBtn(Object.assign({}, it, { fn: null }));
+    b.classList.add('dropdown-toggle');
+    b.setAttribute('data-bs-toggle', 'dropdown');
+    b.setAttribute('aria-expanded', 'false');
+    const menu = el('ul', 'dropdown-menu rb-menu');
+    // รอบ 73 ขั้น 3: menu เป็นฟังก์ชันได้ — สร้างรายการใหม่ทุกครั้งที่เปิด (เช่น รายชื่อหน่วยงานที่โหลดภายหลัง)
+    const fill = () => { menu.replaceChildren(); (typeof it.menu === 'function' ? it.menu() : it.menu).filter(Boolean).forEach(addItem); };
+    const addItem = m => {
+      const li = el('li');
+      if (m === '-') { li.append(el('hr', 'dropdown-divider')); menu.append(li); return; }
+      if (typeof m === 'string') { li.append(el('h6', 'dropdown-header', m)); menu.append(li); return; }
+      const [ic, label, fn, extra] = m;
+      const x = el('button', 'dropdown-item' + (/danger/.test(extra || '') ? ' text-danger' : '') + (/is-on/.test(extra || '') ? ' active' : ''));
+      x.type = 'button';
+      x.append(el('i', 'fas ' + ic + ' me-2'), document.createTextNode(label));
+      if (/disabled/.test(extra || '')) x.disabled = true;
+      x.addEventListener('mousedown', e => { if (it.keepFocus) e.preventDefault(); });
+      if (fn) x.addEventListener('click', fn);
+      li.append(x);
+      menu.append(li);
+    };
+    fill();
+    if (typeof it.menu === 'function') { b.addEventListener('show.bs.dropdown', fill); wrap._rbFill = fill; }
+    wrap.append(b, menu);
+    // แผงคำสั่งบนมือถือเลื่อนแนวนอน (overflow) — เมนูวางแบบ fixed จึงไม่ถูกตัด
+    if (window.bootstrap && bootstrap.Dropdown) bootstrap.Dropdown.getOrCreateInstance(b, { popperConfig: c => Object.assign({}, c, { strategy: 'fixed' }) });
+    return wrap;
+  }
+  function rbGroup(g) {
+    const box = el('div', 'rb-grp');
+    const items = el('div', 'rb-items');
+    g.items.filter(Boolean).forEach(it => items.append(it.node || (it.menu ? rbMenu(it) : rbBtn(it))));
+    box.append(items, el('div', 'rb-glabel', g.label));
+    return box;
+  }
+
+  /* ---------- แถบเมนู ---------- */
+  function docRibbon(o) {
+    // วาดแถบเมนูใหม่: คืนตัวจัดการเมนู Bootstrap ของแถบเดิม (ไม่งั้นค้างในหน่วยความจำทุกครั้งที่พิมพ์/วาดใหม่)
+    if (RB.el && window.bootstrap && bootstrap.Dropdown) RB.el.querySelectorAll('[data-bs-toggle="dropdown"]').forEach(x => { const i = bootstrap.Dropdown.getInstance(x); if (i) i.dispose(); });
+    RB.o = o;
+    const T = o.tabs || {};
+    const tabs = RB_TABS.filter(([k]) => (k === 'home' && o.pe) || (T[k] || []).length);
+    let cur = rbGet('rb_tab') || 'home';
+    if (!tabs.some(t => t[0] === cur)) cur = tabs[0][0];
+    const rb = el('div', 'rb');
+    rb.setAttribute('role', 'region');
+    rb.setAttribute('aria-label', 'แถบเมนูเอกสาร');
+
+    // ---- แถวชื่อเอกสาร ----
+    const top = el('div', 'rb-top');
+    if (o.back) { const b = rbBtn({ icon: 'fa-arrow-left', label: o.back.label, title: o.back.title || o.back.label, fn: o.back.fn }); b.classList.add('rb-back'); top.append(b); }
+    const nameBox = el('div', 'rb-namebox');
+    if (o.kind && o.kindMenu) { const k = rbMenu({ icon: o.kindIcon || 'fa-file-lines', label: o.kind, title: o.kindTitle || 'ชนิดเอกสาร — กดเพื่อแปลงเป็นชนิดอื่น', menu: o.kindMenu }); k.classList.add('rb-kind-dd'); nameBox.append(k); }
+    else if (o.kind) nameBox.append(el('span', 'rb-kind', o.kind));
+    const name = el('input', 'rb-name');
+    name.value = (o.title && o.title.value) || '';
+    name.maxLength = 120;
+    name.placeholder = 'ชื่อเอกสาร';
+    name.setAttribute('aria-label', 'ชื่อเอกสาร (ใช้ตั้งชื่อไฟล์ Word และในรายการเอกสารที่เคยทำ)');
+    name.title = 'ชื่อเอกสาร (ใช้ตั้งชื่อไฟล์ Word และในรายการเอกสารที่เคยทำ)';
+    if (o.title && o.title.onInput) name.addEventListener('input', () => o.title.onInput(name.value)); else name.readOnly = true;
+    const status = el('span', 'rb-status');
+    status.setAttribute('aria-live', 'polite');
+    nameBox.append(name, status);
+    const quick = el('div', 'rb-quick');
+    const undo = rbBtn({ icon: 'fa-rotate-left', label: 'ย้อนกลับ', title: 'ย้อนกลับ (Ctrl+Z)', fn: rbUndo, keepFocus: true, iconOnly: true });
+    const redo = rbBtn({ icon: 'fa-rotate-right', label: 'ทำซ้ำ', title: 'ทำซ้ำ (Ctrl+Y)', fn: rbRedo, keepFocus: true, iconOnly: true });
+    quick.append(undo, redo);
+    if (o.save) { const s = actionButton('btn-sm btn-primary fw-bold rb-save', 'fa-floppy-disk', o.saveLabel || 'บันทึก', o.save); s.title = 'บันทึก (Ctrl+S)'; quick.append(s); }
+    if (o.word) { const w = actionButton('btn-sm btn-outline-primary rb-word', 'fa-file-word', 'Word', o.word); w.title = 'ดาวน์โหลดไฟล์ Word (.docx)'; quick.append(w); }
+    top.append(nameBox, quick);
+
+    // ---- แถวแท็บ + แผงคำสั่ง ----
+    const bar = el('div', 'rb-tabs');
+    bar.setAttribute('role', 'tablist');
+    bar.setAttribute('aria-label', 'หมวดคำสั่ง');
+    const panel = el('div', 'rb-panel');
+    const panes = {};
+    const pick = (k, byUser) => {
+      cur = k;
+      rbSet('rb_tab', k);
+      bar.querySelectorAll('.rb-tab').forEach(b => { const on = b.dataset.tab === k; b.classList.toggle('is-on', on); b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; });
+      Object.keys(panes).forEach(x => { panes[x].hidden = x !== k; });
+      if (byUser && rb.classList.contains('is-min')) setMin(false);
+      rbSizeVar();
+      // มือถือ: แถวแท็บเลื่อนแนวนอน → เลื่อนให้เห็นแท็บที่เลือก
+      const on = bar.querySelector('.rb-tab.is-on');
+      if (on && bar.scrollWidth > bar.clientWidth) requestAnimationFrame(() => { const l = on.offsetLeft - bar.offsetLeft; if (l < bar.scrollLeft || l + on.offsetWidth > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = Math.max(0, l - 24); });
+    };
+    const setMin = v => {
+      rb.classList.toggle('is-min', v);
+      rbSet('rb_min', v ? '1' : '0');
+      min.querySelector('i').className = 'fas ' + (v ? 'fa-chevron-down' : 'fa-chevron-up');
+      min.title = v ? 'แสดงแถบเมนู' : 'ย่อแถบเมนู';
+      min.setAttribute('aria-label', min.title);
+      rbSizeVar();
+    };
+    tabs.forEach(([k, label, icon]) => {
+      const b = el('button', 'rb-tab' + (k === 'ai' ? ' is-ai' : ''));
+      b.type = 'button';
+      b.dataset.tab = k;
+      b.setAttribute('role', 'tab');
+      b.id = 'rbTab-' + k;
+      b.setAttribute('aria-controls', 'rbPane-' + k);
+      b.append(el('i', 'fas ' + icon), el('span', '', label));
+      b.addEventListener('click', () => pick(k, true));
+      b.addEventListener('dblclick', () => setMin(!rb.classList.contains('is-min')));
+      b.addEventListener('keydown', e => {
+        if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+        const list = [...bar.querySelectorAll('.rb-tab')];
+        const n = list[(list.indexOf(b) + (e.key === 'ArrowRight' ? 1 : -1) + list.length) % list.length];
+        e.preventDefault();
+        pick(n.dataset.tab, true);
+        n.focus();
+      });
+      bar.append(b);
+      const p = el('div', 'rb-pane');
+      p.id = 'rbPane-' + k;
+      p.dataset.tab = k;
+      p.setAttribute('role', 'tabpanel');
+      p.setAttribute('aria-labelledby', b.id);
+      panes[k] = p;
+      panel.append(p);
+    });
+    const min = rbBtn({ icon: 'fa-chevron-up', label: 'ย่อแถบเมนู', iconOnly: true, fn: () => setMin(!rb.classList.contains('is-min')) });
+    min.classList.add('rb-min');
+    bar.append(min);
+    if (o.pe && panes.home) {
+      const peb = peBar(o.pe.note, { ribbon: true, styles: o.pe.styles !== false });
+      rb.peBar = peb;
+      panes.home.append(peb);
+    }
+    Object.keys(panes).forEach(k => (T[k] || []).forEach(g => { if (g && (g.items || []).filter(Boolean).length) panes[k].append(rbGroup(g)); }));
+
+    rb.append(top, bar, panel);
+    RB.el = rb;
+    RB.parts = { undo: undo, redo: redo, status: status, name: name };
+    if (o.hist) rbHistBind(o.hist); else Object.assign(RB.hist, { get: null, set: null, list: [], at: -1, key: 0 });
+    pick(cur);
+    setMin(rbGet('rb_min') === '1');
+    clearInterval(RB.timer);
+    RB.timer = setInterval(rbTick, 800);
+    setTimeout(rbTick, 0);
+    return rb;
+  }
+  // ความสูงของแถบเมนูที่ติดด้านบน → ให้คอลัมน์หน้ากระดาษที่ติดด้านบนเลื่อนลงตาม (CSS --rb-h)
+  function rbSizeVar() {
+    requestAnimationFrame(() => {
+      const r = RB.el;
+      const sticky = r && r.isConnected && getComputedStyle(r).position === 'sticky';
+      document.documentElement.style.setProperty('--rb-h', (sticky ? r.offsetHeight : 0) + 'px');
+    });
+  }
+  window.addEventListener('resize', () => { if (RB.el && RB.el.isConnected) rbSizeVar(); });
+
+  // สถานะบันทึก + ปุ่มย้อนกลับ/ทำซ้ำ
+  function rbTick() {
+    if (!RB.el || !RB.el.isConnected) { clearInterval(RB.timer); RB.timer = 0; if (RB.el) document.documentElement.style.setProperty('--rb-h', '0px'); return; }
+    rbHistCheck();
+    const H = RB.hist;
+    const P = RB.parts;
+    P.undo.disabled = !H.get || H.at <= 0;
+    P.redo.disabled = !H.get || H.at >= H.list.length - 1;
+    const o = RB.o;
+    if (o.title && o.title.get && document.activeElement !== P.name) { const v = o.title.get(); if (P.name.value !== v) P.name.value = v; }
+    const saved = o.savedId ? !!o.savedId() : false;
+    let text = '';
+    let cls = '';
+    if (!o.save) text = '';
+    else if (!saved) { text = 'ยังไม่บันทึก'; cls = 'is-new'; }
+    else if (H.get && H.saved != null && H.list[H.at] !== H.saved) {
+      if (RB.saveErr) { text = '⚠ บันทึกอัตโนมัติไม่สำเร็จ — กดบันทึก'; cls = 'is-err'; P.status.title = RB.saveErr; }
+      else { text = o.autoSave ? 'กำลังบันทึกอัตโนมัติ…' : '● มีส่วนที่ยังไม่บันทึก'; cls = 'is-dirty'; }
+    }
+    else { text = '✓ บันทึกแล้ว'; cls = 'is-saved'; }
+    if (P.status.textContent !== text) P.status.textContent = text;
+    P.status.className = 'rb-status ' + cls;
+  }
+
+  /* ---------- ย้อนกลับ / ทำซ้ำ (ข้อมูลของเอกสาร) ---------- */
+  function rbHistBind(h) {
+    const H = RB.hist;
+    H.get = h.get;
+    H.set = h.set;
+    const key = RB.keys.get(h.owner);
+    if (key && key === H.key) return;   // วาดเอกสารเดิมใหม่ → คงประวัติไว้
+    H.key = ++RB.seq;
+    RB.keys.set(h.owner, H.key);
+    H.list = [rbSnap()];
+    H.at = 0;
+    H.saved = h.saved ? H.list[0] : null;
+    // หลังวาดเสร็จ ตัวแก้อาจจัดข้อมูลให้เป็นมาตรฐาน (เช่น บรรทัดลงชื่อ) → ใช้ค่านั้นเป็นจุดเริ่ม
+    const k = H.key;
+    setTimeout(() => { if (H.key === k && H.at === 0 && H.list.length === 1) { const s = rbSnap(); if (s != null) { H.list[0] = s; if (h.saved) H.saved = s; } } }, 120);
+  }
+  function rbSnap() { try { return RB.hist.get ? RB.hist.get() : null; } catch (e) { return null; } }
+  function rbHistCheck() {
+    const H = RB.hist;
+    if (!H.get || H.busy) return;
+    const s = rbSnap();
+    if (s == null || s === H.list[H.at]) return;
+    H.list = H.list.slice(0, H.at + 1);
+    H.list.push(s);
+    if (H.list.length > 80) H.list.shift();
+    H.at = H.list.length - 1;
+  }
+  function rbHistGo(d) {
+    const H = RB.hist;
+    rbHistCheck();
+    const to = H.at + d;
+    if (!H.set || to < 0 || to >= H.list.length) return;
+    H.at = to;
+    H.busy = true;
+    const key = H.key;
+    try { H.set(H.list[to]); } catch (e) { showError(e); } finally { H.busy = false; }
+    // หลังวาดใหม่ ข้อมูลที่ตัวแก้จัดให้เป็นมาตรฐานแล้วแทนภาพเดิม (ไม่นับเป็นการแก้ใหม่ — ทำซ้ำยังใช้ได้)
+    const fix = () => { if (H.key === key) { const s = rbSnap(); if (s != null) H.list[H.at] = s; } };
+    fix();
+    setTimeout(fix, 120);
+    rbTick();
+  }
+  function rbUndo() { rbHistGo(-1); }
+  function rbRedo() { rbHistGo(1); }
+  // ย้อนกลับแล้วข้อมูลเอกสารเป็นออบเจกต์ใหม่ → ผูกประวัติเดิมกับออบเจกต์ใหม่ (เรียกก่อนวาดใหม่)
+  function rbHistKeep(owner) { if (owner) RB.keys.set(owner, RB.hist.key); }
+  // snap = ภาพข้อมูลตอนเริ่มบันทึก (แก้ต่อระหว่างรอ server = ยังนับว่าไม่ได้บันทึก)
+  // บันทึกอัตโนมัติ (เงียบ) ไม่สำเร็จ: แสดงในสถานะของแถบเมนูจนกว่าจะบันทึกได้
+  function rbSaveFailed(msg) {
+    RB.saveErr = String(msg || 'บันทึกไม่สำเร็จ');
+    if (RB.el && RB.el.isConnected) rbTick();
+  }
+  function rbMarkSaved(snap) {
+    RB.saveErr = '';
+    if (RB.parts && RB.parts.status) RB.parts.status.title = '';
+    if (!RB.el || !RB.el.isConnected) return;
+    rbHistCheck();
+    RB.hist.saved = snap != null ? snap : RB.hist.list[RB.hist.at];
+    rbTick();
+  }
+
+  // ปุ่มลัดแบบ Word (ทำงานเมื่อแถบเมนูแสดงอยู่ และไม่มีกล่องข้อความเปิดอยู่)
+  document.addEventListener('keydown', e => {
+    if (!RB.el || !RB.el.isConnected || !RB.el.offsetParent || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+    if (document.querySelector('.swal2-container, .modal.show')) return;
+    const k = String(e.key).toLowerCase();
+    if (e.repeat) { if (k === 's' || k === 'p') e.preventDefault(); return; }   // กดค้าง = ไม่บันทึกซ้ำ
+    const inField = !!(e.target && e.target.closest && e.target.closest('input, textarea, select'));
+    if (k === 's' && !e.shiftKey) { e.preventDefault(); if (RB.o.save) RB.o.save(); return; }
+    if (k === 'p' && !e.shiftKey) { if (RB.o.print) { e.preventDefault(); RB.o.print(); } return; }
+    if (inField) return;
+    if (k === 'z' && !e.shiftKey) { e.preventDefault(); rbUndo(); return; }
+    if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); rbRedo(); }
+  }, true);
+
+  /* ---------- เลขหัวข้อ (ลักษณะหัวข้อ · Tab · Enter · เรียงเลขใหม่) ---------- */
+  // ข้อความย่อหน้า → { level 1-4, sty, thai, head, rest } หรือ null (ไม่มีเลขหัวข้อ)
+  function rbNum(t) {
+    const s = String(t == null ? '' : t);
+    let m = /^\s*\(\s*([0-9๐-๙]{1,3})\s*\)(?=\s|$)\s*/.exec(s);
+    if (m) return { level: 4, sty: '()', thai: /[๐-๙]/.test(m[1]), head: m[0], rest: s.slice(m[0].length) };
+    m = /^\s*([0-9๐-๙]{1,3})\)(?=\s|$)\s*/.exec(s);
+    if (m) return { level: 4, sty: ')', thai: /[๐-๙]/.test(m[1]), head: m[0], rest: s.slice(m[0].length) };
+    m = /^\s*([0-9๐-๙]{1,3}(?:\.[0-9๐-๙]{1,3}){0,2})(\.?)(?=\s|$)\s*/.exec(s);
+    if (!m) return null;
+    const parts = m[1].split('.').length;
+    if (parts === 1 && !m[2]) return null;
+    return { level: parts, sty: '.', thai: /[๐-๙]/.test(m[1]), head: m[0], rest: s.slice(m[0].length) };
+  }
+  function rbLevel(t) { const m = rbNum(t); return m ? m.level : 0; }
+  function rbThaiNum(s) { return String(s).replace(/[0-9]/g, x => String.fromCharCode(0x0E50 + Number(x))); }
+  function rbNumText(level, c, sty, thai) {
+    let s;
+    if (level === 4) s = sty === ')' ? c[4] + ')' : '(' + c[4] + ')';
+    else if (level === 1) s = c[1] + '.';
+    else s = c.slice(1, level + 1).map(x => Math.max(1, x)).join('.');
+    return thai ? rbThaiNum(s) : s;
+  }
+  // เรียงเลขทั้งเอกสาร (null = ตาราง/ขึ้นหน้าใหม่ ข้ามไป) · ข้อที่เลขถูกอยู่แล้วคงข้อความเดิม
+  function rbRenumber(texts) {
+    const c = [0, 0, 0, 0, 0];
+    return texts.map(t => {
+      if (t == null) return t;
+      const m = rbNum(t);
+      if (!m) return t;
+      c[m.level]++;
+      for (let k = m.level + 1; k <= 4; k++) c[k] = 0;
+      const num = rbNumText(m.level, c, m.sty, m.thai);
+      return num === m.head.trim() ? t : num + ' ' + m.rest;
+    });
+  }
+  function rbThaiDoc(texts) { return texts.some(t => { const m = t != null && rbNum(t); return m && m.thai; }); }
+  // ข้อความ + ระดับใหม่ (0 = ไม่มีเลข) — เลขจริงได้จาก rbRenumber
+  function rbWithLevel(t, level, thai) {
+    const m = rbNum(t);
+    const rest = m ? m.rest : String(t || '').replace(/^\s+/, '');
+    if (!level) return rest;
+    const p = ['', '1.', '1.1', '1.1.1', '(1)'][level];
+    return (thai ? rbThaiNum(p) : p) + ' ' + rest;
+  }
+  // ย่อหน้าที่เลือก → ตำแหน่งในเอกสารของตัวแก้ (root._peDoc)
+  function peDocOf(n) {
+    const root = n && (PE.root && PE.root.contains(n) ? PE.root : n.closest('[data-pe-root]'));
+    const D = root && root._peDoc;
+    if (!D) return null;
+    const items = D.items();
+    const i = items.findIndex(x => x.node === n);
+    return i < 0 || items[i].text == null ? null : { D: D, items: items, i: i, root: root };
+  }
+  // ตำแหน่งเคอร์เซอร์ (จำนวนตัวอักษรก่อนเคอร์เซอร์) ในย่อหน้า
+  function rbCaret(n) {
+    const sel = getSelection();
+    if (!sel.rangeCount || !n.contains(sel.getRangeAt(0).startContainer)) return null;
+    const r = document.createRange();
+    r.selectNodeContents(n);
+    r.setEnd(sel.getRangeAt(0).startContainer, sel.getRangeAt(0).startOffset);
+    return r.toString().length;
+  }
+  function rbPlaceCaret(n, at) {
+    const walk = document.createTreeWalker(n, NodeFilter.SHOW_TEXT);
+    let left = at == null ? Infinity : at;
+    let last = null;
+    const r = document.createRange();
+    while (walk.nextNode()) {
+      last = walk.currentNode;
+      if (left <= last.data.length) { r.setStart(last, left); r.collapse(true); break; }
+      left -= last.data.length;
+    }
+    if (r.collapsed === false || !r.startContainer || r.startContainer === document) { if (last) { r.setStart(last, last.data.length); r.collapse(true); } else { r.selectNodeContents(n); r.collapse(false); } }
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+  // หลังวาดใหม่: กลับไปที่ย่อหน้าที่ i ของตัวแก้ แล้ววางเคอร์เซอร์
+  function rbFocusAt(root, i, at) {
+    setTimeout(() => {
+      const D = root && root.isConnected && root._peDoc;
+      const it = D && D.items()[i];
+      if (!it || !it.node) return;
+      it.node.focus({ preventScroll: true });
+      rbPlaceCaret(it.node, at);
+      peSelect(it.node, root);
+      const r = it.node.getBoundingClientRect();
+      if (r.top < 80 || r.bottom > window.innerHeight - 20) it.node.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }, 0);
+  }
+  // ลักษณะหัวข้อ: ใส่/เปลี่ยน/เอาเลขออก แล้วเรียงเลขทั้งเอกสาร (คงตำแหน่งเคอร์เซอร์ในข้อความ)
+  function peStyle(level) {
+    const n = peCur();
+    const x = n && peDocOf(n);
+    if (!x) return Swal.fire({ toast: true, position: 'top', icon: 'info', timer: 2200, showConfirmButton: false, title: 'คลิกย่อหน้าในเนื้อหาก่อน แล้วเลือกลักษณะหัวข้อ' });
+    const texts = x.items.map(it => it.text);
+    const old = rbNum(texts[x.i]);
+    const caret = rbCaret(n);
+    const restAt = caret == null ? null : Math.max(0, caret - (old ? old.head.length : 0));
+    texts[x.i] = rbWithLevel(texts[x.i], level, rbThaiDoc(texts));
+    const out = rbRenumber(texts);
+    const now = rbNum(out[x.i]);
+    x.D.apply(out, x.i, restAt == null ? null : restAt + (now ? now.head.length : 0));
+  }
+  // Tab / Shift+Tab ในย่อหน้าที่มีเลข = ลด/เพิ่มระดับหัวข้อ (คืน false = ไม่มีเลข ใช้การเยื้องเดิม)
+  function peTabLevel(n, dir) {
+    const x = peDocOf(n);
+    const m = x && rbNum(x.items[x.i].text);
+    if (!m) return false;
+    const lv = Math.max(1, Math.min(4, m.level + dir));
+    if (lv !== m.level) peStyle(lv);
+    return true;
+  }
+  // เรียงเลขข้อใหม่ทั้งเอกสาร (ปุ่มสีฟ้า)
+  function peRenumberAll(root) {
+    const n = peCur();
+    const x = n ? peDocOf(n) : null;
+    const R = x ? x.root : root;
+    const D = R && R._peDoc;
+    if (!D) return Swal.fire({ toast: true, position: 'top', icon: 'info', timer: 2200, showConfirmButton: false, title: 'คลิกย่อหน้าในเนื้อหาก่อน' });
+    const items = D.items();
+    const texts = items.map(it => it.text);
+    const out = rbRenumber(texts);
+    const changed = out.filter((t, i) => t !== texts[i]).length;
+    if (!changed) return Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: 'เลขข้อเรียงถูกต้องแล้ว' });
+    D.apply(out, x ? x.i : 0, null);
+    Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: 'เรียงเลขข้อใหม่แล้ว ' + changed + ' ย่อหน้า' });
+  }
+  // Enter ในตัวแก้บันทึกข้อความ/หนังสือภายนอก: แยกย่อหน้าที่เคอร์เซอร์ · ท้ายข้อที่มีเลข = ข้อถัดไประดับเดียวกัน · ข้อว่าง = เอาเลขออก (เหมือน Word)
+  function rbSplitText(texts, i, at) {
+    const t = texts[i] || '';
+    const m = rbNum(t);
+    if (m && !m.rest.trim()) { const out = texts.slice(); out[i] = ''; return { texts: rbRenumber(out), focus: i, at: 0 }; }
+    const a = at == null ? t.length : Math.max(0, Math.min(at, t.length));
+    let left;
+    let right;
+    if (m && a <= m.head.length) { left = rbWithLevel('', m.level, m.thai); right = t; }   // Enter หน้าข้อความของข้อ = แทรกข้อว่างไว้ด้านบน
+    else {
+      left = t.slice(0, a).replace(/\s+$/, '');
+      right = t.slice(a).replace(/^\s+/, '');
+      if (m) right = rbWithLevel(right, m.level, m.thai);   // ส่วนที่แยกออก = ข้อถัดไประดับเดียวกัน
+    }
+    const out = texts.slice(0, i).concat([left, right], texts.slice(i + 1));
+    const ren = m ? rbRenumber(out) : out;
+    const nm = m ? rbNum(ren[i + 1]) : null;
+    return { texts: ren, focus: i + 1, at: nm ? nm.head.length : 0 };
+  }
+  // ช่องว่างที่ยังต้องเติม ([...] หรือ จุด/เส้นประ) ถัดจากเคอร์เซอร์ → เลือกให้พิมพ์แทน
+  function rbNextBlank(scope) {
+    const host = scope || document.querySelector('.app-page:not(.d-none) .rb-doc') || document;
+    const nodes = [...host.querySelectorAll('[data-pe], .cmd-ed')].filter(n => n.offsetParent && n.isContentEditable);
+    const re = /\[[^\[\]\n]{1,80}\]|\.{4,}|…{2,}/;
+    const cur = peCur();
+    let start = cur ? nodes.indexOf(cur) : -1;
+    const order = nodes.slice(start + 1).concat(nodes.slice(0, start + 1));
+    for (const n of order) {
+      const txt = n.textContent;
+      const m = re.exec(txt);
+      if (!m) continue;
+      n.focus({ preventScroll: true });
+      const walk = document.createTreeWalker(n, NodeFilter.SHOW_TEXT);
+      let pos = 0;
+      const r = document.createRange();
+      let a = null;
+      while (walk.nextNode()) {
+        const d = walk.currentNode;
+        if (!a && m.index < pos + d.data.length) { a = true; r.setStart(d, m.index - pos); }
+        if (a && m.index + m[0].length <= pos + d.data.length) { r.setEnd(d, m.index + m[0].length - pos); break; }
+        pos += d.data.length;
+      }
+      if (a) { const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); }
+      if (n._pe) peSelect(n);
+      n.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      return true;
+    }
+    Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2000, showConfirmButton: false, title: 'ไม่พบช่องว่างที่ต้องเติมบนหน้ากระดาษ' });
+    return false;
+  }
+  // แทรกข้อความที่เคอร์เซอร์ (ถ้อยคำมาตรฐาน · พิมพ์ด้วยเสียง)
+  function rbInsertText(text) {
+    const n = peCur();
+    const a = document.activeElement;
+    const target = a && a.isContentEditable ? a : n;
+    if (!target) return Swal.fire({ toast: true, position: 'top', icon: 'info', timer: 2200, showConfirmButton: false, title: 'คลิกตำแหน่งในหน้ากระดาษที่จะแทรกก่อน' });
+    if (document.activeElement !== target) { target.focus(); rbPlaceCaret(target, null); }
+    document.execCommand('insertText', false, text);
+  }
+  const RB_PHRASES = ['ด้วย', 'ตามที่', 'ในการนี้', 'ทั้งนี้', 'อนึ่ง', 'บัดนี้', 'จึงขอความอนุเคราะห์', 'จะเป็นพระคุณยิ่ง', 'จึงเรียนมาเพื่อโปรดทราบ'];
+  const RB_CLOSE_MEMO = ['จึงเรียนมาเพื่อโปรดทราบ', 'จึงเรียนมาเพื่อโปรดพิจารณา', 'จึงเรียนมาเพื่อโปรดพิจารณาอนุมัติ', 'จึงเรียนมาเพื่อโปรดทราบและพิจารณาสั่งการ', 'จึงเรียนมาเพื่อโปรดพิจารณา หากเห็นชอบโปรดอนุมัติ'];
+  const RB_CLOSE_LETTER = ['จึงเรียนมาเพื่อโปรดทราบ', 'จึงเรียนมาเพื่อโปรดพิจารณา', 'จึงเรียนมาเพื่อโปรดพิจารณาให้ความอนุเคราะห์', 'จึงเรียนมาเพื่อโปรดดำเนินการต่อไป'];
+
+  // พิมพ์ด้วยเสียง (Web Speech API ภาษาไทย) — แทรกข้อความที่เคอร์เซอร์ · ไม่บันทึกเสียงไว้ที่ใด
+  const RB_MIC = { rec: null };
+  function rbDictate(onText) {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) return Swal.fire({ icon: 'info', title: 'เบราว์เซอร์นี้พิมพ์ด้วยเสียงไม่ได้', text: 'ใช้ Chrome หรือ Edge (คอมพิวเตอร์/Android) หรือแป้นพิมพ์ไมค์ของโทรศัพท์แทน' });
+    if (RB_MIC.rec) { try { RB_MIC.rec.stop(); } catch (e) { /* หยุดแล้ว */ } RB_MIC.rec = null; return null; }
+    const rec = new SR();
+    rec.lang = 'th-TH';
+    rec.interimResults = false;
+    rec.continuous = true;
+    rec.onresult = e => { for (let k = e.resultIndex; k < e.results.length; k++) if (e.results[k].isFinal) (onText || rbInsertText)(e.results[k][0].transcript.trim() + ' '); };
+    rec.onerror = e => { if (e.error === 'not-allowed') Swal.fire({ icon: 'warning', title: 'ไม่ได้รับอนุญาตให้ใช้ไมโครโฟน', text: 'อนุญาตไมโครโฟนในเบราว์เซอร์ แล้วลองใหม่' }); };
+    rec.onend = () => { RB_MIC.rec = null; document.querySelectorAll('.rb-mic-on').forEach(b => b.classList.remove('rb-mic-on')); };
+    RB_MIC.rec = rec;
+    rec.start();
+    return rec;
+  }
+  function rbMicItem(label) {
+    return { icon: 'fa-microphone', label: label || 'พิมพ์ด้วยเสียง', title: 'พูดแล้วระบบพิมพ์ลงตำแหน่งเคอร์เซอร์ (กดอีกครั้งเพื่อหยุด)', keepFocus: true,
+      fn: e => { const b = e.currentTarget; if (rbDictate()) b.classList.add('rb-mic-on'); } };
+  }
+
+  // ซูมหน้ากระดาษ: 'fit' = พอดีความกว้าง (ค่าเริ่มต้น) หรือตัวเลข · จำไว้ต่อผู้ใช้
+  // มือถือ/จอแคบ: พอดีความกว้างเสมอ (ค่าซูมที่ตั้งบนจอคอมไม่ทำให้กระดาษล้นจอมือถือ)
+  function rbZoom() { const z = rbGet('rb_zoom'); return z && z !== 'fit' && window.innerWidth >= 768 ? Math.max(0.3, Math.min(2, Number(z) || 1)) : 'fit'; }
+  function rbZoomItems(after) {
+    const z = rbZoom();
+    return [['fa-left-right', 'พอดีความกว้าง', () => { rbSet('rb_zoom', 'fit'); after(); }, z === 'fit' ? 'is-on' : ''], '-',
+      ...[[1, '100%'], [0.9, '90%'], [0.75, '75%'], [0.6, '60%']].map(([v, t]) => ['fa-magnifying-glass', t, () => { rbSet('rb_zoom', String(v)); after(); }, z === v ? 'is-on' : ''])];
+  }
+  // ย่อ/ขยายหน้ากระดาษ (กล่อง box ที่มีหน้ากระดาษเป็นลูก) ให้พอดีความกว้างของ host
+  function rbFitBox(host, box) {
+    if (!host || !box) return;
+    box.style.zoom = '';
+    const z = rbZoom();
+    if (z !== 'fit') { box.style.zoom = String(z); return; }
+    const cs = getComputedStyle(host);
+    const avail = host.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+    const need = Math.max(0, ...[...box.children].filter(c => c.offsetParent || c.offsetWidth).map(c => c.offsetWidth));
+    if (avail > 0 && need > avail + 1) box.style.zoom = String(Math.max(0.3, Math.floor(avail / need * 1000) / 1000));
+  }
+</script>

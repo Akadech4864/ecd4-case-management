@@ -1,0 +1,456 @@
+<script>
+  /* ================= รอบ 73 ขั้น 5: ผู้ช่วยทำเอกสาร (แชต) =================
+     เปิดจาก: ปุ่มลอย "ผู้ช่วย" ในหน้า สร้าง / แปลงเอกสาร · แท็บ ผู้ช่วย AI › คุยกับผู้ช่วย
+     1) บอกว่าจะทำอะไร → ค้นในคลังก่อน (แบบฟอร์ม + ชุดเอกสาร · จับคำค้นแบบไทยไม่เว้นวรรค) → ไม่พบจึงให้ AI ช่วย (apiAiDraftTemplate)
+     2) เปิดแบบในตัวกรอกทันที แล้วถามช่องที่ยังว่างทีละช่อง (ปุ่มตอบด่วน: วันนี้ · ค่าจากหน่วยงาน · ผู้บังคับบัญชา · ข้าม · เว้นว่าง) · พูดแทนพิมพ์ได้
+     3) วางข้อความยาว / แนบ Word · PDF · ภาพ → ถอดข้อความ (apiConvertReadFile) → AI เติมทั้งฉบับหรือทั้งชุด (apiAiDraftTemplate / apiAiDraftSet)
+     กติกา: ผู้ช่วยไม่แต่งชื่อ เลขบัตร ทะเบียนรถ เลขบัญชี วันที่/เวลา จำนวนเงิน ที่อยู่ — ถามหรือเว้น [ ] · ตัวกันฝั่ง server ตัดค่าที่ไม่พบในข้อความ
+     · ช่องที่ AI เติมมีพื้นเหลือง · ไม่เก็บบทสนทนาไว้ในระบบ (หายเมื่อรีเฟรช) */
+  const DB = { el: null, log: null, quick: null, input: null, queue: [], ask: null, asked: 0, total: 0, pending: '', busy: false };
+  const DB_PH = 'พิมพ์สิ่งที่ต้องการ เช่น "ขอหมายค้น" หรือวางข้อเท็จจริง';
+
+  function dbIsBlank(v) { return Array.isArray(v) ? !v.length : !String(v == null ? '' : v).trim() || /^\[[^\]]*\]$/.test(String(v).trim()); }
+  function dbShort(t) { return String(t || '').replace(/\s*\(.*?\)\s*/g, ' ').trim(); }
+
+  /* ---------- หน้าต่างแชต ---------- */
+  function dbEnsure() {
+    if (DB.el) return DB.el;
+    const box = el('aside', 'db-panel');
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', 'ผู้ช่วยทำเอกสาร');
+    box.hidden = true;
+    const head = el('div', 'db-head');
+    const tt = el('div', 'db-title');
+    tt.append(el('i', 'fas fa-comments me-2'), el('b', '', 'ผู้ช่วยทำเอกสาร'), el('div', 'db-sub', 'ค้นจากคลังก่อน · AI ช่วยเมื่อจำเป็น · ไม่แต่งชื่อ/ตัวเลข'));
+    const clear = el('button', 'btn btn-sm btn-outline-secondary');
+    clear.type = 'button';
+    clear.title = 'เริ่มคุยใหม่';
+    clear.setAttribute('aria-label', 'เริ่มคุยใหม่');
+    clear.append(el('i', 'fas fa-rotate'));
+    clear.addEventListener('click', () => { DB.log.replaceChildren(); DB.queue = []; DB.ask = null; DB.pending = ''; dbGreet(); });
+    const x = el('button', 'btn-close');
+    x.type = 'button';
+    x.setAttribute('aria-label', 'ปิดผู้ช่วย');
+    x.addEventListener('click', dbClose);
+    head.append(tt, clear, x);
+    const log = el('div', 'db-log');
+    log.setAttribute('aria-live', 'polite');
+    const quick = el('div', 'db-quick');
+    quick.setAttribute('role', 'group');
+    quick.setAttribute('aria-label', 'คำตอบด่วน');
+    const form = el('form', 'db-compose');
+    const file = Object.assign(el('input', 'd-none'), { type: 'file', accept: '.docx,.pdf,image/*,.txt' });
+    file.addEventListener('change', () => { if (file.files[0]) dbAttach(file.files[0]); file.value = ''; });
+    const att = el('button', 'db-ic');
+    att.type = 'button';
+    att.title = 'แนบไฟล์ Word / PDF / ภาพ (ถอดข้อความแล้วให้ AI เติม)';
+    att.setAttribute('aria-label', att.title);
+    att.append(el('i', 'fas fa-paperclip'));
+    att.addEventListener('click', () => file.click());
+    const ta = el('textarea', 'db-input');
+    ta.rows = 1;
+    ta.maxLength = 30000;
+    ta.placeholder = DB_PH;
+    ta.dataset.voice = 'off';   // มีปุ่มไมค์ของแชตแล้ว (ไม่ให้ระบบเติมปุ่มไมค์ซ้ำในช่อง)
+    ta.setAttribute('aria-label', 'ข้อความถึงผู้ช่วย');
+    ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(160, ta.scrollHeight) + 'px'; });
+    ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
+    const mic = el('button', 'db-ic');
+    mic.type = 'button';
+    mic.title = 'พูดแทนพิมพ์ (กดอีกครั้งเพื่อหยุด)';
+    mic.setAttribute('aria-label', mic.title);
+    mic.append(el('i', 'fas fa-microphone'));
+    mic.addEventListener('click', () => {
+      if (typeof rbDictate !== 'function') return;
+      const rec = rbDictate(t => { ta.value = (ta.value + ' ' + t).replace(/^\s+/, ''); ta.dispatchEvent(new Event('input')); });
+      mic.classList.toggle('rb-mic-on', !!rec);
+    });
+    const send = el('button', 'db-send');
+    send.type = 'submit';
+    send.title = 'ส่ง (Enter)';
+    send.setAttribute('aria-label', 'ส่ง');
+    send.append(el('i', 'fas fa-paper-plane'));
+    form.addEventListener('submit', e => { e.preventDefault(); const v = ta.value.trim(); if (!v || DB.busy) return; ta.value = ''; ta.style.height = ''; dbHandle(v); });
+    form.append(file, att, ta, mic, send);
+    box.append(head, log, quick, form);
+    box.addEventListener('keydown', e => { if (e.key === 'Escape') dbClose(); });
+    document.body.append(box);
+    Object.assign(DB, { el: box, log: log, quick: quick, input: ta });
+    return box;
+  }
+  // แผงแชตเปลี่ยนความกว้างของหน้า → คำนวณหน้ากระดาษให้พอดีใหม่ · มือถือ: ยกแผงขึ้นเหนือแป้นพิมพ์ (visualViewport)
+  function dbRelayout() { window.dispatchEvent(new Event('resize')); }
+  function dbFitKeyboard() {
+    const vv = window.visualViewport;
+    if (!DB.el || DB.el.hidden || !vv) return;
+    if (window.innerWidth >= 768) { DB.el.style.bottom = ''; DB.el.style.removeProperty('--db-vh'); return; }
+    const kb = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+    DB.el.style.bottom = kb ? kb + 'px' : '';
+    DB.el.style.setProperty('--db-vh', Math.round(vv.height * (kb ? 0.96 : 0.86)) + 'px');
+  }
+  if (window.visualViewport) { window.visualViewport.addEventListener('resize', dbFitKeyboard); window.visualViewport.addEventListener('scroll', dbFitKeyboard); }
+  function dbOpen(text) {
+    const box = dbEnsure();
+    box.hidden = false;
+    document.body.classList.add('db-on');
+    dbRelayout();
+    dbFitKeyboard();
+    if (!DB.log.children.length) dbGreet();
+    setTimeout(() => DB.input.focus(), 30);
+    if (text) dbHandle(text);
+  }
+  function dbClose() { if (DB.el) DB.el.hidden = true; document.body.classList.remove('db-on'); dbRelayout(); const f = document.querySelector('.db-fab'); if (f) f.focus(); }
+
+  function dbScroll() { DB.log.scrollTop = DB.log.scrollHeight; }
+  function dbSay(text, cls) {
+    const m = el('div', 'db-msg is-bot' + (cls ? ' ' + cls : ''));
+    String(text).split('\n').forEach((line, i) => { if (i) m.append(el('br')); m.append(document.createTextNode(line)); });
+    DB.log.append(m);
+    dbScroll();
+    return m;
+  }
+  function dbUser(text) {
+    const m = el('div', 'db-msg is-me', text.length > 400 ? text.slice(0, 400) + '… (' + text.length + ' ตัวอักษร)' : text);
+    DB.log.append(m);
+    dbScroll();
+  }
+  // ปุ่มตอบด่วน: [{ label, fn, cls, icon }]
+  function dbQuick(list) {
+    DB.quick.replaceChildren(...(list || []).filter(Boolean).map(q => {
+      const b = el('button', 'db-chip' + (q.cls ? ' ' + q.cls : ''));
+      b.type = 'button';
+      if (q.icon) b.append(el('i', 'fas ' + q.icon + ' me-1'));
+      b.append(document.createTextNode(q.label));
+      b.title = q.title || q.label;
+      b.addEventListener('click', () => { if (DB.busy) return; if (q.echo !== false) dbUser(q.label); dbQuick([]); q.fn(); });
+      return b;
+    }));
+  }
+  async function dbWork(label, fn) {
+    DB.busy = true;
+    const m = dbSay(label + ' …', 'is-wait');
+    try { return await fn(); } finally { DB.busy = false; m.remove(); }
+  }
+
+  function dbGreet() {
+    const cur = dbTargetLabel();
+    dbSay('สวัสดีครับ อยากทำเอกสารอะไรครับ?\nพิมพ์สั้น ๆ เช่น "ขอหมายค้น" "หนังสือขอข้อมูลไอพี" "บันทึกยินยอมถอดข้อมูลโทรศัพท์" หรือวางข้อเท็จจริง/แนบไฟล์คำร้องก็ได้' +
+      (cur ? '\n\nตอนนี้เปิด "' + cur + '" อยู่ — ให้ช่วยกรอกต่อได้' : ''));
+    const q = [];
+    if (cur) q.push({ label: 'ถามช่องที่ยังว่างของฉบับนี้', icon: 'fa-list-check', fn: dbStartAsk }, { label: 'วางข้อเท็จจริงให้ AI เติม', icon: 'fa-paste', fn: dbAskPaste });
+    ['search', 'arrest', 'complaint', 'provider'].forEach(k => { const s = typeof dsFind === 'function' && dsFind(k); if (s) q.push({ label: 'ชุด' + s.title, icon: s.icon, fn: () => dbPickSet(s.key) }); });
+    q.push({ label: 'บันทึกข้อความเปล่า', icon: 'fa-file-lines', fn: () => { convFreshDoc('internal'); dbSay('เปิดบันทึกข้อความเปล่าแล้ว — พิมพ์บนหน้ากระดาษได้เลย หรือวางเรื่องราวให้ผมเรียบเรียง'); } });
+    dbQuick(q);
+  }
+
+  /* ---------- เอกสารที่เปิดอยู่ ---------- */
+  function dbTarget() {
+    const S = typeof dsActive === 'function' ? dsActive() : null;
+    if (S) return { type: 'set', S: S };
+    if (Conv.type === 'template' && Conv.tpl) return { type: 'tpl', id: Conv.tpl.id };
+    if (Conv.type === 'internal' && Conv.doc) return { type: 'memo' };
+    if (Conv.type === 'external' && Conv.ext) return { type: 'letter' };
+    return null;
+  }
+  function dbTargetLabel() {
+    const t = dbTarget();
+    if (!t) return '';
+    if (t.type === 'set') return t.S.title;
+    if (t.type === 'tpl') return dtFind(t.id).title;
+    return t.type === 'memo' ? 'บันทึกข้อความ' : 'หนังสือภายนอก';
+  }
+
+  /* ---------- ค้นคลังก่อน (คำไทยไม่เว้นวรรค: จับคำสำคัญของแบบที่อยู่ในข้อความ) ---------- */
+  function dbWords(text) {
+    return String(text || '').replace(/\(.*?\)/g, ' ').split(/[\s,·/]+/).map(w => w.toLowerCase().trim()).filter(w => w.length >= 3);
+  }
+  function dbScoreOf(hay, words) {
+    let s = 0;
+    words.forEach(w => { if (hay.indexOf(w.replace(/\s+/g, '')) !== -1) s += Math.min(w.length, 20); });
+    return s;
+  }
+  function dbFind(text) {
+    const hay = String(text || '').toLowerCase().replace(/\s+/g, '');
+    const qWords = dbWords(text);
+    const tpls = DT_TEMPLATES.filter(t => t.kind !== 'link').map(t => {
+      const own = dbWords([t.title, t.code, t.keywords].join(' '));
+      const back = [t.title, t.desc, t.keywords, t.code].join(' ').toLowerCase().replace(/\s+/g, '');
+      return { t: t, score: dbScoreOf(hay, own) + dbScoreOf(back, qWords) };
+    }).filter(x => x.score >= 4).sort((a, b) => b.score - a.score).slice(0, 5);
+    const sets = (typeof DS_SETS !== 'undefined' ? DS_SETS : []).map(s => {
+      const own = dbWords(s.title + ' ' + (s.key === 'provider' ? 'ไอพี ผู้ให้บริการ เครือข่าย' : '') + (s.key === 'tm' ? 'ตม. ต่างด้าว หนังสือเดินทาง พาสปอร์ต' : ''));
+      const back = (s.title + ' ' + s.desc).toLowerCase().replace(/\s+/g, '');
+      return { s: s, score: dbScoreOf(hay, own) * 1.5 + dbScoreOf(back, qWords) };
+    }).filter(x => x.score >= 6).sort((a, b) => b.score - a.score).slice(0, 3);
+    return { tpls: tpls, sets: sets };
+  }
+
+  /* ---------- รับข้อความ ---------- */
+  // คำถามที่ค้างยังใช้ได้ไหม (ผู้ใช้อาจออกจากแบบ/เปิดแบบอื่นไประหว่างถาม)
+  function dbAskValid(a) {
+    if (!a) return false;
+    if (a.memo) return Conv.type === 'internal' && !!Conv.doc;
+    if (Conv.type !== 'template' || !Conv.tpl) return false;
+    const S = typeof dsActive === 'function' && dsActive();
+    return S ? S.ids.indexOf(a.id) !== -1 : Conv.tpl.id === a.id;
+  }
+  function dbStopAsk() { DB.ask = null; DB.queue = []; DB.rest = []; if (DB.input) DB.input.placeholder = DB_PH; }
+  function dbHandle(text) {
+    dbUser(text);
+    dbQuick([]);
+    if (DB.ask && !dbAskValid(DB.ask)) { dbStopAsk(); dbSay('(เอกสารที่ถามอยู่ถูกปิดไปแล้ว — หยุดถามช่องเดิม)', 'is-wait'); }
+    if (DB.ask && (text.length >= 160 || text.split('\n').length >= 3)) {
+      // ข้อความยาวระหว่างถามทีละช่อง: น่าจะเป็นข้อเท็จจริงทั้งเรื่อง ไม่ใช่คำตอบช่องเดียว
+      const a = DB.ask;
+      dbSay('ข้อความนี้ยาว — ให้ AI ใช้ข้อความนี้เติมทุกช่องที่เกี่ยวข้อง หรือใส่ลงช่อง "' + dbLabel(a.f) + '" ทั้งหมด?');
+      return dbQuick([!a.memo ? { label: 'ให้ AI เติมทุกช่องจากข้อความนี้', icon: 'fa-wand-magic-sparkles', fn: () => { dbStopAsk(); dbFacts(text, ''); } } : null,
+        { label: 'ใส่ลงช่อง "' + dbLabel(a.f) + '"', icon: 'fa-i-cursor', fn: () => dbAnswer(text) }]);
+    }
+    if (DB.ask) return dbAnswer(text);
+    if (text.length >= 160 || text.split('\n').length >= 4) return dbFacts(text, '');
+    if (/^(ถาม|ช่วยกรอก|กรอกต่อ|ถามทีละช่อง)/.test(text) && dbTarget()) return dbStartAsk();
+    return dbSearch(text);
+  }
+  function dbSearch(q) {
+    const r = dbFind(q);
+    if (!r.tpls.length && !r.sets.length) {
+      dbSay('ไม่พบแบบในคลังที่ตรงกับ "' + q + '" — ให้ AI ช่วยร่างจากคำสั่งนี้ไหมครับ? (AI เลือกแบบในคลังให้ ถ้าไม่มีจะเรียบเรียงเป็นบันทึกข้อความ)');
+      return dbQuick([{ label: 'ให้ AI ร่างจากคำสั่งนี้', icon: 'fa-wand-magic-sparkles', fn: () => dbAiDraft(q) },
+        { label: 'ดูคลังแบบฟอร์มทั้งหมด', icon: 'fa-table-cells-large', fn: () => { convShowEntry('library'); dbSay('เปิดคลังแบบฟอร์มให้แล้ว (ด้านซ้าย) — เลือกแบบแล้วกลับมาคุยต่อได้'); } },
+        { label: 'พิมพ์ใหม่', icon: 'fa-keyboard', echo: false, fn: () => DB.input.focus() }]);
+    }
+    dbSay('พบในคลัง' + (r.sets.length ? ' (ชุดเอกสาร = หลายฉบับ กรอกครั้งเดียว)' : '') + ' — เลือกได้เลยครับ');
+    dbQuick(r.sets.map(x => ({ label: 'ชุด' + x.s.title + ' (' + x.s.ids.length + ' ฉบับ)', icon: 'fa-layer-group', cls: 'is-set', fn: () => dbPickSet(x.s.key) }))
+      .concat(r.tpls.map(x => ({ label: dbShort(x.t.title), icon: 'fa-file-lines', title: x.t.title, fn: () => dbPickTpl(x.t.id) })))
+      .concat([{ label: 'ไม่ใช่ — ให้ AI เลือก', icon: 'fa-wand-magic-sparkles', fn: () => dbAiDraft(q) }]));
+  }
+  async function dbAiDraft(q) {
+    await dbWork('AI กำลังเลือกแบบและร่าง', () => convAiRun(q, '', { polish: true, purpose: '' }));
+    const t = dbTarget();
+    if (!t) return dbSay('ยังเปิดเอกสารไม่ได้ — ลองพิมพ์ใหม่ หรือเลือกจากคลัง');
+    dbAfterOpen('AI ร่าง "' + dbTargetLabel() + '" แล้ว (ช่องพื้นเหลือง = AI เติม ตรวจก่อนใช้)');
+  }
+  function dbStay() {
+    dbSay('คงเอกสารเดิมไว้ครับ');
+    dbQuick([dbTarget() ? { label: 'ถามช่องที่ยังว่างของฉบับนี้', icon: 'fa-list-check', fn: dbStartAsk } : null, { label: 'ทำเอกสารอื่น', icon: 'fa-plus', fn: dbGreet }]);
+  }
+  async function dbPickTpl(id) {
+    if (!(await convConfirmLeave('เปิด "' + dtFind(id).title + '" หรือไม่?'))) return dbStay();
+    tplOpen(id);
+    dbAfterOpen('เปิด "' + dtFind(id).title + '" แล้ว');
+  }
+  async function dbPickSet(key) {
+    await dsStart(key);
+    if (!dsActive() || dsActive().key !== key) return dbStay();
+    dbAfterOpen('เริ่ม' + dsActive().title + ' ' + dsActive().ids.length + ' ฉบับแล้ว (ช่อง 🔗 ใช้ร่วมทั้งชุด)');
+  }
+  function dbAfterOpen(msg) {
+    if (DB.pending) { const text = DB.pending; DB.pending = ''; dbSay(msg + ' — ใช้ข้อความที่ให้มาเติมต่อเลย'); return dbFacts(text, '', true); }
+    const n = dbBuildQueue().length;
+    dbSay(msg + (n ? '\nยังว่าง ' + n + ' ช่อง — มีข้อเท็จจริงเรื่องนี้ไหมครับ? วางข้อความหรือแนบไฟล์ให้ AI เติม หรือให้ผมถามทีละช่อง' : '\nกรอกครบแล้ว — ตรวจหน้ากระดาษแล้วดาวน์โหลดได้เลย'));
+    dbQuick([n ? { label: 'ถามทีละช่อง (' + n + ')', icon: 'fa-list-check', fn: dbStartAsk } : null, { label: 'วางข้อเท็จจริง', icon: 'fa-paste', fn: dbAskPaste },
+      { label: 'แนบไฟล์', icon: 'fa-paperclip', echo: false, fn: () => DB.el.querySelector('input[type=file]').click() }, dbDoneChip()]);
+  }
+  function dbDoneChip() {
+    return { label: 'เสร็จแล้ว', icon: 'fa-check', fn: () => {
+      const S = typeof dsActive === 'function' && dsActive();
+      dbSay('เรียบร้อยครับ — ' + (S ? 'กด "ดาวน์โหลดทั้งชุด (.zip)" ที่แถบชุดเอกสาร หรือ Word ทีละฉบับ' : 'กด "Word" มุมขวาบน หรือ ไฟล์ › PDF / พิมพ์') + ' · ตรวจชื่อ ตัวเลข และข้อเท็จจริงทุกช่องก่อนใช้จริง');
+      dbQuick([S ? { label: 'ดาวน์โหลดทั้งชุด (.zip)', icon: 'fa-file-zipper', fn: dsDownloadAll } : { label: 'ดาวน์โหลด Word', icon: 'fa-file-word', fn: () => { if (Conv.type === 'template') tplDownload(); else if (RB.o && RB.o.word) RB.o.word(); } },
+        { label: 'ทำเอกสารอื่น', icon: 'fa-plus', fn: dbGreet }]);
+    } };
+  }
+  function dbAskPaste() {
+    dbSay('วางข้อเท็จจริงลงช่องพิมพ์ด้านล่างแล้วกดส่ง (คำร้อง รายงาน ข้อความแชท ฯลฯ) — AI จะเติมเฉพาะสิ่งที่มีในข้อความ ช่องที่ไม่มีข้อมูลจะเว้นไว้');
+    DB.input.focus();
+  }
+
+  /* ---------- ข้อความยาว / ไฟล์ → AI เติม ---------- */
+  async function dbAttach(f) {
+    if (f.size > 10 * 1024 * 1024) return dbSay('ไฟล์ใหญ่เกิน 10 MB ครับ');
+    dbUser('📎 ' + f.name);
+    let text = '';
+    if (/\.txt$/i.test(f.name)) text = await f.text();
+    else {
+      const mime = f.type || mimeFromName(f.name);
+      if (!/wordprocessingml|pdf|^image\//.test(mime)) return dbSay('รองรับ Word (.docx) PDF ภาพ และ .txt ครับ');
+      const res = await dbWork('กำลังอ่านไฟล์', async () => callApi('apiConvertReadFile', { fileName: f.name, mimeType: mime, base64: await readFileBase64(f) }));
+      if (!res || !res.success) return dbSay('อ่านไฟล์ไม่สำเร็จ: ' + ((res && res.message) || ''));
+      text = String(res.text || '');
+      if (res.method === 'AI') dbSay('ถอดข้อความจาก PDF/ภาพด้วย AI แล้ว — ตรวจชื่อและตัวเลขกับต้นฉบับด้วยครับ');
+    }
+    if (!text.trim()) return dbSay('ไม่พบข้อความในไฟล์นี้');
+    dbFacts(text.slice(0, 30000), f.name);
+  }
+  async function dbFacts(text, fileName, auto) {
+    const t = dbTarget();
+    if (!t || t.type === 'memo' || t.type === 'letter') {
+      // ยังไม่ได้เปิดแบบ: หาแบบ/ชุดที่ตรงกับข้อความก่อน (คลังก่อน AI)
+      DB.pending = text;
+      const r = dbFind(text);
+      dbSay((fileName ? 'อ่าน "' + fileName + '" แล้ว' : 'รับข้อความแล้ว') + ' — จะใช้ทำเอกสารอะไรครับ?' + (r.sets.length || r.tpls.length ? ' (ที่น่าจะตรง)' : ''));
+      return dbQuick(r.sets.map(x => ({ label: 'ชุด' + x.s.title, icon: 'fa-layer-group', cls: 'is-set', fn: () => dbPickSet(x.s.key) }))
+        .concat(r.tpls.slice(0, 4).map(x => ({ label: dbShort(x.t.title), icon: 'fa-file-lines', title: x.t.title, fn: () => dbPickTpl(x.t.id) })))
+        .concat([{ label: 'ให้ AI เลือกแบบและร่าง', icon: 'fa-wand-magic-sparkles', fn: () => { const s = DB.pending; DB.pending = ''; dbAiDraft(s); } },
+          t && t.type === 'memo' ? { label: 'เรียบเรียงลงบันทึกข้อความนี้', icon: 'fa-file-lines', fn: () => { const s = DB.pending; DB.pending = ''; dbWork('AI กำลังเรียบเรียง', () => convAiMemo(s, { polish: true }, '')); } } : null,
+          { label: 'ดูคลังทั้งหมด', icon: 'fa-table-cells-large', fn: () => { convShowEntry('library'); dbSay('เลือกแบบจากคลัง แล้วพิมพ์ "กรอกต่อ" ในแชต — ผมจะใช้ข้อความที่ให้ไว้เติมให้'); } }]));
+    }
+    if (t.type === 'set') {
+      const res = await dbWork('AI กำลังเติมทั้งชุด', () => dsAiFill(text));
+      return dbReport(res);
+    }
+    const T = Conv.tpl;
+    const res = await dbWork('AI กำลังเติม "' + dbShort(dtFind(T.id).title) + '"', () => callApi('apiAiDraftTemplate', { id: T.id, sourceText: text, data: T.data }));
+    if (!res || !res.success) return dbSay('AI เติมไม่สำเร็จ: ' + ((res && res.message) || 'ลองใหม่อีกครั้ง'));
+    T.data = res.data;
+    T.ai = (res.aiKeys || []).slice();
+    Conv.note = docAiNote(res);
+    Conv.tplDirty = true;
+    renderConverter();
+    dbReport(res);
+  }
+  function dbReport(res) {
+    if (!res || !res.success) return dbSay('AI เติมไม่สำเร็จ: ' + ((res && res.message) || 'ลองใหม่อีกครั้ง'));
+    const n = Array.isArray(res.aiKeys) ? res.aiKeys.length : Object.keys(res.aiKeys || {}).reduce((a, k) => a + res.aiKeys[k].length, 0);
+    const cut = (res.notes || []).find(x => /ไม่ให้ AI แต่ง/.test(x));
+    const left = dbBuildQueue().length;
+    dbSay((res.method === 'AI' ? 'AI เติมให้ ' + n + ' ช่อง (พื้นเหลือง) ' : 'AI ใช้ไม่ได้ขณะนี้ ') + (cut ? '\n' + cut : '') + (left ? '\nยังว่าง ' + left + ' ช่อง' : '\nครบทุกช่องแล้ว') + '\nตรวจชื่อ ตัวเลข และข้อเท็จจริงทุกช่องก่อนใช้ครับ');
+    dbQuick([left ? { label: 'ถามช่องที่ยังว่าง (' + left + ')', icon: 'fa-list-check', fn: dbStartAsk } : null, dbDoneChip()]);
+  }
+
+  /* ---------- ถามทีละช่อง ---------- */
+  function dbFieldsOf(id, data) {
+    const t = dtFind(id);
+    const f = (t.fields || []).filter(x => x.type !== 'list' && !x.def && dbIsBlank(data[x.k]));
+    return f.filter(x => x.req).concat(f.filter(x => !x.req));
+  }
+  function dbBuildQueue() {
+    const t = dbTarget();
+    if (!t) return [];
+    if (t.type === 'tpl') return dbFieldsOf(t.id, Conv.tpl.data).map(f => ({ id: t.id, f: f }));
+    if (t.type === 'set') {
+      const S = t.S;
+      dsSync();
+      const L = dsShared(S);
+      const seen = {};
+      const out = [];
+      S.ids.forEach(id => dbFieldsOf(id, S.docs[id]).forEach(f => {
+        const g = L[id + '.' + f.k];
+        if (g) { if (seen[g]) return; seen[g] = true; }
+        out.push({ id: id, f: f, shared: g ? Object.keys(L).filter(n => L[n] === g).length : 0 });
+      }));
+      return out;
+    }
+    if (t.type === 'memo') {
+      const h = Conv.doc.header || {};
+      return [['subject', 'เรื่อง'], ['to', 'เรียน'], ['date', 'วันที่']].filter(([k]) => dbIsBlank(h[k])).map(([k, label]) => ({ memo: true, f: { k: k, label: label, type: k === 'date' ? 'date' : 'text' } }));
+    }
+    return [];
+  }
+  // ถามทีละรอบ: ช่องที่ต้องกรอก (*) ก่อน · รอบละไม่เกิน 10 ช่อง แล้วถามว่าจะถามต่อไหม (ไม่ให้ยาวเกิน)
+  const DB_BATCH = 10;
+  function dbStartAsk(list) {
+    const all = Array.isArray(list) ? list : dbBuildQueue();
+    const req = all.filter(x => x.f.req);
+    const first = (req.length ? req : all).slice(0, DB_BATCH);
+    DB.rest = all.filter(x => first.indexOf(x) === -1);
+    DB.queue = first;
+    DB.total = first.length;
+    DB.asked = 0;
+    if (!DB.queue.length) { dbSay('ไม่มีช่องที่ยังว่างครับ'); return dbQuick([dbDoneChip()]); }
+    if (!Array.isArray(list)) dbSay('จะถาม ' + (req.length ? 'ช่องที่ต้องกรอก (*) ' : '') + first.length + ' ช่องก่อน' + (DB.rest.length ? ' (ช่องอื่นอีก ' + DB.rest.length + ' ช่อง ถามต่อได้ภายหลัง)' : '') + ' — ไม่มีข้อมูลกด "ข้าม" ได้');
+    dbNext();
+  }
+  // ป้ายช่อง: ป้ายสั้นมาก (เช่น "ที่") เติมคำอธิบายจากตัวอย่างในช่อง
+  function dbLabel(f) {
+    const ph = String(f.ph || '').replace(/^\[|\]$/g, '').trim();
+    return f.label + (String(f.label).length <= 4 && ph && ph !== f.label ? ' (' + ph + ')' : '');
+  }
+  function dbResumeChip() { return { label: 'ถามต่อ', icon: 'fa-list-check', fn: () => dbStartAsk() }; }
+  function dbNext() {
+    DB.ask = DB.queue.shift() || null;
+    if (DB.input) DB.input.placeholder = DB_PH;
+    if (!DB.ask) {
+      const rest = (DB.rest || []).filter(x => dbAskValid(x) && dbIsBlank(x.memo ? (Conv.doc.header || {})[x.f.k] : (dsActive() ? dsActive().docs[x.id] : Conv.tpl.data)[x.f.k]));
+      if (rest.length) {
+        dbSay('ถามรอบนี้ครบแล้วครับ — ยังมีช่องอื่น (ไม่บังคับ) อีก ' + rest.length + ' ช่อง');
+        return dbQuick([{ label: 'ถามต่ออีก ' + rest.length + ' ช่อง', icon: 'fa-list-check', fn: () => dbStartAsk(rest) }, dbDoneChip()]);
+      }
+      dbSay('ถามครบแล้วครับ — ตรวจหน้ากระดาษ แล้วดาวน์โหลดได้เลย');
+      return dbQuick([dbDoneChip()]);
+    }
+    DB.asked++;
+    const a = DB.ask;
+    const S = typeof dsActive === 'function' && dsActive();
+    const where = a.memo ? '' : S ? ' — ' + (a.shared ? 'ใช้ร่วม ' + a.shared + ' ฉบับ' : dbShort(dtFind(a.id).title)) : '';
+    dbSay('(' + DB.asked + '/' + DB.total + ') ' + dbLabel(a.f) + (a.f.req ? ' *' : '') + where + (a.f.ph && !/^\[.*\]$/.test(a.f.ph) ? '\nเช่น ' + a.f.ph : ''), 'is-ask');
+    dbQuick(dbSuggest(a).concat([{ label: 'ข้าม (เว้นว่างไว้)', icon: 'fa-forward', cls: 'is-mute', title: 'ไม่มีข้อมูลตอนนี้ — เว้นช่องไว้กรอกเองภายหลัง (บนกระดาษเป็นช่องว่าง/เส้นประ)', fn: dbNext },
+      { label: 'หยุดถาม', icon: 'fa-stop', cls: 'is-mute', fn: () => { dbStopAsk(); dbSay('หยุดถามแล้วครับ — กด "ถามต่อ" เมื่อพร้อม'); dbQuick([dbResumeChip(), dbDoneChip()]); } }]));
+    DB.input.placeholder = 'พิมพ์คำตอบ: ' + a.f.label;
+    DB.input.focus();
+  }
+  // คำตอบด่วนตามชนิดช่อง (ค่าจากหน่วยงาน/สายบังคับบัญชาที่กรอกไว้ในระบบ ไม่ใช่ค่าที่แต่งขึ้น)
+  function dbSuggest(a) {
+    const k = a.f.k;
+    const out = [];
+    const pad = n => String(n).padStart(2, '0');
+    const now = new Date();
+    if (a.f.type === 'date' && typeof formThaiDate === 'function') {
+      const iso = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+      const v = formThaiDate(iso);
+      if (v) out.push({ label: 'วันนี้ (' + v + ')', icon: 'fa-calendar-day', echo: false, fn: () => dbAnswer(v) });
+    }
+    if (a.f.type === 'time') { const v = pad(now.getHours()) + '.' + pad(now.getMinutes()); out.push({ label: 'ตอนนี้ (' + v + ' น.)', icon: 'fa-clock', echo: false, fn: () => dbAnswer(v) }); }
+    const u = typeof udCurrent === 'function' ? udCurrent() : null;
+    if (u && !a.memo) {
+      const vals = udTplValues(u, dtFind(a.id), {}, false);
+      if (vals[k]) out.push({ label: 'จากหน่วยงาน: ' + String(vals[k]).split('\n')[0].slice(0, 40), icon: 'fa-building-shield', echo: false, fn: () => dbAnswer(vals[k]) });
+      const chain = udChain(u).filter(c => c.name || c.position);
+      if (/Pos$|position/i.test(k)) chain.slice(0, 4).forEach(c => c.position && out.push({ label: c.position, icon: 'fa-user-tie', echo: false, fn: () => dbAnswer(c.position) }));
+      else if (/Rank$/.test(k)) [...new Set(chain.map(c => c.rank).filter(Boolean))].slice(0, 4).forEach(r => out.push({ label: r, icon: 'fa-user-tie', echo: false, fn: () => dbAnswer(r) }));
+      else if (/^(sign|maker|issuer|recorder|chief|director|leader|officer|signer)/i.test(k) && /Name$|^recorder$|^chief$|^director$|^leader$|^officer\d$/i.test(k)) {
+        const withRank = !/^sign(Name)$/.test(k) || !(dtFind(a.id).fields || []).some(f => f.k === 'signRank');
+        chain.slice(0, 4).forEach(c => { const v = withRank ? udRankName(c) : c.name; if (v) out.push({ label: v, icon: 'fa-user-tie', echo: false, fn: () => dbAnswer(v) }); });
+      }
+      if (k === 'to' && dtFind(a.id).kind === 'memo') udToOptions(u).slice(0, 3).forEach(t => out.push({ label: 'เรียน ' + t, icon: 'fa-share', echo: false, fn: () => dbAnswer(t) }));
+    } else if (u && a.memo && k === 'to') udToOptions(u).slice(0, 3).forEach(t => out.push({ label: 'เรียน ' + t, icon: 'fa-share', echo: false, fn: () => dbAnswer(t) }));
+    return out.slice(0, 6);
+  }
+  function dbAnswer(text) {
+    const a = DB.ask;
+    if (!a) return;
+    if (!dbAskValid(a)) { dbStopAsk(); return dbSay('เอกสารที่ถามอยู่ถูกปิดไปแล้ว — เริ่มใหม่ได้ครับ'); }
+    const v = String(text).trim();
+    if (DB.log.lastElementChild && !DB.log.lastElementChild.classList.contains('is-me')) dbUser(v);
+    if (a.memo) {
+      Conv.doc.header = Conv.doc.header || {};
+      Conv.doc.header[a.f.k] = v;
+    } else {
+      const S = typeof dsActive === 'function' && dsActive();
+      if (S) {
+        const L = dsShared(S);
+        const g = L[a.id + '.' + a.f.k];
+        S.docs[a.id][a.f.k] = v;
+        if (g) { S.facts[g] = v; Object.keys(L).forEach(n => { if (L[n] === g) { const [i, kk] = n.split('.'); S.docs[i][kk] = v; } }); }
+        Conv.tpl.data = S.docs[S.ids[S.cur]];
+        S.docs[S.ids[S.cur]] = Conv.tpl.data;
+      } else Conv.tpl.data[a.f.k] = v;
+      Conv.tplDirty = true;
+    }
+    renderConverter();
+    dbNext();
+  }
+
+  // ปุ่มลอยในหน้า สร้าง / แปลงเอกสาร (ซ่อนตามหน้าโดยอัตโนมัติ)
+  function dbInitFab() {
+    const page = document.getElementById('convertPage');
+    if (!page || page.querySelector('.db-fab')) return;
+    const b = el('button', 'db-fab');
+    b.type = 'button';
+    b.title = 'ผู้ช่วยทำเอกสาร — บอกว่าจะทำอะไร ผู้ช่วยหาแบบ ถามข้อมูลที่ขาด และร่างให้';
+    b.setAttribute('aria-label', b.title);
+    b.append(el('i', 'fas fa-comments'), el('span', '', 'ผู้ช่วย'));
+    b.addEventListener('click', () => (DB.el && !DB.el.hidden ? dbClose() : dbOpen()));
+    page.append(b);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', dbInitFab); else dbInitFab();
+</script>

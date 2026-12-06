@@ -13,6 +13,7 @@
       const res = await callApi('apiGetUnits');
       if (!res || !res.success) return host.replaceChildren(el('div', 'small text-danger', res ? res.message : 'โหลดไม่สำเร็จ'));
       Units.data = res;
+      if (typeof UD !== 'undefined') UD.data = res;   // รอบ 73 ขั้น 3: ตัวเลือกหน่วยงานในหน้าเอกสารใช้ข้อมูลล่าสุด
       if (!res.units.some(u => u.unitId === Units.selected)) Units.selected = res.units.length ? res.units[0].unitId : '';
       renderUnitPage();
     } catch (error) {
@@ -42,7 +43,7 @@
     const uh = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
     const ut = el('h2', 'sheet-title me-auto mb-0', '');
     ut.append(el('i', 'fas fa-building-shield me-2 text-accent'), document.createTextNode('สถานที่ทำงาน (' + units.length + ')'));
-    uh.append(ut, actionButton('btn-sm btn-outline-primary', 'fa-plus', 'เพิ่มที่ทำงาน', () => { Units.editUnit = { unitId: '', name: '', parent: '', address: '', phone: '', note: '' }; renderUnitPage(); }));
+    uh.append(ut, actionButton('btn-sm btn-outline-primary', 'fa-plus', 'เพิ่มที่ทำงาน', () => { Units.editUnit = { unitId: '', name: '', parent: '', address: '', phone: '', note: '', fullName: '', shortName: '', deptLine: '', docPrefix: '', fax: '', email: '', chain: [] }; renderUnitPage(); }));
     unitSec.append(uh);
     if (Units.editUnit) unitSec.append(unitForm(Units.editUnit));
     const ulist = el('div', 'd-flex flex-column gap-1');
@@ -58,7 +59,7 @@
       info.append(nameRow, el('div', 'small text-secondary', [u.parent, u.address, u.phone ? 'โทร. ' + u.phone : '', u.count + ' คน',
         seeNames.length ? 'เห็นคดีของ: ' + seeNames.join(', ') : ''].filter(Boolean).join(' · ')));
       const acts = el('div', 'd-flex gap-1 flex-shrink-0');
-      const edit = actionButton('btn-sm btn-outline-light', 'fa-pen', '', e => { e.stopPropagation(); Units.editUnit = Object.assign({}, u); renderUnitPage(); });
+      const edit = actionButton('btn-sm btn-outline-light', 'fa-pen', '', e => { e.stopPropagation(); Units.editUnit = JSON.parse(JSON.stringify(u)); renderUnitPage(); });
       edit.setAttribute('aria-label', 'แก้ไข ' + u.name);
       acts.append(edit);
       if (Units.data.me && Units.data.me.isAdmin && units.length > 1) {
@@ -135,8 +136,75 @@
       unitInput(u, 'address', 'ที่ตั้ง', { wide: true }), unitInput(u, 'phone', 'โทรศัพท์'), unitInput(u, 'note', 'หมายเหตุ'));
     const bar = el('div', 'd-flex gap-2 mt-2');
     bar.append(actionButton('btn-sm btn-primary', 'fa-floppy-disk', 'บันทึก', () => saveUnit(u)), actionButton('btn-sm btn-outline-light', 'fa-xmark', 'ยกเลิก', () => { Units.editUnit = null; renderUnitPage(); }));
-    box.append(g, bar);
+    box.append(g, unitDocForm(u), bar);
     return box;
+  }
+
+  /* รอบ 73 ขั้น 3: ข้อมูลสำหรับเอกสาร + สายการบังคับบัญชา — หน้า "สร้าง / แปลงเอกสาร" เลือกหน่วยงานแล้วเติม ส่วนราชการ · โทร. · ที่ · เรียน · ผู้ลงนาม ให้ */
+  const UNIT_CHAIN_DEFAULT = ['หัวหน้าหน่วย', 'รอง ผกก.', 'ผกก.', 'ผบก.', 'ผบช.'];
+  function unitDocForm(u) {
+    if (!Array.isArray(u.chain) || !u.chain.length) u.chain = UNIT_CHAIN_DEFAULT.map(r => ({ role: r, rank: '', name: '', position: '' }));
+    const det = el('details', 'unit-docinfo mt-2');
+    det.open = !u.unitId || !!(u.fullName || u.docPrefix || u.deptLine || (u.chain || []).some(c => c.name || c.position));
+    const sum = el('summary', 'fw-bold');
+    sum.append(el('i', 'fas fa-file-lines me-2 text-accent'), document.createTextNode('ข้อมูลสำหรับเอกสาร (หัวหนังสือ · ผู้ลงนาม)'));
+    const preview = el('div', 'unit-docprev small');
+    const upd = () => {
+      const short = u.shortName || u.name || '[ชื่อย่อ]';
+      const dept = String(u.deptLine || short).replace(/\s*โทร\.?.*$/, '');
+      const head = u.chain.find(c => c.role === 'ผกก.' && c.position);
+      preview.textContent = 'ตัวอย่างบันทึกข้อความ: ส่วนราชการ ' + dept + (u.phone ? ' โทร. ' + u.phone : '') + '  ·  ที่ ' + (u.docPrefix || '[รหัสหนังสือ]') + '  ·  เรียน ' + (head ? head.position : '[ตำแหน่งผู้รับ]');
+    };
+    const inp = (key, label, o) => { const w = unitInput(u, key, label, o); w.addEventListener('input', upd); return w; };
+    const g = el('div', 'fe-grid');
+    g.append(inp('fullName', 'ชื่อเต็ม (หนังสือภายนอก)', { placeholder: 'เช่น กองกำกับการ 4 กองบังคับการปราบปรามการกระทำความผิดเกี่ยวกับอาชญากรรมทางเศรษฐกิจ', wide: true }),
+      inp('shortName', 'ชื่อย่อ', { placeholder: 'เช่น กก.4 บก.ปอศ.' }), inp('docPrefix', 'รหัสหนังสือ (ที่)', { placeholder: 'เช่น ตช 0026.xx/' }),
+      inp('deptLine', 'บรรทัด "ส่วนราชการ" ของบันทึกข้อความ', { placeholder: 'ว่าง = ใช้ชื่อย่อ (โทร. ต่อท้ายให้เอง)', wide: true }),
+      inp('fax', 'โทรสาร'), inp('email', 'ไปรษณีย์อิเล็กทรอนิกส์ (อีเมล)'));
+    const chainBox = el('div', 'unit-chain');
+    const roles = el('datalist');
+    roles.id = 'unitRoles';
+    UNIT_CHAIN_DEFAULT.concat(['รอง ผบก.', 'รอง ผบช.', 'สว.', 'รอง สว.']).forEach(r => roles.append(Object.assign(el('option'), { value: r })));
+    const rows = el('div', 'unit-chain-rows');
+    const draw = () => {
+      rows.replaceChildren(...u.chain.map((c, i) => {
+        const r = el('div', 'unit-chain-row');
+        const f = (k, ph, cls) => {
+          const x = el('input', 'form-control form-control-sm ' + (cls || ''));
+          x.value = c[k] || '';
+          x.placeholder = ph;
+          x.setAttribute('aria-label', ph + ' (' + (c.role || 'บทบาท') + ')');
+          if (k === 'role') x.setAttribute('list', 'unitRoles');
+          x.addEventListener('input', () => { c[k] = x.value; upd(); });
+          return x;
+        };
+        const pick = el('select', 'form-select form-select-sm unit-chain-pick');
+        pick.setAttribute('aria-label', 'เลือกจากรายชื่อเจ้าหน้าที่ (' + (c.role || 'บทบาท') + ')');
+        pick.append(Object.assign(el('option'), { value: '', textContent: 'เลือกจากรายชื่อ…' }));
+        const staff = (Units.data && Units.data.staff) || [];
+        const own = staff.filter(s => s.unitId === u.unitId).concat(staff.filter(s => s.unitId !== u.unitId));
+        own.slice(0, 400).forEach(s => pick.append(Object.assign(el('option'), { value: s.staffId, textContent: [s.rank, s.first + ' ' + s.last].filter(Boolean).join(' ') + (s.position ? ' — ' + s.position : '') })));
+        pick.addEventListener('change', () => {
+          const s = staff.find(x => x.staffId === pick.value);
+          if (!s) return;
+          Object.assign(c, { rank: s.rank || '', name: (s.first + ' ' + s.last).trim(), position: s.position || c.position || '' });
+          draw();
+          upd();
+        });
+        const del = actionButton('btn-sm btn-outline-light', 'fa-xmark', '', () => { u.chain.splice(i, 1); draw(); upd(); });
+        del.setAttribute('aria-label', 'ลบแถว ' + (c.role || ''));
+        del.title = 'ลบแถวนี้';
+        r.append(f('role', 'บทบาท', 'is-role'), f('rank', 'ยศ', 'is-rank'), f('name', 'ชื่อ-สกุล'), f('position', 'ตำแหน่ง (ใช้ในเรียน/ลงนาม)', 'is-pos'), pick, del);
+        return r;
+      }));
+    };
+    draw();
+    const add = actionButton('btn-sm btn-outline-primary mt-1', 'fa-plus', 'เพิ่มบทบาท', () => { if (u.chain.length < 10) { u.chain.push({ role: '', rank: '', name: '', position: '' }); draw(); } });
+    chainBox.append(el('div', 'small fw-bold mt-2', 'สายการบังคับบัญชา'), el('div', 'small text-secondary mb-1', 'ตำแหน่งใช้เป็นตัวเลือก "เรียน" (เช่น เรียน ผกก.4 บก.ปอศ. (ผ่าน รอง ผกก.4 บก.ปอศ.)) · หัวหน้าหน่วยใช้เป็นผู้ลงนามเริ่มต้น · แถวที่ไม่มีชื่อและตำแหน่งไม่บันทึก'),
+      roles, rows, add);
+    upd();
+    det.append(sum, g, chainBox, preview);
+    return det;
   }
 
   function staffForm(s) {

@@ -1,0 +1,406 @@
+<script>
+  /* ================= รอบ 73 ขั้น 4: ชุดเอกสาร (หลายฉบับ เรื่องเดียวกัน กรอกข้อเท็จจริงครั้งเดียว) =================
+     - เลือกชุด (คลังแบบฟอร์ม › ชุดเอกสาร · ไฟล์ › สร้างใหม่ · ข้อมูลเรื่อง › ชุดเอกสาร) → ตัวกรอกแม่แบบเดิมทีละฉบับ + แถบสลับฉบับ
+     - ช่องที่เป็นข้อเท็จจริงเดียวกัน (ชื่อช่องเดียวกันในหลายฉบับ + คู่ที่กำหนดใน alias) ใช้ร่วมกัน: แก้ที่ฉบับใดก็เปลี่ยนทุกฉบับ (🔗)
+       ยกเว้น เรื่อง · ที่ (เลขหนังสือ) · ช่องที่มีค่าตั้งต้นของแบบ · ช่องรายการ (ภาพ/บัญชีทรัพย์) — แยกต่อฉบับ
+     - ดาวน์โหลดทั้งชุดเป็น zip (apiBuildTemplateSet) หรือทีละฉบับ · บันทึกเป็นชุดเดียวในเอกสารที่เคยทำ ผูกกับคดีหรือไม่ผูกก็ได้
+     - AI เติมทั้งชุดจากข้อเท็จจริงในครั้งเดียว (apiAiDraftSet · ไม่แต่งชื่อ/ตัวเลข) · ช่องที่ AI เติมมีพื้นเหลืองจนกว่าจะแก้
+     Conv.set = { key, title, ids, cur, docs: { id: data }, facts: { กลุ่ม: ค่า }, caseId, savedId, ai: { id: [ช่อง] } } */
+  const DS_SETS = [
+    { key: 'search', title: 'ขอหมายค้น', icon: 'fa-house-circle-exclamation', ids: ['inv_search_report', 'place_profile_34', 'inv_map', 'search_cover'], links: ['search_petition'],
+      desc: 'รายงานสืบสวนประกอบคำร้อง · ประวัติสถานที่ (แบบ 3.4) · แผนที่ · ใบปะหน้าคำร้อง',
+      alias: [['inv_search_report.targetPlace', 'place_profile_34.placeName'], ['inv_search_report.date', 'place_profile_34.madeDate'],
+        ['inv_search_report.signRank', 'inv_map.makerRank'], ['inv_search_report.signName', 'inv_map.makerName'], ['inv_search_report.signPos', 'inv_map.makerPos', 'place_profile_34.makerPos']],
+      own: ['place_profile_34.makerName'] },   // แบบ 3.4 ช่องผู้จัดทำ = ยศ+ชื่อในช่องเดียว (ไม่ร่วมกับช่องชื่ออย่างเดียว)
+    { key: 'arrest', title: 'ขอหมายจับ', icon: 'fa-user-lock', ids: ['inv_report4', 'photo_lineup', 'photo_point'], links: ['testimony'],
+      desc: 'รายงานการสืบสวน · บันทึกการชี้รูปผู้ต้องหา · บันทึกชี้ภาพ (คำร้องขอออกหมายจับยังไม่มีในคลัง ทำในระบบของศาล)' },
+    { key: 'complaint', title: 'รับคำร้องทุกข์ (ผู้เสียหาย)', icon: 'fa-user-shield', ids: ['statement_record', 'consent_own_account', 'consent_phone_extract'], links: ['testimony'],
+      desc: 'บันทึกให้ถ้อยคำ · ยืนยันและยินยอมให้เข้าถึงบัญชีออนไลน์ · ยินยอมให้ถอดข้อมูลโทรศัพท์' },
+    { key: 'provider', title: 'ขอข้อมูลจากผู้ให้บริการ (ไอพี)', icon: 'fa-network-wired', ids: ['letter_provider_cover', 'summons_ip'],
+      desc: 'หนังสือนำส่ง · หมายเรียกพยานเอกสาร ขอข้อมูลผู้ใช้ไอพี', alias: [['letter_provider_cover.date', 'summons_ip.issueDate'], ['letter_provider_cover.to', 'summons_ip.toName']] },
+    { key: 'tm', title: 'ขอข้อมูลคนต่างด้าว (ตม.)', icon: 'fa-passport', ids: ['memo_tm_travel', 'memo_tm_stay'],
+      desc: 'ขอข้อมูลการเดินทาง · ขอข้อมูลการยื่นคำร้องขออยู่ต่อ' },
+    { key: 'invite', title: 'เชิญตัวมาให้ถ้อยคำ', icon: 'fa-user-check', ids: ['invite_daily', 'invite_record', 'statement_record'], links: ['testimony'],
+      desc: 'ข้อความลงรายงานประจำวัน · บันทึกเชิญตัว · บันทึกให้ถ้อยคำ',
+      alias: [['invite_record.recordDate', 'statement_record.date'], ['invite_record.recordPlace', 'statement_record.place']] },
+    { key: 'seize', title: 'ตรวจยึด + ภาพถ่าย', icon: 'fa-box-archive', ids: ['seizure_record', 'photo_record'], links: ['search_warrant', 'arrest'],
+      desc: 'บันทึกการตรวจยึด + บัญชีทรัพย์ · ภาพถ่ายประกอบ', alias: [['seizure_record.consenter', 'photo_record.signerName']] }
+  ];
+  const DS_OWN = ['subject', 'docNo', 'digits'];   // แยกต่อฉบับเสมอ
+
+  function dsFind(key) { return DS_SETS.find(s => s.key === key) || null; }
+  function dsActive() {
+    const S = Conv.set;
+    return S && Conv.type === 'template' && Conv.tpl && S.ids[S.cur] === Conv.tpl.id ? S : null;
+  }
+  // ช่องที่ใช้ร่วม: { 'id.k': กลุ่ม } · กลุ่มที่มีอย่างน้อย 2 ช่อง
+  function dsLinks(def, ids) {
+    const parent = {};
+    const find = x => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+    const join = (a, b) => { if (!(a in parent) || !(b in parent)) return; parent[find(a)] = find(b); };
+    const byKey = {};
+    ids.forEach(id => (dtFind(id).fields || []).forEach(f => {
+      const n = id + '.' + f.k;
+      if (f.type === 'list' || f.def || DS_OWN.indexOf(f.k) !== -1 || ((def && def.own) || []).indexOf(n) !== -1) return;
+      parent[n] = n;
+      (byKey[f.k] = byKey[f.k] || []).push(n);
+    }));
+    Object.keys(byKey).forEach(k => byKey[k].slice(1).forEach(n => join(n, byKey[k][0])));
+    ((def && def.alias) || []).forEach(a => a.slice(1).forEach(n => join(n, a[0])));
+    const groups = {};
+    Object.keys(parent).forEach(n => { const g = find(n); (groups[g] = groups[g] || []).push(n); });
+    const out = {};
+    Object.keys(groups).forEach(g => { if (groups[g].length > 1) groups[g].forEach(n => { out[n] = g; }); });
+    return out;
+  }
+  function dsShared(S) { return S._links || (S._links = dsLinks(dsFind(S.key), S.ids)); }
+  function dsIsBlank(v) { return Array.isArray(v) ? !v.length : !String(v == null ? '' : v).trim(); }
+
+  // ค่าที่แก้ในฉบับที่เปิดอยู่ → ข้อเท็จจริงร่วม → ทุกฉบับในชุด
+  function dsSync() {
+    const S = dsActive();
+    if (!S) return;
+    const id = S.ids[S.cur];
+    const d = Conv.tpl.data;
+    S.docs[id] = d;
+    const L = dsShared(S);
+    Object.keys(L).forEach(n => {
+      const [nid, k] = n.split('.');
+      if (nid !== id || !(k in d) || d[k] === S.facts[L[n]]) return;
+      S.facts[L[n]] = d[k];
+      Object.keys(L).forEach(m => { if (L[m] !== L[n] || m === n) return; const [oid, ok] = m.split('.'); if (S.docs[oid]) S.docs[oid][ok] = d[k]; });
+    });
+  }
+  // ข้อเท็จจริงร่วมจากทุกฉบับ (ค่าแรกที่ไม่ว่างตามลำดับฉบับ) แล้วเติมให้ทุกฉบับ
+  function dsRebuildFacts(S) {
+    const L = dsShared(S);
+    S.facts = {};
+    S.ids.forEach(id => Object.keys(L).forEach(n => {
+      const [nid, k] = n.split('.');
+      if (nid === id && !(L[n] in S.facts) && !dsIsBlank(S.docs[id][k])) S.facts[L[n]] = S.docs[id][k];
+    }));
+    Object.keys(L).forEach(n => { const [nid, k] = n.split('.'); if (L[n] in S.facts && S.docs[nid]) S.docs[nid][k] = S.facts[L[n]]; });
+  }
+
+  // เริ่มชุด (from = ข้อมูลของแบบที่เปิดอยู่ ถ้าแบบนั้นอยู่ในชุด)
+  async function dsStart(key, from) {
+    const def = dsFind(key);
+    if (!def) return;
+    if (!from && !(await convConfirmLeave('เริ่มชุดเอกสาร "' + def.title + '" หรือไม่?'))) return;
+    if (typeof udLoad === 'function') await udLoad();
+    const docs = {};
+    def.ids.forEach(id => {
+      const base = typeof udFreshTpl === 'function' ? udFreshTpl(id, dtDefaults(id)) : dtDefaults(id);
+      docs[id] = from && from.id === id ? JSON.parse(JSON.stringify(from.data)) : base;
+    });
+    const S = { key: key, title: 'ชุด' + def.title, ids: def.ids.slice(), cur: Math.max(0, from ? def.ids.indexOf(from.id) : 0), docs: docs, facts: {}, caseId: AppNav.caseId || '', savedId: '', ai: {} };
+    // ข้อเท็จจริงที่กรอกในแบบเดิมไปทุกฉบับ (เฉพาะช่องที่ใช้ร่วม · ค่าของแบบเดิมมาก่อน)
+    if (from) { S.ids = [from.id].concat(def.ids.filter(i => i !== from.id)); dsRebuildFacts(S); S.ids = def.ids.slice(); }
+    Conv.set = S;
+    dsOpenDoc(S.cur, 'เริ่ม' + S.title + ' ' + S.ids.length + ' ฉบับ — ช่องที่มี 🔗 ใช้ร่วมทั้งชุด กรอกครั้งเดียว ทุกฉบับเปลี่ยนตาม · ดาวน์โหลดทั้งชุดเป็น zip ได้ที่แถบชุดเอกสาร', true);
+  }
+  // noSync = เพิ่งตั้งชุดใหม่/ข้อมูลใหม่จาก AI → ห้ามเอาข้อมูลของตัวกรอกเดิม (ฉบับก่อนหน้า/ชุดอื่น) ทับลงชุด
+  function dsOpenDoc(i, note, noSync) {
+    const S = Conv.set;
+    if (!S) return;
+    if (!noSync && dsActive()) dsSync();
+    S.cur = Math.max(0, Math.min(S.ids.length - 1, i));
+    const id = S.ids[S.cur];
+    const dirty = !!Conv.tplDirty;
+    tplOpen(id, S.docs[id], { inSet: true, savedId: S.savedId, title: dtFind(id).title, note: note || '' });
+    S.docs[id] = Conv.tpl.data;
+    Conv.tplDirty = dirty;
+  }
+  async function dsLeave() {
+    const S = dsActive();
+    if (!S) return;
+    dsSync();
+    const r = await Swal.fire({ icon: 'question', title: 'ออกจากชุดเอกสาร?', showDenyButton: true, showCancelButton: true,
+      text: 'ฉบับที่เปิดอยู่จะแก้ต่อเป็นเอกสารเดี่ยว · ' + (S.savedId ? 'ชุดที่บันทึกไว้ยังอยู่ใน "ฉบับที่เคยทำ"' : 'ชุดนี้ยังไม่ได้บันทึก — ฉบับอื่นในชุดจะหายถ้าไม่บันทึก'),
+      confirmButtonText: 'บันทึกชุด แล้วออก', denyButtonText: 'ออกโดยไม่บันทึก', cancelButtonText: 'อยู่ในชุดต่อ' });
+    if (!r.isConfirmed && !r.isDenied) return;
+    if (r.isConfirmed) { await convSave(true); if (!S.savedId) return showApiError(null, 'บันทึกชุดไม่สำเร็จ — ยังอยู่ในชุด'); }
+    if (dsActive() !== S) return;
+    const id = S.ids[S.cur];
+    const data = S.docs[id];
+    Conv.set = null;
+    tplOpen(id, data, { note: 'ออกจากชุดเอกสาร — แก้ฉบับนี้ต่อเป็นเอกสารเดี่ยว (ชุดที่บันทึกไว้ยังอยู่ในเอกสารที่เคยทำ)' });
+    Conv.tplDirty = true;
+  }
+
+  /* ---------- บันทึก / เปิดชุดที่เคยทำ ---------- */
+  // เรียกผ่าน convSave เสมอ (กันบันทึกซ้อน) · ส่งรหัสคดีเฉพาะตอนผูก/เปลี่ยน (ไม่ส่ง = server คงค่าเดิม)
+  async function dsSave(quiet) {
+    const S = dsActive();
+    if (!S) return;
+    dsSync();
+    const snap = typeof rbSnap === 'function' ? rbSnap() : null;
+    const sendCase = !S.savedId ? !!S.caseId : (S.caseId || '') !== (S._caseSaved || '');
+    const caseNow = S.caseId || '';
+    const id = await odSave({ id: S.savedId, page: 'convert', kind: 'set', title: String(S.title || '').trim() || 'ชุดเอกสาร', caseId: sendCase ? caseNow : undefined,
+      data: { type: 'set', set: S.key, ids: S.ids, docs: S.docs, cur: S.cur, title: S.title, caseId: caseNow } }, quiet);
+    if (!id) return;
+    if (sendCase) S._caseSaved = caseNow;
+    const first = !S.savedId;
+    S.savedId = id;
+    Conv.savedId = id;
+    Conv.tplDirty = false;
+    if (typeof rbMarkSaved === 'function') rbMarkSaved(snap);
+    convRenderSaved();
+    if (first && !quiet) renderConverter();
+  }
+  function dsOpenSaved(doc) {
+    const d = doc.data || {};
+    const ids = (d.ids || []).filter(id => dtFind(id) && dtFind(id).kind !== 'link');
+    if (!ids.length) return Swal.fire({ icon: 'warning', title: 'ไม่พบแบบฟอร์มของชุดนี้ในคลัง' });
+    const docs = {};
+    ids.forEach(id => { docs[id] = Object.assign(dtDefaults(id), (d.docs || {})[id] || {}); });
+    // รหัสคดีจาก server เท่านั้น (คดีที่ถูกลบ/มองไม่เห็นแล้ว = ไม่ผูก · ไม่เชื่อค่าในข้อมูลชุด)
+    const caseId = doc.caseId || '';
+    const S = { key: dsFind(d.set) ? d.set : '', title: d.title || doc.title, ids: ids, cur: Math.min(ids.length - 1, Math.max(0, d.cur || 0)), docs: docs, facts: {},
+      caseId: caseId, _caseSaved: caseId, savedId: doc.id, ai: {} };
+    dsRebuildFacts(S);
+    clearTimeout(Conv.saveTimer);
+    Conv.set = S;
+    dsOpenDoc(S.cur, 'เปิด "' + S.title + '" ที่บันทึกไว้ (แก้ล่าสุด ' + String(doc.updatedAt || '').slice(0, 16) + ')' + (doc.caseLost ? ' · คดีที่เคยผูกไว้ถูกลบหรือคุณไม่มีสิทธิ์เห็นแล้ว' : ''), true);
+    Conv.tplDirty = false;
+  }
+
+  /* ---------- ดาวน์โหลด ---------- */
+  function dsItem(S, id) {
+    const t = dtFind(id);
+    return { id: id, data: S.docs[id], title: t.title, hints: t.kind === 'form' && typeof dtBreakHints === 'function' ? dtBreakHints(id, S.docs[id]) : null };
+  }
+  async function dsDownloadAll() {
+    const S = dsActive();
+    if (!S) return;
+    if (S._building) return;
+    dsSync();
+    const miss = S.ids.map(id => dsMissing(id, S.docs[id]));
+    const total = miss.reduce((a, b) => a + b, 0);
+    if (total) {
+      const r = await Swal.fire({ icon: 'warning', title: 'ยังมีช่องที่ต้องกรอกว่าง ' + total + ' ช่อง', showCancelButton: true,
+        text: 'ใน ' + miss.filter(Boolean).length + ' ฉบับ (ดูป้าย "ขาด" ที่ชื่อฉบับ) — ดาวน์โหลดไปเขียนด้วยมือ หรือกลับไปกรอกก่อน',
+        confirmButtonText: 'ดาวน์โหลดเลย', cancelButtonText: 'กลับไปกรอก' });
+      if (!r.isConfirmed || dsActive() !== S) return;
+    }
+    S._building = true;
+    showLoader(true);
+    try {
+      const res = await callApi('apiBuildTemplateSet', { title: S.title, items: S.ids.map(id => dsItem(S, id)) });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'สร้างไฟล์ชุดเอกสารไม่สำเร็จ');
+      downloadBase64(res.base64, res.mimeType, res.fileName);
+      rbToast('success', 'ดาวน์โหลด ' + res.fileName + ' แล้ว (' + res.count + ' ฉบับ)');
+      convSave(true);
+    } catch (error) {
+      showError(error);
+    } finally {
+      S._building = false;
+    }
+  }
+  async function dsDownloadOne(id) {
+    const S = dsActive();
+    if (!S) return;
+    dsSync();
+    showLoader(true);
+    try {
+      const res = await callApi('apiBuildTemplateDocx', dsItem(S, id));
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'สร้างไฟล์ไม่สำเร็จ');
+      downloadBase64(res.base64, res.mimeType, res.fileName);
+      rbToast('success', 'ดาวน์โหลด ' + res.fileName + ' แล้ว');
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ---------- AI เติมทั้งชุด ---------- */
+  async function dsAiFill(text) {
+    const S = dsActive();
+    if (!S) return;
+    let prompt = text;
+    if (!prompt) {
+      const r = await Swal.fire({ title: 'ให้ AI เติมทั้งชุด "' + escapeHtml(S.title) + '"', input: 'textarea', width: 760,
+        inputPlaceholder: 'พิมพ์หรือวางข้อเท็จจริงทั้งหมด (คำร้อง รายงาน ข้อความแชท) — AI เติมทุกฉบับในชุดครั้งเดียว · ไม่แต่งชื่อ เลขบัตร ทะเบียนรถ เลขบัญชี วันที่ จำนวนเงิน ที่อยู่ ช่องที่ไม่มีข้อมูลเว้นไว้ให้กรอกเอง',
+        inputAttributes: { maxlength: '30000', 'aria-label': 'ข้อเท็จจริงสำหรับทั้งชุด' }, showCancelButton: true,
+        confirmButtonText: '<i class="fas fa-wand-magic-sparkles me-1"></i>เติมทั้งชุด', cancelButtonText: 'ยกเลิก', inputValidator: v => (!String(v || '').trim() ? 'พิมพ์ข้อเท็จจริงก่อน' : undefined) });
+      if (!r.isConfirmed) return;
+      prompt = String(r.value).trim();
+    }
+    dsSync();
+    showLoader(true);
+    try {
+      const res = await callApi('apiAiDraftSet', { ids: S.ids, sourceText: prompt, docs: S.docs });
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'AI เติมทั้งชุดไม่สำเร็จ');
+      if (dsActive() !== S) return res;   // ระหว่างรอ AI ผู้ใช้ออกจากชุด/เปิดเอกสารอื่นแล้ว
+      S.ids.forEach(id => { if (res.docs[id]) S.docs[id] = res.docs[id]; });
+      S.ai = res.aiKeys || {};
+      dsRebuildFacts(S);
+      Conv.tplDirty = true;
+      dsOpenDoc(S.cur, docAiNote(res), true);
+      Conv.tplDirty = true;
+      return res;
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /* ---------- ผูกกับคดี ---------- */
+  async function dsCaseList() {
+    if (typeof Cases !== 'undefined' && Cases.list && Cases.list.length) return Cases.list;
+    try { const r = await callApi('apiListCases'); if (r && r.success) { if (typeof Cases !== 'undefined') Cases.list = r.cases; return r.cases; } } catch (e) { /* ออฟไลน์ */ }
+    return [];
+  }
+  function dsCaseName(id) {
+    const c = typeof Cases !== 'undefined' && (Cases.list || []).find(x => x.caseId === id);
+    return c ? c.caseName : id;
+  }
+  async function dsPickCase() {
+    const S = dsActive();
+    if (!S) return;
+    const list = await dsCaseList();
+    const opts = { '': '— ไม่ผูกคดี (เอกสารทั่วไป) —' };
+    list.filter(c => !c.isDeleted).slice(0, 300).forEach(c => { opts[c.caseId] = escapeHtml(c.caseName + ' (' + c.caseId + ')'); });
+    const r = await Swal.fire({ title: 'ผูกชุดเอกสารกับคดี', input: 'select', inputOptions: opts, inputValue: S.caseId || '', showCancelButton: true, confirmButtonText: 'ตกลง', cancelButtonText: 'ยกเลิก',
+      text: 'เก็บในเอกสารที่เคยทำ พร้อมชื่อคดี (เห็นเฉพาะคุณและ Admin)' });
+    if (!r.isConfirmed) return;
+    if (dsActive() !== S) return;
+    S.caseId = r.value || '';
+    if (S.savedId) await convSave(true);
+    renderConverter();
+    rbToast('success', S.caseId ? 'ผูกกับคดี ' + dsCaseName(S.caseId) + ' แล้ว' + (S.savedId ? '' : ' — กดบันทึกเพื่อเก็บ') : 'เลิกผูกคดีแล้ว');
+  }
+
+  /* ---------- แถบชุดเอกสาร (ใต้แถบเมนู) ---------- */
+  function dsMissing(id, data) {
+    return (dtFind(id).fields || []).filter(f => f.req && dsIsBlank(data[f.k])).length;
+  }
+  function dsStrip() {
+    const S = dsActive();
+    if (!S) return null;
+    dsSync();
+    const def = dsFind(S.key) || {};
+    const L = dsShared(S);
+    const groups = new Set(Object.values(L));
+    const box = el('section', 'ds-strip');
+    box.setAttribute('aria-label', 'ชุดเอกสาร ' + S.title);
+    const head = el('div', 'ds-head');
+    const tt = el('div', 'ds-title');
+    tt.append(el('i', 'fas ' + (def.icon || 'fa-layer-group') + ' me-2'), el('b', '', S.title), el('span', 'ds-sub', ' · ' + S.ids.length + ' ฉบับ · ข้อมูลที่ใช้ร่วม ' + groups.size + ' ช่อง'));
+    const caseBtn = actionButton('btn-sm ' + (S.caseId ? 'btn-outline-primary' : 'btn-outline-secondary'), 'fa-link', S.caseId ? 'คดี: ' + dsCaseName(S.caseId) : 'ผูกคดี', dsPickCase);
+    caseBtn.title = S.caseId ? 'ผูกกับคดีนี้แล้ว — กดเพื่อเปลี่ยนหรือเลิกผูก' : 'ผูกชุดเอกสารนี้กับคดี (ไม่ผูกก็ได้ = เอกสารทั่วไป)';
+    const ai = actionButton('btn-sm btn-outline-primary', 'fa-wand-magic-sparkles', 'AI เติมทั้งชุด', () => dsAiFill());
+    ai.title = 'พิมพ์/วางข้อเท็จจริงครั้งเดียว AI เติมทุกฉบับ (ไม่แต่งชื่อ/ตัวเลข)';
+    const zip = actionButton('btn-sm btn-primary fw-bold', 'fa-file-zipper', 'ดาวน์โหลดทั้งชุด (.zip)', dsDownloadAll);
+    zip.title = 'Word ทุกฉบับในไฟล์ zip เดียว';
+    head.append(tt, caseBtn, ai, zip);
+    const docs = el('div', 'ds-docs');
+    docs.setAttribute('role', 'tablist');
+    docs.setAttribute('aria-label', 'ฉบับในชุด');
+    S.ids.forEach((id, i) => {
+      const t = dtFind(id);
+      const miss = dsMissing(id, S.docs[id]);
+      const b = el('button', 'ds-doc' + (i === S.cur ? ' is-on' : ''));
+      b.type = 'button';
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', String(i === S.cur));
+      b.title = t.title + (miss ? ' — ช่องที่ต้องกรอกยังว่าง ' + miss + ' ช่อง' : ' — กรอกช่องที่ต้องกรอกครบแล้ว');
+      b.append(el('span', 'ds-no', String(i + 1)), el('span', 'ds-name', t.title.replace(/\s*\(.*?\)\s*/g, ' ').trim()),
+        el('span', 'ds-state ' + (miss ? 'is-miss' : 'is-ok'), miss ? 'ขาด ' + miss : '✓'));
+      b.addEventListener('click', () => { if (i !== S.cur) dsOpenDoc(i); });
+      docs.append(b);
+    });
+    (def.links || []).forEach(lid => {
+      const t = dtFind(lid);
+      if (!t) return;
+      const b = el('button', 'ds-doc is-link');
+      b.type = 'button';
+      b.title = t.title + ' — ทำในหน้าของระบบ (ข้อมูลไม่ใช้ร่วมกับชุดนี้)';
+      b.append(el('i', 'fas fa-arrow-up-right-from-square'), el('span', 'ds-name', t.title.replace(/\s*\(.*?\)\s*/g, ' ').trim()));
+      b.addEventListener('click', () => dtlOpenLink(lid));
+      docs.append(b);
+    });
+    box.append(head, docs, el('div', 'ds-hint', '🔗 = ช่องที่ใช้ร่วมทั้งชุด กรอกครั้งเดียว ทุกฉบับเปลี่ยนตาม · กดชื่อฉบับเพื่อสลับ · ปุ่ม Word ด้านบนดาวน์โหลดเฉพาะฉบับที่เปิดอยู่'));
+    return box;
+  }
+  // ป้ายช่องที่ใช้ร่วม 🔗 + ช่องที่ AI เติม (พื้นเหลืองจนกว่าจะแก้)
+  function dsMarkFields(form) {
+    const S = dsActive();
+    const T = Conv.tpl;
+    const aiKeys = S ? (S.ai[T.id] || []) : (T.ai || []);
+    form.querySelectorAll('.tpl-field[data-k], [data-k].tpl-list').forEach(w => {
+      const k = w.dataset.k;
+      if (S) {
+        const L = dsShared(S);
+        const g = L[T.id + '.' + k];
+        if (g) {
+          const others = Object.keys(L).filter(n => L[n] === g && n.split('.')[0] !== T.id).map(n => dtFind(n.split('.')[0]).title.replace(/\s*\(.*?\)\s*/g, ' ').trim());
+          w.classList.add('is-shared');
+          const lab = w.querySelector('.tpl-label');
+          if (lab && !lab.querySelector('.ds-link')) { const ic = el('span', 'ds-link', '🔗'); ic.title = 'ใช้ร่วมกับ: ' + [...new Set(others)].join(' · '); ic.setAttribute('aria-label', ic.title); lab.append(' ', ic); }
+        }
+      }
+      if (aiKeys.indexOf(k) !== -1) {
+        w.classList.add('is-ai');
+        w.addEventListener('input', () => {
+          w.classList.remove('is-ai');
+          const list = S ? (S.ai[T.id] || []) : (T.ai || []);
+          const at = list.indexOf(k);
+          if (at !== -1) list.splice(at, 1);
+        }, { once: true });
+      }
+    });
+  }
+
+  /* ---------- ตัวเลือกชุด ---------- */
+  function dsSetsFor(id) { return DS_SETS.filter(s => s.ids.indexOf(id) !== -1); }
+  function dsCard(s, onPick) {
+    const b = el('button', 'ds-card');
+    b.type = 'button';
+    b.append(el('i', 'fas ' + s.icon), el('b', '', s.title), el('span', 'ds-card-n', s.ids.length + ' ฉบับ'), el('span', 'ds-card-desc', s.desc || ''));
+    b.setAttribute('aria-label', 'เริ่มชุดเอกสาร ' + s.title + ': ' + (s.desc || ''));
+    b.addEventListener('click', () => onPick(s));
+    return b;
+  }
+  function dsPickSet() {
+    let pick = null;
+    Swal.fire({ title: 'ชุดเอกสาร — ทำหลายฉบับ เรื่องเดียวกัน', width: 820, showConfirmButton: false, showCloseButton: true,
+      html: '<div class="small text-secondary mb-2">เลือกชุด แล้วกรอกข้อเท็จจริงครั้งเดียว ทุกฉบับในชุดเติมให้ตรงกัน · ดาวน์โหลดทั้งชุดเป็น zip</div><div id="dsPickBox" class="ds-cards"></div>',
+      didOpen: () => { const host = document.getElementById('dsPickBox'); DS_SETS.forEach(s => host.append(dsCard(s, x => { pick = x; Swal.close(); }))); } })
+      .then(() => { if (pick) dsStart(pick.key); });
+  }
+  // คลังแบบฟอร์ม: แถวชุดเอกสารด้านบน (กรองตามคำค้น)
+  function dsLibraryRow(q) {
+    const words = String(q || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const list = DS_SETS.filter(s => !words.length || words.every(w => (s.title + ' ' + s.desc + ' ' + s.ids.map(id => dtFind(id).title).join(' ')).toLowerCase().indexOf(w) !== -1));
+    if (!list.length) return null;
+    const box = el('section', 'ds-lib');
+    const h = el('div', 'ds-lib-head');
+    h.append(el('i', 'fas fa-layer-group me-2'), el('b', '', 'ชุดเอกสาร'), el('span', 'small text-secondary ms-2', 'หลายฉบับ เรื่องเดียวกัน — กรอกข้อเท็จจริงครั้งเดียว ดาวน์โหลดทั้งชุดเป็น zip'));
+    const cards = el('div', 'ds-cards');
+    list.forEach(s => cards.append(dsCard(s, x => dsStart(x.key))));
+    box.append(h, cards);
+    return box;
+  }
+  // แท็บ "ข้อมูลเรื่อง" ของแถบเมนู
+  function dsGroup(fromTpl) {
+    const S = dsActive();
+    if (S) {
+      // ปุ่มหลักของชุด (ผูกคดี · AI เติมทั้งชุด · zip) อยู่ที่แถบชุดเอกสารใต้แถบเมนู — ที่นี่เหลือสลับฉบับ/ทีละฉบับ/ออกจากชุด ไม่ซ้ำกัน
+      return { label: 'ชุดเอกสาร: ' + S.title, items: [
+        { icon: 'fa-layer-group', label: 'ฉบับ ' + (S.cur + 1) + '/' + S.ids.length, big: true, title: 'สลับไปฉบับอื่นในชุด',
+          menu: () => S.ids.map((id, i) => [i === S.cur ? 'fa-circle-dot' : 'fa-file-lines', (i + 1) + '. ' + dtFind(id).title + (dsMissing(id, S.docs[id]) ? ' — ขาด ' + dsMissing(id, S.docs[id]) : ' ✓'), () => { if (i !== S.cur) dsOpenDoc(i); }]) },
+        { icon: 'fa-file-word', label: 'ทีละฉบับ', title: 'ดาวน์โหลด Word เฉพาะฉบับที่เลือก', menu: S.ids.map(id => ['fa-file-word', dtFind(id).title, () => dsDownloadOne(id)]) },
+        { icon: 'fa-right-from-bracket', label: 'ออกจากชุด', title: 'แก้ฉบับนี้ต่อเป็นเอกสารเดี่ยว (ถามก่อนว่าจะบันทึกชุดไหม)', fn: dsLeave }] };
+    }
+    const T = fromTpl && Conv.tpl;
+    const mine = T ? dsSetsFor(T.id) : [];
+    const items = [];
+    if (mine.length) items.push({ icon: 'fa-layer-group', label: 'ทำเป็นชุด', big: true, auto: true, title: 'เริ่มชุดเอกสารที่มีแบบนี้ — ข้อมูลที่กรอกแล้วไปทุกฉบับ',
+      menu: ['ชุดที่มีแบบนี้'].concat(mine.map(s => [s.icon, s.title + ' (' + s.ids.length + ' ฉบับ)', () => dsStart(s.key, { id: T.id, data: T.data })]), ['-', ['fa-table-cells-large', 'ชุดอื่น…', dsPickSet]]) });
+    else items.push({ icon: 'fa-layer-group', label: 'ชุดเอกสาร', big: !fromTpl, title: 'ทำหลายฉบับ เรื่องเดียวกัน (กรอกครั้งเดียว)', fn: dsPickSet });
+    return { label: 'ชุดเอกสาร', items: items };
+  }
+</script>

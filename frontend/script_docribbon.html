@@ -1,0 +1,246 @@
+<script>
+  /* ================= รอบ 73 ขั้น 2: แถบเมนูของหน้า "สร้าง / แปลงเอกสาร" =================
+     ย้ายคำสั่งเดิมทั้งหมด (Action Bar · เมนู ⋯ · แถบรูปแบบย่อหน้า · ปุ่มย้อนกลับ/เปลี่ยนแบบฟอร์ม · ชนิดเอกสาร) ลงแท็บของแถบเมนู (script_ribbon)
+       tplRibbon()      : ตัวกรอกแม่แบบจากคลัง
+       convMemoRibbon() : ตัวแก้บันทึกข้อความ  · convLetterRibbon() : ตัวแก้หนังสือภายนอก
+     ไฟล์ = สร้างใหม่/เปิด/บันทึก/ส่งออก · หน้าแรก = ลักษณะหัวข้อ + ย่อหน้า · แทรก · ข้อมูลเรื่อง (หน่วยงาน · ชุดเอกสาร) · ตรวจทาน · มุมมอง · ผู้ช่วย AI */
+
+  function rbToast(icon, title) { Swal.fire({ toast: true, position: 'top', icon: icon, timer: 2200, showConfirmButton: false, titleText: String(title || '') }); }   // titleText = ข้อความล้วน (ชื่อหน่วยงาน/เอกสารไม่ถูกตีความเป็น HTML)
+
+  // ก่อนเริ่มเอกสารใหม่ / ล้าง: เอกสารที่ยังไม่บันทึก → ถาม
+  async function convConfirmLeave(action) {
+    if (Conv.type === 'template') return tplConfirmLeave(action);
+    if (!Conv.doc && !Conv.ext) return true;
+    rbHistCheck();
+    const H = RB.hist;
+    const clean = Conv.savedId && H.saved != null && H.list[H.at] === H.saved;
+    if (clean || (!Conv.savedId && H.list.length <= 1)) return true;
+    const r = await Swal.fire({ icon: 'question', title: Conv.savedId ? 'มีส่วนที่ยังไม่บันทึก' : 'ยังไม่ได้บันทึกเอกสารนี้', text: action,
+      showDenyButton: true, showCancelButton: true, confirmButtonText: 'บันทึก แล้วไปต่อ', denyButtonText: 'ไปต่อโดยไม่บันทึก', cancelButtonText: 'อยู่หน้านี้' });
+    if (r.isDismissed) return false;
+    if (r.isConfirmed) { await convSave(true); if (!Conv.savedId) return false; }
+    return true;
+  }
+  async function convFreshDoc(type) { if (await convConfirmLeave('เริ่มเอกสารใหม่หรือไม่?')) convNew(type); }
+  async function convResetAsk() { if (await convConfirmLeave('ปิดเอกสารนี้แล้วเริ่มใหม่หรือไม่?')) convReset(); }
+  function convShowSaved() {
+    const s = document.getElementById('convSaved');
+    if (!s) return;
+    const d = s.querySelector('details');
+    if (d) d.open = true;
+    s.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    s.classList.add('is-flash');
+    setTimeout(() => s.classList.remove('is-flash'), 1800);
+  }
+  function convNewMenu() {
+    return ['เริ่มเอกสารใหม่', ['fa-table-cells-large', 'เลือกจากคลังแบบฟอร์ม', () => convShowEntry('library')],
+      ['fa-file-import', 'จากไฟล์ / วางข้อความ (Word · PDF · ภาพ)', () => convShowEntry('file')],
+      ['fa-wand-magic-sparkles', 'ให้ AI ร่างจากคำสั่ง', () => convShowEntry('ai')],
+      typeof dsPickSet === 'function' ? ['fa-layer-group', 'ชุดเอกสาร (หลายฉบับ เรื่องเดียวกัน)', () => dsPickSet()] : null, '-',
+      ['fa-file-lines', 'บันทึกข้อความเปล่า', () => convFreshDoc('internal')],
+      ['fa-envelope', 'หนังสือภายนอกเปล่า', () => convFreshDoc('external')]];
+  }
+  // แท็บไฟล์ (ใช้ร่วม 3 ตัวแก้)
+  function convFileTab(o) {
+    return [
+      { label: 'เอกสาร', items: [{ icon: 'fa-file-circle-plus', label: 'สร้างใหม่', big: true, menu: convNewMenu() },
+        { icon: 'fa-clock-rotate-left', label: 'ฉบับที่เคยทำ', big: true, title: 'เอกสารที่บันทึกไว้ (เห็นเฉพาะคุณและ Admin)', fn: convShowSaved }, o.switchItem] },
+      { label: 'บันทึก / ส่งออก', items: [{ icon: 'fa-floppy-disk', label: Conv.savedId ? 'บันทึก' : 'บันทึกเก็บไว้', big: true, title: 'บันทึก (Ctrl+S)', fn: () => convSave(false) },
+        { icon: 'fa-file-word', label: 'Word', title: 'ดาวน์โหลดไฟล์ Word (.docx)', fn: o.word }, { icon: 'fa-print', label: 'PDF / พิมพ์', title: 'พิมพ์ หรือบันทึกเป็น PDF (Ctrl+P)', fn: o.pdf },
+        { icon: 'fa-copy', label: 'คัดลอกข้อความ', fn: o.copy }] },
+      o.kindNode ? { label: 'ชนิดเอกสาร (สลับ = แปลงเนื้อหาให้)', items: [{ node: o.kindNode }] } : null,
+      { label: 'อื่น ๆ', items: (o.extra || []).concat([{ icon: 'fa-rotate-left', label: 'เริ่มใหม่', danger: true, title: 'ปิดเอกสารนี้แล้วเริ่มใหม่', fn: convResetAsk }]) }
+    ].filter(Boolean);
+  }
+  // ตำแหน่งย่อหน้าปัจจุบันของตัวแก้ (ไม่ได้เลือก = ย่อหน้าสุดท้าย) แล้วสั่งคำสั่งของตัวแก้ (insert · table · pageBreak)
+  function rbDocAct(root, act, offer) {
+    const D = root && root._peDoc;
+    if (!D || !D[act]) { if (offer) offer(); return; }
+    const n = peCur();
+    const x = n && peDocOf(n);
+    const items = D.items();
+    D[act](x && x.root === root ? x.i : Math.max(0, items.length - 1));
+  }
+  function rbViewGroups(o) {
+    const z = rbZoom();
+    const g = [{ label: 'ซูม', items: [{ icon: 'fa-magnifying-glass', label: z === 'fit' ? 'พอดีความกว้าง' : Math.round(z * 100) + '%', big: true, title: 'ขนาดหน้ากระดาษบนจอ (ไฟล์ Word/พิมพ์ เป็นขนาดจริงเสมอ)', menu: rbZoomItems(o.zoom) }] }];
+    if (o.extra) g.push(o.extra);
+    if (o.digits) {
+      const seg = docSeg(o.digits.options, o.digits.value, o.digits.onChange, 'ตัวเลขในเอกสาร');
+      g.push({ label: 'ตัวเลขในเอกสาร', items: [{ node: seg }] });
+    }
+    return g;
+  }
+  function rbAiGroup(items) {
+    return [{ label: 'ผู้ช่วย AI (ใช้เฉพาะข้อเท็จจริงที่ให้ ไม่แต่งชื่อ/ตัวเลข)', items: items.filter(Boolean) }, { label: 'เสียง', items: [rbMicItem()] }];
+  }
+  function rbChatItem() { return typeof dbOpen === 'function' ? { icon: 'fa-comments', label: 'คุยกับผู้ช่วย', big: true, auto: true, title: 'บอกว่าจะทำเอกสารอะไร ผู้ช่วยหาแบบฟอร์ม ถามข้อมูลที่ขาด และร่างให้', fn: () => dbOpen() } : null; }
+  function rbUnitGroup(apply, o) { return typeof unitDocGroup === 'function' ? unitDocGroup(apply, o) : null; }
+  function rbSetGroup(fromTpl) { return typeof dsGroup === 'function' ? dsGroup(fromTpl) : null; }
+
+  /* ---------- ตัวกรอกแม่แบบ ---------- */
+  function tplRibbon(t, T) {
+    const host = () => document.getElementById('tplPreview');
+    const kindText = [DOC_KIND[t.kind], t.code].filter(Boolean).join(' · ');
+    const free = t.kind === 'memo' || t.kind === 'letter';
+    const toFree = () => Swal.fire({ icon: 'info', title: 'เปิดในตัวแก้แบบเต็ม?', text: 'ตัวกรอกแบบฟอร์มแทรกได้เฉพาะย่อหน้า — ตัวแก้แบบเต็มแทรกตาราง/ขึ้นหน้าใหม่ได้ทุกตำแหน่ง (ข้อความที่กรอกไว้ไปด้วยครบ)',
+      showCancelButton: true, confirmButtonText: 'เปิดในตัวแก้แบบเต็ม', cancelButtonText: 'ยกเลิก' }).then(r => { if (r.isConfirmed) tplToEditor(); });
+    // รอบ 73 ขั้น 4: อยู่ในชุดเอกสาร → ป้ายบนแถบชื่อบอก "ฉบับ x/n" (ติดอยู่ด้านบนตลอดแม้เลื่อนหน้า) กดสลับฉบับได้
+    const S = typeof dsActive === 'function' ? dsActive() : null;
+    const setKind = S ? { kind: 'ฉบับ ' + (S.cur + 1) + '/' + S.ids.length + ' · ' + (DOC_KIND[t.kind] || ''), kindIcon: 'fa-layer-group', kindTitle: 'ชุดเอกสาร — กดเพื่อสลับฉบับ',
+      kindMenu: () => ['ฉบับในชุด'].concat(S.ids.map((id, i) => [i === S.cur ? 'fa-circle-dot' : 'fa-file-lines', (i + 1) + '. ' + dtFind(id).title + (dsMissing(id, S.docs[id]) ? ' — ขาด ' + dsMissing(id, S.docs[id]) : ' ✓'), () => { if (i !== S.cur) dsOpenDoc(i); }])) } : {};
+    const govdoc = () => cmdGovdocCheck(t.kind === 'letter' ? 'external' : 'internal', t.kind === 'letter' ? dtLetter(T.id, T.data) : dtMemo(T.id, T.data));
+    const fieldsOn = rbGet('rb_fields') !== '0';
+    const items = {
+      file: convFileTab({ word: tplDownload, pdf: tplPdf, copy: () => docCopy(dtPlainText(T.id, T.data)),
+        switchItem: { icon: 'fa-shuffle', label: 'เปลี่ยนแบบฟอร์ม', big: true, title: 'เปลี่ยนเป็นแบบฟอร์มอื่น — ค่าที่กรอกไว้ในช่องชื่อเดียวกันย้ายไปให้', menu: tplSwitchItems(t) },
+        extra: free ? [{ icon: 'fa-file-pen', label: 'แก้ถ้อยคำอิสระ', title: t.kind === 'memo' ? 'เปิดในตัวแก้บันทึกข้อความ (แก้ถ้อยคำ ตาราง ย่อหน้า เกษียน ได้ทุกอย่าง)' : 'เปิดในตัวแก้หนังสือภายนอก (แก้ถ้อยคำได้อิสระ)', fn: tplToEditor }] : [] }),
+      insert: [
+        { label: 'ย่อหน้า', items: [{ icon: 'fa-paragraph', label: 'ย่อหน้าใหม่', big: true, keepFocus: true, title: 'แทรกย่อหน้าต่อจากย่อหน้าที่เลือก (หรือกด Enter ในหน้ากระดาษ)', fn: () => rbDocAct(host(), 'insert') }] },
+        // แบบพิมพ์ราชการจัดหน้าตามแบบ = ปิดปุ่มพร้อมคำอธิบาย · บันทึกข้อความ/หนังสือภายนอก = เปิดในตัวแก้ที่แทรกได้ทุกตำแหน่ง
+        { label: 'ตาราง / หน้า', items: [{ icon: 'fa-table', label: 'ตาราง', disabled: !free, title: free ? 'แทรกตาราง — เปิดเอกสารนี้ในตัวแก้แบบเต็ม (แทรกได้ทุกตำแหน่ง)' : 'แบบพิมพ์ราชการนี้จัดหน้าตามแบบ แทรกตารางเองไม่ได้', fn: toFree },
+          { icon: 'fa-file-circle-plus', label: 'ขึ้นหน้าใหม่', disabled: !free, title: free ? 'ขึ้นหน้าใหม่ — เปิดเอกสารนี้ในตัวแก้แบบเต็ม' : 'แบบพิมพ์ราชการนี้จัดหน้าตามแบบ ขึ้นหน้าใหม่เองไม่ได้', fn: toFree }] },
+        { label: 'ข้อความ', items: [{ icon: 'fa-quote-left', label: 'ถ้อยคำมาตรฐาน', keepFocus: true, menu: RB_PHRASES.map(p => ['fa-quote-left', p, () => rbInsertText(p + ' ')]) },
+          t.kind === 'memo' ? { icon: 'fa-signature', label: 'คำลงท้าย', keepFocus: true, menu: RB_CLOSE_MEMO.map(p => ['fa-signature', p, () => tplSetClosing(p)]) } : null] }
+      ],
+      facts: [rbUnitGroup((u, part, val) => tplApplyUnit(u, part, val), { to: t.kind === 'memo' && (t.fields || []).some(f => f.k === 'to'), sign: (t.fields || []).some(f => f.k === 'signName') }), rbSetGroup(true),
+        { label: 'ข้อมูลในช่อง', items: [{ icon: 'fa-flask', label: 'ข้อมูลตัวอย่าง', title: 'ใส่ข้อมูลตัวอย่าง (Placeholder) ดูหน้าตาเอกสาร', fn: tplFillExample }, { icon: 'fa-eraser', label: 'ล้างช่องทั้งหมด', fn: tplClear }] }],
+      review: [{ label: 'ตรวจเอกสาร', items: [{ icon: 'fa-spell-check', label: 'ตรวจหลักการเขียน', big: true, disabled: t.kind === 'form', title: t.kind === 'form' ? 'แบบพิมพ์ใช้ถ้อยคำตามแบบทางราชการ' : 'ตรวจตามหลักการเขียนหนังสือราชการ', fn: govdoc },
+        { icon: 'fa-list-check', label: 'ช่องที่ยังไม่กรอก', auto: true, fn: tplMissing },
+        { icon: 'fa-i-cursor', label: 'ไปช่องว่างถัดไป', auto: true, keepFocus: true, title: 'เลือกช่องว่าง [...] หรือเส้นประถัดไปบนหน้ากระดาษให้พิมพ์แทน', fn: () => rbNextBlank(host()) },
+        { icon: 'fa-arrow-down-1-9', label: 'เรียงเลขข้อใหม่', auto: true, keepFocus: true, fn: () => peRenumberAll(host()) }] }],
+      view: rbViewGroups({ zoom: () => { renderConverter(); },
+        extra: { label: 'แสดง', items: [{ icon: 'fa-table-columns', label: 'ช่องกรอก', on: fieldsOn, title: 'แสดง/ซ่อนช่องกรอกด้านซ้าย', fn: () => { rbSet('rb_fields', fieldsOn ? '0' : '1'); renderConverter(); } }] },
+        digits: t.lockDigits ? null : { value: dtDigits(t, T.data), options: [['thai', 'ไทย'], ['arabic', 'อารบิก']], onChange: v => { T.data.digits = v; tplQueue(); } } }),
+      ai: rbAiGroup([{ icon: 'fa-wand-magic-sparkles', label: 'เติมจากข้อเท็จจริง', big: true, auto: true, title: 'พิมพ์/วางข้อเท็จจริง แล้ว AI เติมช่องให้ (ช่องที่กรอกไว้คงเดิม)', fn: tplAiFill }, rbChatItem(),
+        { icon: 'fa-pen-fancy', label: 'ร่างฉบับใหม่', title: 'ให้ AI ร่างเอกสารใหม่จากคำสั่ง', fn: () => convShowEntry('ai') },
+        { icon: 'fa-file-import', label: 'อ่านไฟล์ / ภาพ', title: 'อ่าน Word / PDF / ภาพ แล้วจัดลงแบบฟอร์ม', fn: () => convShowEntry('file') }])
+    };
+    return docRibbon({ key: 'tpl', kind: kindText, ...setKind, back: { label: 'คลังแบบฟอร์ม', title: 'กลับไปเลือกแบบฟอร์มอื่นในคลัง', fn: () => tplBack('library') },
+      // ชุดเอกสาร: ช่องชื่อ = ชื่อชุด (ชื่อไฟล์ zip และในเอกสารที่เคยทำ)
+      title: typeof dsActive === 'function' && dsActive() ? { value: dsActive().title, onInput: v => { const S = dsActive(); if (S) { S.title = v; Conv.tplDirty = true; } } } : { value: T.title, onInput: v => { T.title = v; tplQueue(); } },
+      save: () => convSave(false), saveLabel: Conv.savedId ? 'บันทึก' : 'บันทึกเก็บไว้', word: tplDownload, print: tplPdf, savedId: () => !!Conv.savedId, autoSave: true,
+      hist: { owner: T, saved: !!Conv.savedId, get: () => JSON.stringify([T.data, T.title]),
+        set: s => { const v = JSON.parse(s); T.data = v[0]; T.title = v[1]; Conv.tplDirty = true; rbHistKeep(T); renderConverter(); if (Conv.savedId) { clearTimeout(Conv.saveTimer); Conv.saveTimer = setTimeout(() => convSave(true), 2500); } } },
+      pe: { note: 'คลิกข้อความบนหน้ากระดาษเพื่อพิมพ์แก้ · Enter ขึ้นย่อหน้าใหม่ (เลขข้อถัดไปให้เอง) · Tab / Shift+Tab เปลี่ยนระดับหัวข้อ' }, tabs: items });
+  }
+  function tplSwitchItems(t) {
+    const same = DT_TEMPLATES.filter(x => x.cat === t.cat && x.id !== t.id && x.kind !== 'link');
+    const items = same.map(x => ['fa-file-lines', x.title + (x.code && x.title.indexOf(x.code) === -1 ? ' (' + x.code + ')' : ''), () => tplSwitch(x.id)]);
+    if (items.length) items.unshift('แบบอื่นในหมวดเดียวกัน');
+    if (items.length) items.push('-');
+    items.push(['fa-table-cells-large', 'เลือกจากคลังทั้งหมด…', () => tplBack('library')]);
+    return items;
+  }
+  // คำลงท้าย (บรรทัด "จึงเรียนมาเพื่อ...") ของบันทึกข้อความจากแม่แบบ
+  function tplSetClosing(text) {
+    const s = peSlot('c0', true);
+    if (!s) return;
+    s.t = text;
+    peTouch(true, { ref: 'c0' });
+  }
+  // ช่องที่ต้องกรอก (*) ที่ยังว่าง → ไฮไลต์ในช่องกรอก แล้วไปที่ช่องแรก
+  function tplMissing() {
+    const T = Conv.tpl;
+    const t = dtFind(T.id);
+    const empty = (t.fields || []).filter(f => (Array.isArray(T.data[f.k]) ? !T.data[f.k].length : !String(T.data[f.k] || '').trim()));
+    const req = empty.filter(f => f.req);
+    document.querySelectorAll('.tpl-form .is-missing').forEach(x => x.classList.remove('is-missing'));
+    if (!empty.length) return rbToast('success', 'กรอกครบทุกช่องแล้ว');
+    if (rbGet('rb_fields') === '0') { rbSet('rb_fields', '1'); renderConverter(); }
+    setTimeout(() => {
+      let first = null;
+      empty.forEach(f => { const w = document.querySelector('.tpl-form [data-k="' + f.k + '"]'); if (w) { w.classList.add('is-missing'); if (!first) first = w; } });
+      document.querySelector('.tpl-ed') && document.querySelector('.tpl-ed').classList.add('show-fields');
+      if (first) { first.scrollIntoView({ behavior: 'smooth', block: 'center' }); const i = first.querySelector('input, textarea'); if (i) i.focus({ preventScroll: true }); }
+    }, 30);
+    rbToast(req.length ? 'warning' : 'info', (req.length ? 'ช่องที่ต้องกรอก (*) ยังว่าง ' + req.length + ' ช่อง · ' : '') + 'ยังว่างทั้งหมด ' + empty.length + ' ช่อง (ไฮไลต์สีเหลือง)');
+  }
+
+  /* ---------- ตัวแก้บันทึกข้อความ ---------- */
+  function convKindNode() { return docSeg([['internal', CONV_TYPES.internal], ['external', CONV_TYPES.external]], Conv.type, k => convSwitch(k), 'ชนิดเอกสาร'); }
+  function convTitleOf() {
+    const h = Conv.type === 'external' ? (Conv.ext || {}) : ((Conv.doc || {}).header || {});
+    return String(h.subject || '').trim() || String(Conv.fileName || '').replace(/\.[a-z0-9]+$/i, '') || (Conv.type === 'external' ? 'หนังสือภายนอก (ยังไม่มีเรื่อง)' : 'บันทึกข้อความ (ยังไม่มีเรื่อง)');
+  }
+  function convEndorseGo() {
+    const p = document.querySelector('#convBody .ed-panel');
+    if (p) { p.scrollIntoView({ behavior: 'smooth', block: 'start' }); p.classList.add('is-flash'); setTimeout(() => p.classList.remove('is-flash'), 1800); }
+  }
+  function convMemoRibbon(d) {
+    const root = () => document.querySelector('#convBody .cmd-sheets');
+    const paste = document.getElementById('convPaste');
+    const resplit = paste && paste.value.trim() ? [{ icon: 'fa-scissors', label: 'แยกส่วนอีกครั้ง', title: 'แยกส่วนจากข้อความที่วางไว้อีกครั้ง', fn: convReadText }] : [];
+    const page = !Conv.textMode;
+    const setClose = text => { const lines = String(d.closing || '').split('\n'); lines[0] = text; d.closing = lines.join('\n'); renderConverter(); };
+    const tabs = {
+      file: convFileTab({ word: convDownload, pdf: convPdf, copy: convCopy, kindNode: convKindNode(), extra: resplit }),
+      home: page ? [] : [{ label: 'โหมดแบบข้อความ', items: [{ icon: 'fa-file-lines', label: 'แก้บนหน้ากระดาษ', big: true, title: 'กลับไปแก้บนหน้ากระดาษ (ลักษณะหัวข้อ · จัดย่อหน้า)', fn: () => { Conv.textMode = false; renderConverter(); } }] }],
+      insert: [
+        { label: 'ย่อหน้า', items: [{ icon: 'fa-paragraph', label: 'ย่อหน้าใหม่', big: true, keepFocus: true, disabled: !page, title: 'แทรกย่อหน้าต่อจากย่อหน้าที่เลือก (หรือกด Enter)', fn: () => rbDocAct(root(), 'insert') }] },
+        { label: 'ตาราง / หน้า', items: [{ icon: 'fa-table', label: 'ตาราง', keepFocus: true, disabled: !page, title: 'แทรกตาราง 2×2 ต่อจากย่อหน้าที่เลือก (เพิ่มแถว/คอลัมน์ได้ในตาราง)', fn: () => rbDocAct(root(), 'table') },
+          { icon: 'fa-file-circle-plus', label: 'ขึ้นหน้าใหม่', keepFocus: true, disabled: !page, title: 'ขึ้นหน้าใหม่ก่อนย่อหน้าที่เลือก', fn: () => rbDocAct(root(), 'pageBreak') }] },
+        { label: 'ข้อความ', items: [{ icon: 'fa-quote-left', label: 'ถ้อยคำมาตรฐาน', keepFocus: true, disabled: !page, menu: RB_PHRASES.map(p => ['fa-quote-left', p, () => rbInsertText(p + ' ')]) },
+          { icon: 'fa-signature', label: 'คำลงท้าย', menu: RB_CLOSE_MEMO.map(p => ['fa-signature', p, () => setClose(p)]) }] }
+      ],
+      facts: [rbUnitGroup((u, part, val) => convApplyUnit(u, part, val), { to: true, sign: true }), rbSetGroup(false)],
+      review: [{ label: 'ตรวจเอกสาร', items: [{ icon: 'fa-spell-check', label: 'ตรวจหลักการเขียน', big: true, fn: () => cmdGovdocCheck('internal', d) },
+        { icon: 'fa-i-cursor', label: 'ไปช่องว่างถัดไป', auto: true, keepFocus: true, disabled: !page, fn: () => rbNextBlank(root()) },
+        { icon: 'fa-arrow-down-1-9', label: 'เรียงเลขข้อใหม่', auto: true, keepFocus: true, disabled: !page, fn: () => peRenumberAll(root()) }] },
+        { label: 'ผู้บังคับบัญชา', items: [{ icon: 'fa-pen-nib', label: 'เกษียนหนังสือ', big: true, title: 'เกษียนหนังสือต่อให้ผู้บังคับบัญชา (กล่องข้อความบนหนังสือ)', fn: convEndorseGo }] }],
+      view: rbViewGroups({ zoom: () => renderConverter(),
+        extra: { label: 'วิธีแก้', items: [{ icon: 'fa-file-lines', label: 'หน้ากระดาษ', on: page, fn: () => { Conv.textMode = false; renderConverter(); } },
+          { icon: 'fa-keyboard', label: 'แบบข้อความ', on: !page, title: 'ช่องกรอก + ตัวอย่างกระดาษ', fn: () => { Conv.textMode = true; renderConverter(); } }] },
+        digits: { value: d.digits || 'arabic', options: [['arabic', 'อารบิก'], ['thai', 'ไทย'], ['keep', 'ตามต้นฉบับ']], onChange: v => { d.digits = v; if (Conv.textMode) convQueuePreview(); else renderConverter(); } } }),
+      ai: rbAiGroup([rbChatItem(), { icon: 'fa-wand-magic-sparkles', label: 'ข้อความยาว → บันทึกข้อความ', big: true, auto: true, title: 'พิมพ์/วางเรื่องราว แล้ว AI เรียบเรียงลงแบบบันทึกข้อความ (หัวบันทึกเดิมคงไว้)', fn: () => convShowEntry('ai') },
+        { icon: 'fa-file-import', label: 'อ่านไฟล์ / ภาพ', fn: () => convShowEntry('file') }])
+    };
+    return docRibbon({ key: 'memo', kind: 'บันทึกข้อความ', kindMenu: [['fa-envelope', 'แปลงเป็นหนังสือภายนอก', () => convSwitch('external')]], title: { value: convTitleOf(), get: convTitleOf },
+      save: () => convSave(false), saveLabel: Conv.savedId ? 'บันทึก' : 'บันทึกเก็บไว้', word: convDownload, print: convPdf, savedId: () => !!Conv.savedId,
+      hist: { owner: d, saved: !!Conv.savedId, get: () => JSON.stringify(Conv.doc), set: s => { Conv.doc = JSON.parse(s); rbHistKeep(Conv.doc); renderConverter(); } },
+      pe: page ? { note: 'คลิกย่อหน้าในเนื้อหา · Enter ขึ้นย่อหน้าใหม่ (เลขข้อถัดไปให้เอง) · Tab / Shift+Tab เปลี่ยนระดับหัวข้อ' } : null, tabs: tabs });
+  }
+
+  /* ---------- ตัวแก้หนังสือภายนอก ---------- */
+  function convLetterRibbon() {
+    const L = Conv.ext;
+    const root = () => document.querySelector('#convBody .cmd-sheets');
+    const paste = document.getElementById('convPaste');
+    const resplit = paste && paste.value.trim() ? [{ icon: 'fa-scissors', label: 'แยกส่วนอีกครั้ง', title: 'แยกส่วนจากข้อความที่วางไว้อีกครั้ง', fn: convReadText }] : [];
+    const setClose = text => {
+      const i = L.body.map(b => b.t).lastIndexOf('p');
+      if (i !== -1 && /^จึง/.test(String(L.body[i].text || '').trim())) L.body[i].text = text; else L.body.push({ t: 'p', text: text });
+      renderConverter();
+    };
+    const optRow = (k, ph) => () => { if (!String(L[k] || '').trim()) L[k] = ph; renderConverter(); setTimeout(() => rbNextBlank(root()), 60); };
+    const tabs = {
+      file: convFileTab({ word: convDownloadExternal, pdf: convPdf, copy: convCopy, kindNode: convKindNode(), extra: resplit }),
+      insert: [
+        { label: 'ย่อหน้า', items: [{ icon: 'fa-paragraph', label: 'ย่อหน้าใหม่', big: true, keepFocus: true, title: 'แทรกย่อหน้าต่อจากย่อหน้าที่เลือก (หรือกด Enter)', fn: () => rbDocAct(root(), 'insert') }] },
+        { label: 'ตาราง / หน้า', items: [{ icon: 'fa-table', label: 'ตาราง', keepFocus: true, fn: () => rbDocAct(root(), 'table') }, { icon: 'fa-file-circle-plus', label: 'ขึ้นหน้าใหม่', keepFocus: true, fn: () => rbDocAct(root(), 'pageBreak') }] },
+        { label: 'หัวหนังสือ', items: [{ icon: 'fa-link', label: 'อ้างถึง', fn: optRow('refs', '[หนังสือที่อ้างถึง]') }, { icon: 'fa-paperclip', label: 'สิ่งที่ส่งมาด้วย', fn: optRow('attach', '[สิ่งที่ส่งมาด้วย]') }] },
+        { label: 'ข้อความ', items: [{ icon: 'fa-quote-left', label: 'ถ้อยคำมาตรฐาน', keepFocus: true, menu: RB_PHRASES.map(p => ['fa-quote-left', p, () => rbInsertText(p + ' ')]) },
+          { icon: 'fa-signature', label: 'คำลงท้าย', menu: RB_CLOSE_LETTER.map(p => ['fa-signature', p, () => setClose(p)]) }] }
+      ],
+      facts: [rbUnitGroup((u, part, val) => convApplyUnit(u, part, val), { to: false, sign: true }), rbSetGroup(false),
+        { label: 'หัวหนังสือที่จำไว้', items: [{ icon: 'fa-id-card', label: 'ใช้หัวหนังสือที่จำไว้', fn: () => { const h = cmdHead(); Object.assign(L, { no: L.no || h.no, office: h.office, signName: h.signName, signPos: h.signPos, owner: h.owner }); renderConverter(); } },
+          { icon: 'fa-bookmark', label: 'จำหัวหนังสือนี้', title: 'จำหัวหนังสือ / ผู้ลงนาม ไว้ใช้ฉบับต่อไป', fn: () => { cmdSaveHead(L); rbToast('success', 'จำหัวหนังสือ / ผู้ลงนามแล้ว'); } }] }],
+      review: [{ label: 'ตรวจเอกสาร', items: [{ icon: 'fa-spell-check', label: 'ตรวจหลักการเขียน', big: true, fn: () => cmdGovdocCheck('external', L) },
+        { icon: 'fa-i-cursor', label: 'ไปช่องว่างถัดไป', auto: true, keepFocus: true, fn: () => rbNextBlank(root()) },
+        { icon: 'fa-arrow-down-1-9', label: 'เรียงเลขข้อใหม่', auto: true, keepFocus: true, fn: () => peRenumberAll(root()) }] },
+        { label: 'ผู้บังคับบัญชา', items: [{ icon: 'fa-pen-nib', label: 'เกษียนหนังสือ', big: true, fn: convEndorseGo }] }],
+      view: rbViewGroups({ zoom: () => renderConverter(), digits: { value: Conv.extDigits, options: [['thai', 'ไทย'], ['arabic', 'อารบิก'], ['keep', 'ตามที่พิมพ์']], onChange: v => { Conv.extDigits = v; renderConverter(); } } }),
+      ai: rbAiGroup([rbChatItem(), { icon: 'fa-pen-fancy', label: 'ให้ AI ร่างฉบับใหม่', big: true, fn: () => convShowEntry('ai') }, { icon: 'fa-file-import', label: 'อ่านไฟล์ / ภาพ', fn: () => convShowEntry('file') }])
+    };
+    return docRibbon({ key: 'letter', kind: 'หนังสือภายนอก', kindMenu: [['fa-file-lines', 'แปลงเป็นบันทึกข้อความ (หนังสือภายใน)', () => convSwitch('internal')]], title: { value: convTitleOf(), get: convTitleOf },
+      save: () => convSave(false), saveLabel: Conv.savedId ? 'บันทึก' : 'บันทึกเก็บไว้', word: convDownloadExternal, print: convPdf, savedId: () => !!Conv.savedId,
+      hist: { owner: L, saved: !!Conv.savedId, get: () => JSON.stringify([Conv.ext, Conv.extDigits]), set: s => { const v = JSON.parse(s); Conv.ext = v[0]; Conv.extDigits = v[1]; rbHistKeep(Conv.ext); renderConverter(); } },
+      pe: { note: 'คลิกย่อหน้าในเนื้อหา · Enter ขึ้นย่อหน้าใหม่ (เลขข้อถัดไปให้เอง) · Tab / Shift+Tab เปลี่ยนระดับหัวข้อ' }, tabs: tabs });
+  }
+  // ซูมหน้ากระดาษของตัวแก้บันทึกข้อความ/หนังสือภายนอก (กล่อง .cmd-sheets)
+  function convFit() {
+    const s = document.querySelector('#convBody .cmd-sheets');
+    if (s) rbFitBox(s.parentElement, s);
+  }
+  window.addEventListener('resize', () => { clearTimeout(convFit.t); convFit.t = setTimeout(convFit, 150); });
+</script>

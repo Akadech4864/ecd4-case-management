@@ -3,7 +3,7 @@
      รายการของฉัน (Admin เห็นทั้งหมด) ใหม่สุดก่อน · เปิดต่อ · ลบ · บันทึกจากหน้าแปลงเอกสาร (ปุ่ม "บันทึก" และบันทึกให้เองตอนดาวน์โหลด/พิมพ์)
      และหน้าเกษียนหนังสือ (บันทึกให้เองทุกครั้งที่แก้การเกษียน) · ต้นฉบับ PDF/ภาพเก็บใน Drive เปิดได้เฉพาะคนที่ทำและ Admin */
   const OD = { lists: {}, open: {} };
-  const OD_KIND = { internal: 'บันทึกข้อความ', external: 'หนังสือภายนอก', file: 'หนังสือที่รับมา', template: 'แบบฟอร์มจากคลัง' };
+  const OD_KIND = { internal: 'บันทึกข้อความ', external: 'หนังสือภายนอก', file: 'หนังสือที่รับมา', template: 'แบบฟอร์มจากคลัง', set: 'ชุดเอกสาร' };
 
   async function odRenderList(hostId, page, onOpen) {
     const host = document.getElementById(hostId);
@@ -25,7 +25,7 @@
       const open = el('button', 'od-open');
       open.type = 'button';
       open.append(el('span', 'od-kind is-' + d.kind, OD_KIND[d.kind] || d.kind), el('b', '', d.title || '(ไม่มีชื่อ)'),
-        el('small', 'text-secondary', [d.endorse ? 'เกษียน ' + d.endorse + ' ระดับ' : '', d.hasFile ? 'มีต้นฉบับ' : '', String(d.updatedAt || '').slice(0, 16), d.by].filter(Boolean).join(' · ')));
+        el('small', 'text-secondary', [d.count ? d.count + ' ฉบับ' : '', d.caseName ? 'คดี: ' + d.caseName : '', d.endorse ? 'เกษียน ' + d.endorse + ' ระดับ' : '', d.hasFile ? 'มีต้นฉบับ' : '', String(d.updatedAt || '').slice(0, 16), d.by].filter(Boolean).join(' · ')));
       open.addEventListener('click', () => odOpen(d.id, onOpen));
       const del = el('button', 'btn btn-sm btn-outline-danger');
       del.type = 'button';
@@ -33,7 +33,7 @@
       del.setAttribute('aria-label', 'ลบ ' + (d.title || ''));
       del.append(el('i', 'fas fa-trash'));
       del.addEventListener('click', async () => {
-        const ok = await Swal.fire({ icon: 'warning', title: 'ลบ "' + (d.title || '') + '"?', text: 'ลบออกจากรายการ (ต้นฉบับใน Drive ยังอยู่)', showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก' });
+        const ok = await Swal.fire({ icon: 'warning', title: 'ลบ "' + escapeHtml(d.title || '') + '"?', text: 'ลบออกจากรายการ (ต้นฉบับใน Drive ยังอยู่)', showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก' });
         if (!ok.isConfirmed) return;
         const r = await callApi('apiDeleteOfficeDoc', d.id);
         if (!r || !r.success) return showApiError(r, 'ลบไม่สำเร็จ');
@@ -61,9 +61,14 @@
   // บันทึก: { id, page, kind, title, data, orig ({ name, mime, base64 } ส่งครั้งแรกครั้งเดียว) } → id
   async function odSave(x, quiet) {
     const payload = { id: x.id || '', page: x.page, kind: x.kind, title: x.title, data: x.data };
+    if (x.caseId !== undefined) payload.caseId = x.caseId;   // รอบ 73 ขั้น 4: ผูกกับคดี
     if (x.orig && !x.hasFile) payload.file = { fileName: x.orig.name, mimeType: x.orig.mime, base64: x.orig.base64 };
     const res = await callApi('apiSaveOfficeDoc', payload);
-    if (!res || !res.success) { if (!quiet) showApiError(res, 'บันทึกไม่สำเร็จ'); return ''; }
+    if (!res || !res.success) {
+      if (!quiet) showApiError(res, 'บันทึกไม่สำเร็จ');
+      else if (typeof rbSaveFailed === 'function') rbSaveFailed(res && res.message);   // รอบ 73: บันทึกอัตโนมัติไม่สำเร็จ → แจ้งในแถบเมนู
+      return '';
+    }
     if (!quiet) Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1600, showConfirmButton: false, title: res.message });
     return res.id;
   }

@@ -148,7 +148,11 @@
       const res = el('div', 'dtl-results');
       res.id = 'dtlResults';
       res.setAttribute('aria-live', 'polite');
-      top.append(search, chips);
+      // รอบ 73 ขั้น 3: เลือกหน่วยงานของเอกสาร (แบบที่เปิดจะเติมหัวหนังสือจากหน่วยงานนี้)
+      const row = el('div', 'dtl-search-row');
+      row.append(search);
+      if (typeof udLibraryPicker === 'function') row.append(udLibraryPicker());
+      top.append(row, chips);
       host.append(top, res);
     }
     dtlResults();
@@ -169,7 +173,9 @@
       return b;
     }));
     const list = all.filter(x => !DocLib.cat || x.cat === DocLib.cat);
-    if (!list.length) return host.replaceChildren(el('div', 'empty-state py-4', 'ไม่พบแบบฟอร์มที่ตรงกับคำค้น — ลองคำที่สั้นลง หรือเลือก "ทั้งหมด"'));
+    // รอบ 73 ขั้น 4: ชุดเอกสาร (หลายฉบับ เรื่องเดียวกัน) แสดงก่อนตาราง เมื่อดู "ทั้งหมด"
+    const sets = !DocLib.cat && typeof dsLibraryRow === 'function' ? dsLibraryRow(DocLib.q) : null;
+    if (!list.length) return host.replaceChildren(...[sets, el('div', 'empty-state py-4', 'ไม่พบแบบฟอร์มที่ตรงกับคำค้น — ลองคำที่สั้นลง หรือเลือก "ทั้งหมด"')].filter(Boolean));
     // ตารางเดียว: แบบฟอร์ม | คำอธิบาย | ดูตัวอย่าง | สร้างเอกสาร · หัวหมวดเป็นแถวคั่น (จอเล็กเรียงเป็นแถวซ้อน ดู styles)
     const table = el('table', 'dtl-table');
     table.setAttribute('aria-label', 'คลังแบบฟอร์ม');
@@ -196,7 +202,7 @@
     });
     const wrap = el('div', 'dtl-table-wrap');
     wrap.append(table);
-    host.replaceChildren(wrap);
+    host.replaceChildren(...[sets, wrap].filter(Boolean));
   }
 
   function dtlRow(x) {
@@ -269,13 +275,17 @@
     const t = dtFind(id);
     if (!t || t.kind === 'link') return;
     const o = opts || {};
-    Object.assign(Conv, { type: 'template', tpl: { id: id, data: data ? JSON.parse(JSON.stringify(data)) : dtDefaults(id), title: o.title || t.title },
+    // รอบ 73 ขั้น 3: แบบใหม่ (ไม่มีข้อมูลเดิม) เติมหัวหนังสือจากหน่วยงานที่จำไว้ เฉพาะช่องที่ว่าง (script_unitdoc)
+    const fresh = data ? JSON.parse(JSON.stringify(data)) : (typeof udFreshTpl === 'function' ? udFreshTpl(id, dtDefaults(id)) : dtDefaults(id));
+    if (!o.inSet) { Conv.set = null; clearTimeout(Conv.saveTimer); }   // รอบ 73 ขั้น 4: เปิดแบบเดี่ยว = ออกจากชุดเอกสาร (script_docset) · ยกเลิกบันทึกอัตโนมัติที่ค้างของฉบับเดิม
+    Object.assign(Conv, { type: 'template', tpl: { id: id, data: fresh, title: o.title || t.title, ai: Array.isArray(o.ai) ? o.ai.slice() : [] },
       doc: null, ext: null, endorse: [], orig: null, fileName: '', savedId: o.savedId || '', savedFile: false, note: o.note || '', entryOpen: false, tplDirty: false });
     if (AppNav.page !== 'convert') showPage('convert'); else renderConverter();
     setTimeout(() => { const b = document.getElementById('convBody'); if (b) b.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 30);
   }
 
   function tplQueue() {
+    if (typeof dsSync === 'function') dsSync();   // รอบ 73 ขั้น 4: ข้อเท็จจริงร่วมของชุดเอกสาร
     Conv.tplDirty = true;
     clearTimeout(Conv.tplTimer);
     Conv.tplTimer = setTimeout(tplPreview, 300);
@@ -286,61 +296,36 @@
     const T = Conv.tpl;
     const t = dtFind(T.id);
     const cat = DT_CATEGORIES.find(c => c.key === t.cat) || {};
-    const wrap = el('div', 'tpl-ed');
-    // รอบ 72: ตำแหน่งปัจจุบัน + ย้อนกลับไปคลัง + เปลี่ยนแบบฟอร์ม (ย้ายค่าที่ชื่อช่องตรงกัน)
-    const crumb = el('nav', 'tpl-crumb');
-    crumb.setAttribute('aria-label', 'ตำแหน่งในหน้า');
-    const crumbLink = (text, fn) => { const b = el('button', 'tpl-crumb-link', text); b.type = 'button'; b.addEventListener('click', fn); return b; };
-    crumb.append(crumbLink('สร้าง / แปลงเอกสาร', () => tplBack('')), el('span', 'tpl-crumb-sep', '›'),
-      crumbLink('คลังแบบฟอร์ม', () => tplBack('library')), el('span', 'tpl-crumb-sep', '›'));
-    const here = el('span', 'tpl-crumb-here', t.title);
-    here.setAttribute('aria-current', 'page');
-    crumb.append(here);
-    const nav = el('div', 'tpl-nav');
-    const back = actionButton('btn-sm btn-outline-secondary', 'fa-arrow-left', 'คลังแบบฟอร์ม', () => tplBack('library'));
-    back.title = 'กลับไปเลือกแบบฟอร์มอื่นในคลัง';
-    nav.append(back, tplSwitchMenu(t));
-    const head = el('div', 'tpl-head');
-    const info = el('div', 'min-w-0');
-    info.append(el('div', 'small text-secondary', [cat.no ? cat.no + ' ' + cat.title : '', DOC_KIND[t.kind], t.code].filter(Boolean).join(' · ')), el('div', 'tpl-title', t.title));
-    const name = el('input', 'form-control form-control-sm tpl-name');
-    name.value = T.title;
-    name.maxLength = 120;
-    name.setAttribute('aria-label', 'ชื่อไฟล์เอกสาร');
-    name.title = 'ชื่อไฟล์เอกสาร (ใช้ตั้งชื่อไฟล์ Word และในรายการเอกสารที่เคยทำ)';
-    name.addEventListener('input', () => { T.title = name.value; tplQueue(); });
-    const nameRow = el('label', 'tpl-name-row');
-    nameRow.append(el('span', 'small text-secondary', 'ชื่อไฟล์'), name);
-    head.append(info, nameRow);
-
-    const more = [['fa-wand-magic-sparkles', 'ให้ AI ช่วยเติมจากข้อเท็จจริง', tplAiFill], '-', ['fa-flask', 'ใส่ข้อมูลตัวอย่าง (Placeholder)', tplFillExample], ['fa-eraser', 'ล้างช่องทั้งหมด', tplClear]];
-    if (t.kind === 'memo') more.push(['fa-file-lines', 'เปิดในตัวแก้บันทึกข้อความ (แก้ถ้อยคำได้อิสระ)', tplToEditor]);
-    if (t.kind === 'letter') more.push(['fa-envelope-open-text', 'เปิดในตัวแก้หนังสือภายนอก (แก้ถ้อยคำได้อิสระ)', tplToEditor]);
-    more.push('-', ['fa-rotate-left', 'เริ่มใหม่', convReset, 'is-danger']);
-    const bar = docBar({ save: () => convSave(false), saveLabel: Conv.savedId ? 'บันทึก' : 'บันทึกเก็บไว้',
-      exports: { word: tplDownload, pdf: tplPdf, copy: () => docCopy(dtPlainText(T.id, T.data)) },
-      digits: t.lockDigits ? null : { value: dtDigits(t, T.data), options: [['thai', 'ไทย'], ['arabic', 'อารบิก']], onChange: v => { T.data.digits = v; tplQueue(); } },
-      more: more });
-
-    const grid = el('div', 'tpl-grid');
+    // รอบ 73 ขั้น 2: แถบเมนูแบบ Word (script_docribbon) แทนตำแหน่ง/ปุ่มย้อนกลับ/ชื่อไฟล์/Action Bar/แถบรูปแบบเดิม — คำสั่งเดิมอยู่ครบในแท็บ
+    const mview = rbGet('rb_mview') || 'fields';
+    const wrap = el('div', 'tpl-ed rb-doc' + (mview === 'fields' ? ' show-fields' : ''));
+    const rb = tplRibbon(t, T);
+    const grid = el('div', 'tpl-grid' + (rbGet('rb_fields') === '0' ? ' is-nofields' : ''));
     const form = el('div', 'tpl-form');
+    const fh = el('div', 'tpl-form-head');
+    fh.append(el('span', 'fw-bold', 'ช่องกรอก'), el('span', 'small text-secondary', 'กรอกแล้วหน้ากระดาษเปลี่ยนตามทันที · * = ต้องกรอก'));
+    form.append(fh);
     if (t.note) form.append(el('div', 'app-notice small mb-2', t.note));
     (t.fields || []).forEach(f => form.append(tplField(f, T.data)));
+    if (typeof dsMarkFields === 'function') dsMarkFields(form);   // 🔗 ช่องที่ใช้ร่วมทั้งชุด · พื้นเหลือง = AI เติม
     const right = el('div', 'tpl-right');
     const issues = el('div');
     issues.id = 'tplIssues';
     const preview = el('div', 'a4-wrap tpl-preview');
     preview.id = 'tplPreview';
-    // รอบ 72 ขั้น 2: คลิกข้อความบนหน้ากระดาษแล้วพิมพ์แก้ได้ (script_paraedit) + แถบรูปแบบย่อหน้า
-    const peb = peBar('คลิกข้อความบนหน้ากระดาษเพื่อพิมพ์แก้ · Enter ขึ้นย่อหน้าใหม่ · Tab เยื้อง');
-    peWatch(preview, peb);
-    right.append(el('div', 'small fw-bold mb-2', 'เอกสาร (คลิกข้อความเพื่อแก้ไข · ตรงกับไฟล์ Word)'), issues, peb, preview);
+    peWatch(preview, rb.peBar);   // คลิกข้อความบนหน้ากระดาษแล้วพิมพ์แก้ได้ (script_paraedit) · รูปแบบย่อหน้า/ลักษณะหัวข้ออยู่ในแท็บหน้าแรก
+    right.append(issues, preview);
+    // มือถือ/จอแคบ: สลับ หน้ากระดาษ | ช่องกรอก (จอกว้างแสดงคู่กัน)
+    const sw = docSeg([['fields', 'ช่องกรอก'], ['paper', 'หน้ากระดาษ']], mview, v => { rbSet('rb_mview', v); wrap.classList.toggle('show-fields', v === 'fields'); if (v === 'paper') tplFit(preview); }, 'แสดงช่องกรอกหรือหน้ากระดาษ');
+    sw.classList.add('tpl-mobile-sw');
     grid.append(form, right);
-    wrap.append(crumb, nav, head, bar, grid);
+    const strip = typeof dsStrip === 'function' ? dsStrip() : null;   // แถบชุดเอกสาร (สลับฉบับ · zip · ผูกคดี)
+    wrap.append(rb);
+    if (strip) wrap.append(strip);
+    wrap.append(sw, grid);
     setTimeout(tplPreview, 0);
     return wrap;
   }
-
   /* ---------- รอบ 72: ย้อนกลับ / เปลี่ยนแบบฟอร์ม ---------- */
   // เมนู "เปลี่ยนแบบฟอร์ม": แบบอื่นในหมวดเดียวกัน + เลือกจากคลังทั้งหมด
   function tplSwitchMenu(t) {
@@ -444,10 +429,13 @@
   function tplField(f, d) {
     if (f.type !== 'list') {
       const wrap = el('label', 'tpl-field' + (f.type === 'long' ? ' is-long' : ''));
+      wrap.dataset.k = f.k;   // รอบ 73: ตรวจทาน › ช่องที่ยังไม่กรอก · ข้อมูลเรื่อง › หน่วยงาน
       wrap.append(el('span', 'tpl-label', f.label + (f.req ? ' *' : '')), tplInput(f, d));
+      wrap.addEventListener('input', () => wrap.classList.remove('is-missing'));
       return wrap;
     }
     const box = el('fieldset', 'tpl-list');
+    box.dataset.k = f.k;
     const legend = el('legend', 'tpl-label', f.label + (f.req ? ' *' : '') + (f.need ? ' (อย่างน้อย ' + f.need + ')' : ''));
     const rows = el('div', 'tpl-rows');
     if (!Array.isArray(d[f.k])) d[f.k] = [];
@@ -540,6 +528,7 @@
   function tplFit(host) {
     const box = host && host.firstElementChild;
     if (!box || !box.classList.contains('dtl-paper')) return;
+    if (typeof rbFitBox === 'function') return rbFitBox(host, box);   // รอบ 73: มุมมอง › ซูม (พอดีความกว้าง / 100% / 75% ...)
     box.style.zoom = '';
     const cs = getComputedStyle(host);
     const avail = host.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
@@ -567,7 +556,17 @@
     renderConverter();
   }
   function tplFillExample() { tplReplace(dtExample(Conv.tpl.id), 'ใส่ข้อมูลตัวอย่างแทนที่?'); }
-  function tplClear() { tplReplace(dtDefaults(Conv.tpl.id), 'ล้างช่องทั้งหมด?'); }
+  function tplClear() {
+    // รอบ 73: ในชุดเอกสาร ล้างเฉพาะช่องของฉบับนี้ — ช่อง 🔗 ที่ใช้ร่วมทั้งชุดคงไว้ (ไม่ลบข้อมูลของฉบับอื่น)
+    const S = typeof dsActive === 'function' ? dsActive() : null;
+    if (S) {
+      const L = dsShared(S);
+      const d = dtDefaults(Conv.tpl.id);
+      Object.keys(Conv.tpl.data).forEach(k => { if (L[Conv.tpl.id + '.' + k]) d[k] = Conv.tpl.data[k]; });
+      return tplReplace(d, 'ล้างช่องของฉบับนี้? (ช่อง 🔗 ที่ใช้ร่วมทั้งชุดคงไว้)');
+    }
+    tplReplace(dtDefaults(Conv.tpl.id), 'ล้างช่องทั้งหมด?');
+  }
   // บันทึกข้อความ / หนังสือภายนอกจากแม่แบบ → ตัวแก้เดิมของหน้า (แก้ถ้อยคำ ตาราง ย่อหน้า เกษียน ได้ทุกอย่าง)
   function tplToEditor() {
     const T = Conv.tpl;
@@ -661,7 +660,7 @@
       showLoader(false);
       if (!res || !res.success) return showApiError(res, 'AI ร่างไม่สำเร็จ');
       if (!res.id) return convAiMemo(text, { polish: true, purpose: '' }, res.message);
-      tplOpen(res.id, res.data, { note: docAiNote(res) });
+      tplOpen(res.id, res.data, { note: docAiNote(res), ai: res.aiKeys });
     } catch (error) {
       showError(error);
     }
@@ -693,6 +692,8 @@
       showLoader(false);
       if (!res || !res.success) return showApiError(res, 'AI เติมช่องไม่สำเร็จ');
       T.data = res.data;
+      T.ai = (res.aiKeys || []).slice();   // รอบ 73: ช่องที่ AI เติมมีพื้นเหลืองจนกว่าจะแก้
+      if (typeof dsActive === 'function' && dsActive()) dsActive().ai[T.id] = T.ai;
       Conv.note = docAiNote(res);
       renderConverter();
       tplQueue();
@@ -712,7 +713,7 @@
       const res = await callApi('apiAiDraftTemplate', { id: id, sourceText: text });
       showLoader(false);
       if (!res || !res.success) return showApiError(res, 'แปลงลงแบบฟอร์มไม่สำเร็จ');
-      tplOpen(res.id, res.data, { note: [note, docAiNote(res)].filter(Boolean).join(' · ') });
+      tplOpen(res.id, res.data, { note: [note, docAiNote(res)].filter(Boolean).join(' · '), ai: res.aiKeys });
     } catch (error) {
       showError(error);
     }

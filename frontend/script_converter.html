@@ -18,8 +18,12 @@
 
   /* ---------- รอบ 69: เอกสารที่เคยทำ (script_officedocs) ---------- */
   function convRenderSaved() { if (typeof odRenderList === 'function') odRenderList('convSaved', 'convert', convOpenSaved); }
-  function convOpenSaved(doc, file) {
+  async function convOpenSaved(doc, file) {
+    // รอบ 73: เอกสาร/ชุดที่เปิดอยู่ยังไม่บันทึก → ถามก่อน (บันทึก / ไปต่อ / อยู่หน้านี้)
+    if (doc.id !== Conv.savedId && !(await convConfirmLeave('เปิด "' + doc.title + '" หรือไม่?'))) return;
     const d = doc.data || {};
+    clearTimeout(Conv.saveTimer);   // รอบ 73: บันทึกอัตโนมัติที่ค้างของฉบับเดิมห้ามไปลงฉบับที่เปิดใหม่
+    if (d.type === 'set' && typeof dsOpenSaved === 'function') return dsOpenSaved(doc);   // รอบ 73 ขั้น 4: ชุดเอกสาร
     // รอบ 71: แบบฟอร์มจากคลัง → ตัวกรอกแม่แบบ
     if (d.type === 'template') {
       if (!dtFind(d.tpl)) return Swal.fire({ icon: 'warning', title: 'ไม่พบแม่แบบของเอกสารนี้ในคลัง' });
@@ -45,7 +49,18 @@
     window.scrollTo(0, 0);
   }
   // บันทึกฉบับนี้ (ปุ่มบันทึก · ดาวน์โหลด Word · พิมพ์) — quiet = ไม่แจ้งเตือน
-  async function convSave(quiet) {
+  // รอบ 73: กันบันทึกซ้อน (กด Ctrl+S ค้าง · กดบันทึกสองครั้ง · ดาวน์โหลด zip ระหว่างบันทึก) — ระหว่างรอ server จำไว้แล้วบันทึกซ้ำอีกครั้งเดียวหลังเสร็จ
+  function convSave(quiet) {
+    if (Conv._saving) { Conv._saveAgain = true; return Conv._saving; }
+    Conv._saving = convSaveNow(quiet).finally(() => {
+      Conv._saving = null;
+      if (Conv._saveAgain) { Conv._saveAgain = false; convSave(true); }
+    });
+    return Conv._saving;
+  }
+  async function convSaveNow(quiet) {
+    if (typeof dsActive === 'function' && dsActive()) return dsSave(quiet);   // รอบ 73 ขั้น 4: บันทึกทั้งชุดเป็นรายการเดียว
+    const snap = typeof rbSnap === 'function' ? rbSnap() : null;   // รอบ 73: สถานะ "บันทึกแล้ว" ในแถบเมนู
     if (Conv.type === 'template' && Conv.tpl) {
       const T = Conv.tpl;
       const tid = await odSave({ id: Conv.savedId, page: 'convert', kind: 'template', title: String(T.title || '').trim() || dtFind(T.id).title,
@@ -54,6 +69,7 @@
       const first = !Conv.savedId;
       Conv.savedId = tid;
       Conv.tplDirty = false;
+      if (typeof rbMarkSaved === 'function') rbMarkSaved(snap);
       convRenderSaved();
       if (first && !quiet) renderConverter();
       return;
@@ -64,9 +80,12 @@
     const id = await odSave({ id: Conv.savedId, page: 'convert', kind: Conv.type, title: title, orig: Conv.orig, hasFile: Conv.savedFile,
       data: { type: Conv.type, doc: Conv.doc, ext: Conv.ext, extDigits: Conv.extDigits, endorse: Conv.endorse || [], fileName: Conv.fileName } }, quiet);
     if (!id) return;
+    const first = !Conv.savedId;
     Conv.savedId = id;
     if (Conv.orig) Conv.savedFile = true;
+    if (typeof rbMarkSaved === 'function') rbMarkSaved(snap);
     convRenderSaved();
+    if (first && !quiet) renderConverter();   // ปุ่ม "บันทึกเก็บไว้" → "บันทึก"
   }
 
   function loadConverterPage() {
@@ -250,6 +269,8 @@
     Conv.doc.body = '';
     // หนังสือภายใน: ไม่เติมรหัส "ตช" ให้เอง (ที่ = รหัสและเลขทะเบียนหนังสือของหน่วยงานเจ้าของเรื่อง)
     if (/^ตช\s*$/.test(Conv.doc.header.docNumber || '')) Conv.doc.header.docNumber = '';
+    // รอบ 73 ขั้น 3: หน่วยงานที่เลือกไว้ (มีข้อมูลสำหรับเอกสาร) → หัวหนังสือ/รหัสหนังสือ/เรียน จากหน่วยงานนั้น
+    if (typeof udFreshConv === 'function' && udFreshConv()) Conv.note = 'ร่างใหม่ — หัวหนังสือจากหน่วยงาน "' + udShort(udCurrent()) + '" (เปลี่ยนได้ที่แท็บ ข้อมูลเรื่อง › หน่วยงาน)';
     Conv.type = type;
     renderConverter();
   }
@@ -345,8 +366,12 @@
       seg.append(b);
     });
     const parts = [seg];
-    if (has && !open) parts.push(el('span', 'small text-secondary', 'กำลังแก้เอกสารด้านล่าง · กดแท็บเพื่อเริ่มเอกสารใหม่'));
+    if (has && open) {
+      const close = actionButton('btn-sm btn-outline-light', 'fa-xmark', 'ปิด กลับไปที่เอกสาร', () => { Conv.entryOpen = false; convRenderTabs(); const b = document.getElementById('convBody'); if (b) b.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+      parts.push(close);
+    }
     bar.replaceChildren(...parts);
+    bar.hidden = has && !open;   // รอบ 73: กำลังแก้เอกสาร = ทางเข้าทั้ง 3 อยู่ในแถบเมนู ไฟล์ › สร้างใหม่
     document.querySelectorAll('#convertPage .conv-entry').forEach(sec => sec.classList.toggle('d-none', !open || sec.dataset.entry !== Conv.tab));
     if (open && Conv.tab === 'library') dtlRender();
     if (open && Conv.tab === 'ai') convAiRender();
@@ -357,14 +382,20 @@
     convRenderTabs();
     if (!host) return;
     if (!convHasDoc()) return host.replaceChildren();
-    const note = Conv.note ? el('div', 'app-notice mb-2', Conv.note) : '';
+    // ข้อความแจ้ง (ปิดได้)
+    let note = '';
+    if (Conv.note) {
+      note = el('div', 'app-notice mb-2 conv-note');
+      const x = el('button', 'btn-close btn-close-sm conv-note-x');
+      x.type = 'button';
+      x.setAttribute('aria-label', 'ปิดข้อความแจ้ง');
+      x.addEventListener('click', () => { Conv.note = ''; note.remove(); });
+      note.append(el('span', '', Conv.note), x);
+    }
     if (Conv.type === 'template') return host.replaceChildren(...[note, tplEditor()].filter(Boolean));
-    const top = el('div', 'conv-type');
-    top.append(el('span', 'small fw-bold', 'ชนิดเอกสาร:'));
-    // สลับชนิด = แปลงเนื้อหา (ตัวเลือกเดียว — ไม่มีปุ่ม "แปลงเป็น..." ซ้ำในแถบคำสั่ง)
-    top.append(docSeg([['internal', CONV_TYPES.internal], ['external', CONV_TYPES.external]], Conv.type, k => convSwitch(k), 'ชนิดเอกสาร'));
-    if (Conv.type === 'external') return host.replaceChildren(...[top, note, convExternalView(), convEndorse()].filter(Boolean));
-    host.replaceChildren(...[top, note].filter(Boolean), ...convInternalView(), convEndorse());
+    // รอบ 73: ชนิดเอกสาร (สลับ = แปลงเนื้อหา) อยู่ในแถบเมนู — ป้ายชนิดเอกสาร ▾ และแท็บ ไฟล์
+    if (Conv.type === 'external') return host.replaceChildren(...[note, convExternalView(), convEndorse()].filter(Boolean));
+    host.replaceChildren(...[note].filter(Boolean), ...convInternalView(), convEndorse());
     convPreview();
   }
 
@@ -410,16 +441,12 @@
   function convInternalView() {
     const d = Conv.doc;
     // รอบ 59: แก้บนหน้ากระดาษ (เหมือนไฟล์ Word) — ตาราง · ขึ้นหน้าใหม่ · ลบหัวข้ออ้างถึง/สิ่งที่ส่งมาด้วย · ยศแยกบรรทัด
-    // รอบ 71: Action Bar เดียว (หน้ากระดาษ / แบบข้อความ) · ข้อความยาว → บันทึกข้อความ อยู่แท็บ "ให้ AI ร่าง" · สลับชนิดใช้ตัวเลือกด้านบน
-    const tools = docBar({ save: () => convSave(false), saveLabel: Conv.savedId ? 'บันทึก' : 'บันทึกเก็บไว้',
-      exports: { word: convDownload, pdf: convPdf, copy: convCopy },
-      digits: { value: d.digits || 'arabic', options: [['arabic', 'อารบิก'], ['thai', 'ไทย'], ['keep', 'ตามต้นฉบับ']], onChange: v => { d.digits = v; if (Conv.textMode) convQueuePreview(); else renderConverter(); } },
-      more: [['fa-spell-check', 'ตรวจหลักการเขียนหนังสือราชการ', () => cmdGovdocCheck('internal', d)],
-        Conv.textMode ? ['fa-file-lines', 'แก้บนหน้ากระดาษ', () => { Conv.textMode = false; renderConverter(); }] : ['fa-keyboard', 'แก้แบบข้อความ (ช่องกรอก + ตัวอย่างกระดาษ)', () => { Conv.textMode = true; renderConverter(); }]]
-        .concat(convMoreCommon()) });
+    // รอบ 73 ขั้น 2: แถบเมนูแบบ Word (script_docribbon) แทน Action Bar + ⋯ + แถบรูปแบบ — คำสั่งเดิมอยู่ครบในแท็บ
+    const tools = convMemoRibbon(d);
     if (!Conv.textMode) {
-      return [tools, el('div', 'small text-secondary mb-2', 'คลิกข้อความในหน้ากระดาษเพื่อแก้ · ชี้ที่ย่อหน้า: เพิ่ม/แปลงเป็นตาราง/ขึ้นหน้าใหม่/ลบ · ตารางจากไฟล์ต้นฉบับคงไว้ · หนังสือภายในไม่มีหัวข้ออ้างถึง/สิ่งที่ส่งมาด้วย (เขียนในย่อหน้าแรก/เนื้อหา)'),
-        cmdMemoSheet({ data: d })];
+      setTimeout(convFit, 0);
+      return [tools, el('div', 'small text-secondary mb-2 conv-hint', 'ชี้ที่ย่อหน้าเพื่อเพิ่ม/แปลงเป็นตาราง/ขึ้นหน้าใหม่/ลบ · หนังสือภายในไม่มีหัวข้ออ้างถึง/สิ่งที่ส่งมาด้วย (เขียนในย่อหน้าแรก/เนื้อหา)'),
+        cmdMemoSheet({ data: d, bar: tools.peBar })];
     }
     const form = el('div', 'conv-form');
     const grid = el('div', 'conv-head');
@@ -453,19 +480,11 @@
   // หนังสือภายนอก: แก้ในหน้ากระดาษ A4 (ตัวแก้เดียวกับหน้าเอกสารที่ร่าง)
   function convExternalView() {
     const box = el('div', 'conv-ext');
-    const tools = docBar({ save: () => convSave(false), saveLabel: Conv.savedId ? 'บันทึก' : 'บันทึกเก็บไว้',
-      exports: { word: convDownloadExternal, pdf: convPdf, copy: convCopy },
-      digits: { value: Conv.extDigits, options: [['thai', 'ไทย'], ['arabic', 'อารบิก'], ['keep', 'ตามที่พิมพ์']], onChange: v => { Conv.extDigits = v; renderConverter(); } },
-      more: [['fa-spell-check', 'ตรวจหลักการเขียนหนังสือราชการ', () => cmdGovdocCheck('external', Conv.ext)],
-        ['fa-id-card', 'ใช้หัวหนังสือที่จำไว้', () => {
-          const h = cmdHead();
-          Object.assign(Conv.ext, { no: Conv.ext.no || h.no, office: h.office, signName: h.signName, signPos: h.signPos, owner: h.owner });
-          renderConverter();
-        }],
-        ['fa-bookmark', 'จำหัวหนังสือนี้ (ใช้ฉบับต่อไป)', () => { cmdSaveHead(Conv.ext); Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1400, showConfirmButton: false, title: 'จำหัวหนังสือ / ผู้ลงนามแล้ว' }); }]]
-        .concat(convMoreCommon()) });
-    box.append(tools, el('div', 'small text-secondary mb-2', 'คลิกข้อความในหน้ากระดาษเพื่อแก้ · ชี้ที่ย่อหน้าเพื่อเพิ่มย่อหน้า/ข้อย่อย/ลบ · ไฟล์ Word จัดรูปแบบหนังสือภายนอกตามระเบียบงานสารบรรณ (ครุฑ 3 ซม. TH SarabunPSK 16)'),
-      cmdSheet({ data: Conv.ext, digits: Conv.extDigits }));
+    // รอบ 73 ขั้น 2: แถบเมนูแบบ Word (script_docribbon) — ใช้หัวหนังสือที่จำไว้/จำหัวหนังสือ อยู่แท็บ ข้อมูลเรื่อง · ตรวจหลักการเขียน อยู่แท็บ ตรวจทาน
+    const tools = convLetterRibbon();
+    box.append(tools, el('div', 'small text-secondary mb-2 conv-hint', 'ชี้ที่ย่อหน้าเพื่อเพิ่มย่อหน้า/ข้อย่อย/ลบ · ไฟล์ Word จัดรูปแบบหนังสือภายนอกตามระเบียบงานสารบรรณ (ครุฑ 3 ซม. TH SarabunPSK 16)'),
+      cmdSheet({ data: Conv.ext, digits: Conv.extDigits, bar: tools.peBar }));
+    setTimeout(convFit, 0);
     return box;
   }
 

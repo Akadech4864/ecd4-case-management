@@ -48,32 +48,45 @@
     peRefresh();
   }
 
-  /* ---------- แถบรูปแบบย่อหน้า ---------- */
-  function peBar(note) {
-    const bar = el('div', 'pe-bar');
+  /* ---------- แถบรูปแบบย่อหน้า ----------
+     opts.ribbon = วางในแท็บ "หน้าแรก" ของแถบเมนู (script_ribbon): กลุ่มมีชื่อใต้ปุ่ม + ลักษณะหัวข้อ (opts.styles) */
+  function peBar(note, opts) {
+    const O = opts || {};
+    const bar = el('div', 'pe-bar' + (O.ribbon ? ' is-ribbon' : ''));
     bar.setAttribute('role', 'toolbar');
     bar.setAttribute('aria-label', 'รูปแบบย่อหน้า');
-    const btn = (icon, tip, fn, cls) => {
+    const btn = (icon, tip, fn, cls, text) => {
       const b = el('button', 'pe-btn' + (cls ? ' ' + cls : ''));
       b.type = 'button';
       b.title = tip;
       b.setAttribute('aria-label', tip);
       if (/^fa-/.test(icon)) b.append(el('i', 'fas ' + icon)); else b.append(el('span', 'pe-ic', icon));
+      if (text) b.append(el('span', 'pe-txt', text));
       b.addEventListener('mousedown', e => e.preventDefault());   // คงเคอร์เซอร์ในย่อหน้า
       b.addEventListener('click', () => { if (peCur()) fn(); });
       return b;
     };
-    const group = (...items) => { const g = el('span', 'pe-grp'); g.append(...items); return g; };
+    const seg = (...items) => { const g = el('span', 'pe-grp'); g.append(...items); return g; };
+    // แถบเดิม: กลุ่ม = ปุ่มติดกัน · แถบเมนู: กลุ่ม = ปุ่ม + ชื่อกลุ่มใต้ปุ่ม
+    const group = (label, ...items) => {
+      if (!O.ribbon) return items;
+      const g = el('div', 'rb-grp');
+      const it = el('div', 'rb-items');
+      it.append(...items);
+      g.append(it, el('div', 'rb-glabel', label));
+      return [g];
+    };
     const al = [['l', 'fa-align-left', 'ชิดซ้าย (Ctrl+L)'], ['c', 'fa-align-center', 'กึ่งกลาง (Ctrl+E)'], ['r', 'fa-align-right', 'ชิดขวา (Ctrl+R)'], ['j', 'fa-align-justify', 'กระจายเต็มบรรทัด (Ctrl+J)']]
       .map(([v, ic, tip]) => { const b = btn(ic, tip, () => peFmt({ al: v })); b.dataset.al = v; return b; });
     const sp = el('select', 'form-select form-select-sm pe-sp');
     sp.title = 'ระยะห่างก่อนย่อหน้า (ระยะบรรทัด 1 เท่า)';
     sp.setAttribute('aria-label', sp.title);
-    PE_SP.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; sp.append(o); });
+    PE_SP.forEach(([v, t]) => { const o = el('option', '', O.ribbon ? 'ระยะก่อน ' + v + ' pt' : t); o.value = v; sp.append(o); });   // แถบเมนู: ข้อความสั้น (ระยะบรรทัด 1 เท่าเสมอ)
     sp.addEventListener('change', () => { if (peCur()) peFmt({ sp: Number(sp.value) }); });
     const bold = btn('B', 'ตัวหนา (Ctrl+B)', () => peToggle('b'), 'is-b');
     const und = btn('U', 'ขีดเส้นใต้ (Ctrl+U)', () => peToggle('u'), 'is-u');
     const del = btn('fa-trash', 'ลบย่อหน้านี้', () => peRemove(), 'is-del');
+    const clear = btn('fa-eraser', 'ล้างรูปแบบย่อหน้า (กลับเป็นค่าตั้งต้น)', () => { const n = peCur(); n._pe.clear(); });
     const tag = el('span', 'pe-tag', 'แก้เอง');
     tag.title = 'ย่อหน้านี้แก้ข้อความเองแล้ว — ไม่เปลี่ยนตามช่องกรอก';
     const back = el('button', 'pe-back');
@@ -83,11 +96,29 @@
     back.addEventListener('mousedown', e => e.preventDefault());
     back.addEventListener('click', () => { const n = peCur(); if (n && n._pe.restore) n._pe.restore(); });
     const hint = el('span', 'pe-hint', note || 'คลิกข้อความบนหน้ากระดาษเพื่อแก้ไข');
-    bar.append(group(...al),
-      group(btn('fa-outdent', 'ลดเยื้องบรรทัดแรก ' + PE_STEP + ' ซม. (Shift+Tab)', () => peIndent('fi', -1)), btn('fa-indent', 'เพิ่มเยื้องบรรทัดแรก ' + PE_STEP + ' ซม. (Tab)', () => peIndent('fi', 1))),
-      group(btn('⇤', 'ลดเยื้องซ้ายทั้งย่อหน้า ' + PE_STEP + ' ซม.', () => peIndent('le', -1)), btn('⇥', 'เพิ่มเยื้องซ้ายทั้งย่อหน้า ' + PE_STEP + ' ซม.', () => peIndent('le', 1))),
-      sp, group(bold, und), group(btn('fa-eraser', 'ล้างรูปแบบย่อหน้า (กลับเป็นค่าตั้งต้น)', () => { const n = peCur(); n._pe.clear(); }), del), tag, back, hint);
-    bar._parts = { al: al, sp: sp, bold: bold, und: und, del: del, tag: tag, back: back, hint: hint };
+    const fiSeg = seg(btn('fa-outdent', 'ลดเยื้องบรรทัดแรก ' + PE_STEP + ' ซม. (Shift+Tab)', () => peIndent('fi', -1)), btn('fa-indent', 'เพิ่มเยื้องบรรทัดแรก ' + PE_STEP + ' ซม. (Tab)', () => peIndent('fi', 1)));
+    const leSeg = seg(btn('⇤', 'ลดเยื้องซ้ายทั้งย่อหน้า ' + PE_STEP + ' ซม.', () => peIndent('le', -1)), btn('⇥', 'เพิ่มเยื้องซ้ายทั้งย่อหน้า ' + PE_STEP + ' ซม.', () => peIndent('le', 1)));
+    // รอบ 73: ลักษณะหัวข้อ (ใส่เลข 1. / 1.1 / 1.1.1 / (1) แล้วเรียงเลขทั้งเอกสาร) — script_ribbon
+    let styles = null;
+    let renum = null;
+    if (O.ribbon && O.styles && typeof RB_STYLES !== 'undefined') {
+      styles = RB_STYLES.map(([lv, sample, label]) => {
+        const b = el('button', 'pe-style');
+        b.type = 'button';
+        b.dataset.lv = String(lv);
+        b.title = lv ? label + ' — ใส่เลข ' + sample + ' แล้วเรียงเลขทั้งเอกสารให้ (Tab / Shift+Tab เปลี่ยนระดับ)' : 'ย่อหน้าปกติ — เอาเลขข้อออก';
+        b.setAttribute('aria-label', b.title);
+        b.append(el('span', 'pe-style-s', sample), el('span', 'pe-style-l', label));
+        b.addEventListener('mousedown', e => e.preventDefault());
+        b.addEventListener('click', () => { if (peCur()) peStyle(lv); });
+        return b;
+      });
+      renum = btn('fa-arrow-down-1-9', 'เรียงเลขข้อใหม่ทั้งเอกสาร (ระบบทำให้)', () => peRenumberAll(), 'is-auto', 'เรียงเลข');
+    }
+    if (styles) bar.append(...group('ลักษณะหัวข้อ', ...styles, renum));
+    if (O.ribbon) bar.append(...group('ย่อหน้า', seg(...al), fiSeg, leSeg, sp), ...group('รูปแบบ', seg(bold, und), seg(clear, del), tag, back), hint);
+    else bar.append(seg(...al), fiSeg, leSeg, sp, seg(bold, und), seg(clear, del), tag, back, hint);
+    bar._parts = { al: al, sp: sp, bold: bold, und: und, del: del, tag: tag, back: back, hint: hint, styles: styles, renum: renum, note: hint.textContent, ribbon: !!O.ribbon };
     PE.bar = bar;
     peRefresh(bar);
     return bar;
@@ -100,7 +131,12 @@
     const on = !!n;
     bar.classList.toggle('is-off', !on);
     bar.querySelectorAll('button, select').forEach(b => { b.disabled = !on; });
-    P.hint.hidden = on;
+    // แถบเมนู: บรรทัดสถานะคงที่ (ไม่กระโดด) — ยังไม่เลือก = วิธีใช้ · เลือกแล้ว = ระดับหัวข้อของย่อหน้า
+    if (P.ribbon) {
+      const x = on && typeof peDocOf === 'function' ? peDocOf(n) : null;
+      const lv = x ? rbLevel(x.items[x.i].text) : -1;
+      P.hint.textContent = !on ? '👆 ' + P.note : x ? 'ย่อหน้าที่ ' + (x.i + 1) + ' · ' + (lv > 0 ? RB_STYLES[lv][2] + ' (' + RB_STYLES[lv][1] + ')' : 'ย่อหน้าปกติ') + ' · Enter = ' + (lv > 0 ? 'ข้อถัดไป' : 'ย่อหน้าใหม่') + ' · Tab / Shift+Tab = เปลี่ยนระดับ' : 'ย่อหน้านี้ตั้งรูปแบบได้ (ไม่ใช่ย่อหน้าในเนื้อหา)';
+    } else P.hint.hidden = on;
     const s = on ? peState(n) : {};
     P.al.forEach(b => { const v = b.dataset.al === s.al; b.classList.toggle('is-on', v); b.setAttribute('aria-pressed', String(v)); });
     P.sp.value = String([0, 6, 12].reduce((a, v) => (Math.abs(v - (s.sp || 0)) < Math.abs(a - (s.sp || 0)) ? v : a), 0));
@@ -108,6 +144,13 @@
     P.del.hidden = !(on && n._pe.remove);
     P.tag.hidden = !(on && n._pe.edited);
     P.back.hidden = !(on && n._pe.edited && n._pe.restore);
+    // ลักษณะหัวข้อ: ใช้ได้เฉพาะย่อหน้าในเนื้อหา · ไฮไลต์ระดับของย่อหน้าที่เลือก
+    if (P.styles) {
+      const x = on && typeof peDocOf === 'function' ? peDocOf(n) : null;
+      const lv = x ? rbLevel(x.items[x.i].text) : -1;
+      P.styles.forEach(b => { const v = Number(b.dataset.lv) === lv; b.disabled = !x; b.classList.toggle('is-on', v); b.setAttribute('aria-pressed', String(v)); });
+      P.renum.disabled = !x;
+    }
   }
   function peFmt(patch) { const n = peCur(); if (n) { n._pe.fmt(patch); peRefresh(); } }
   function peToggle(k) { const n = peCur(); if (n) peFmt({ [k]: peState(n)[k] ? 0 : 1 }); }
@@ -126,7 +169,8 @@
       if (act) { e.preventDefault(); peSelect(n); act(); return true; }
       return false;
     }
-    if (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) { e.preventDefault(); peSelect(n); peIndent('fi', e.shiftKey ? -1 : 1); return true; }
+    // รอบ 73: ย่อหน้าที่มีเลขหัวข้อ = Tab ลดระดับ (1. → 1.1) · Shift+Tab เพิ่มระดับ · ไม่มีเลข = เยื้องบรรทัดแรกเดิม
+    if (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) { e.preventDefault(); peSelect(n); if (typeof peTabLevel === 'function' && peTabLevel(n, e.shiftKey ? -1 : 1)) return true; peIndent('fi', e.shiftKey ? -1 : 1); return true; }
     return false;
   }
   // ผูกกับพื้นที่หน้ากระดาษ (ครั้งเดียว): เลือกย่อหน้า · ปุ่มลัด · แก้ข้อความ (เฉพาะตัวกรอกแม่แบบ)
@@ -144,7 +188,15 @@
     root.addEventListener('focusin', e => { const n = target(e); if (n) peSelect(n, root); });
     root.addEventListener('keydown', e => {
       const n = target(e);
-      if (!n || peShortcut(e, n) || !n._pe.tpl || e.isComposing) return;
+      if (!n || peShortcut(e, n) || e.isComposing) return;
+      // รอบ 73: ตัวแก้บันทึกข้อความ/หนังสือภายนอก — Enter แยกย่อหน้า (เลขข้อถัดไปให้อัตโนมัติ) · Shift+Enter ไม่ทำอะไร (ย่อหน้าเป็นบรรทัดเดียว)
+      if (!n._pe.tpl) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && root._peDoc && root._peDoc.split && typeof peDocOf === 'function') {
+          const x = peDocOf(n);
+          if (x) { e.preventDefault(); root._peDoc.split(x.i, rbCaret(n)); }
+        }
+        return;
+      }
       // ก่อนแป้นที่แก้ข้อความ: ทำเป็นข้อความล้วนก่อน (ให้เบราว์เซอร์พิมพ์ลงข้อความใหม่ตามปกติ)
       if (!e.ctrlKey && !e.metaKey && !e.altKey && (String(e.key).length === 1 || ['Process', 'Unidentified', 'Backspace', 'Delete'].indexOf(e.key) !== -1)) pePlain(n);
       if (e.key === 'Enter') { e.preventDefault(); peTplSplit(n); return; }
@@ -180,6 +232,7 @@
     });
     root.addEventListener('compositionstart', e => { const n = target(e); if (n && n._pe.tpl) pePlain(n); });
     root.addEventListener('input', e => { const n = target(e); if (n && n._pe.tpl) peTplText(n); });
+    root.addEventListener('input', () => { clearTimeout(PE.rt); PE.rt = setTimeout(() => peRefresh(), 250); });   // รอบ 73: ลักษณะหัวข้อตามเลขที่พิมพ์
     root.addEventListener('paste', e => {
       const n = target(e);
       if (!n || !n._pe.tpl) return;
@@ -288,6 +341,13 @@
   function peTplText(n) {
     const slot = peSlot(n.dataset.pe, true);
     if (!slot) return;
+    // รอบ 73: ข้อใหม่ที่ระบบใส่เลขให้ (Enter) — อักษรแรกที่พิมพ์ต่อจากเลข เว้น 1 เคาะให้ (หน้ากระดาษตัดช่องว่างท้ายย่อหน้าทิ้ง)
+    if (PE.auto && PE.auto === n.dataset.pe && n._plain) {
+      PE.auto = null;
+      const t = n.textContent;
+      const m = /^\s*(\(?[0-9๐-๙]{1,3}(?:\.[0-9๐-๙]{1,3}){0,2}[.)]?)(?=[^\s0-9๐-๙.)])/.exec(t);
+      if (m) { const at = peOffsets(n)[0]; n.textContent = m[1] + ' ' + t.slice(m[0].length); peCaret(n, Math.max(0, at - m[0].length + m[1].length + 1)); }
+    }
     slot.t = n._plain ? n.textContent.replace(/[​⁠﻿]/g, '') : peText(n);
     n._typed = true;
     if (n.dataset.pe.charAt(0) !== '+' && !n._pe.edited) { n._pe.edited = true; n.classList.add('is-ed'); peRefresh(); }
@@ -300,13 +360,36 @@
     const text = n._plain ? n.textContent : peText(n);
     const slot = peSlot(ref, true);
     if (!slot) return;
+    // รอบ 73: เลขหัวข้ออัตโนมัติแบบ Word — ข้อที่มีแต่เลข + Enter = เอาเลขออก · ท้ายข้อ = ข้อถัดไประดับเดียวกัน · กลางข้อ = ส่วนที่แยกเป็นข้อถัดไป
+    const m = typeof rbNum === 'function' && a === b ? rbNum(text) : null;
+    if (m && !m.rest.trim()) { slot.t = ''; n._typed = true; peTouch(true, { ref: ref, at: 0 }); peTplRenumber(ref); return; }
+    let keep = text.slice(0, a);
+    let next = text.slice(b);
+    if (m && a <= m.head.length) { keep = rbWithLevel('', m.level, m.thai); next = text; }
+    else if (m) { if (a < text.length) keep = keep.replace(/\s+$/, ''); next = rbWithLevel(next.replace(/^\s+/, ''), m.level, m.thai); }
     // Enter ท้ายย่อหน้าที่ยังไม่แก้ = ย่อหน้านี้ยังตามช่องกรอก
-    if (b < text.length || a < text.length || n._typed || n._pe.edited || ref.charAt(0) === '+') slot.t = text.slice(0, a);
-    const node = { id: peNewId(), t: text.slice(b) };
+    if (keep !== text || b < text.length || n._typed || n._pe.edited || ref.charAt(0) === '+') slot.t = keep;
+    const node = { id: peNewId(), t: next };
     if (slot.f) node.f = Object.assign({}, slot.f);
     const E = peEd();
     if (ref.charAt(0) === '+') { const f = peFindIns(E, ref); f.list.splice(f.i + 1, 0, node); } else (E.a[ref] = E.a[ref] || []).unshift(node);
-    peTouch(true, { ref: '+' + node.id, at: 0 });
+    const nm = m ? rbNum(next) : null;
+    PE.auto = nm && !nm.rest.trim() ? '+' + node.id : null;
+    peTouch(true, { ref: '+' + node.id, at: nm ? nm.head.length : 0 });
+    if (m) peTplRenumber('+' + node.id);
+  }
+  // หลังแทรก/ลบข้อ: เรียงเลขทั้งเอกสารของตัวกรอกแม่แบบ (เฉพาะย่อหน้าที่เลขเปลี่ยน) แล้วกลับไปที่ย่อหน้า focusRef
+  function peTplRenumber(focusRef) {
+    const host = document.getElementById('tplPreview');
+    const D = host && host._peDoc;
+    if (!D || typeof rbRenumber !== 'function') return;
+    const items = D.items();
+    const texts = items.map(x => x.text);
+    const out = rbRenumber(texts);
+    if (out.every((t, i) => t === texts[i])) return;
+    const fi = items.findIndex(x => x.node.dataset.pe === focusRef);
+    const nm = fi >= 0 ? rbNum(out[fi]) : null;
+    D.apply(out, fi, nm ? nm.head.length : 0);
   }
   function peTplMerge(n, dir) {
     const host = document.getElementById('tplPreview');
@@ -351,6 +434,17 @@
   // host = #tplPreview หลังวาด · pe = { refs, edited, closeEdited } (บันทึกข้อความ / หนังสือภายนอก) · แบบพิมพ์ใช้ data-pe ที่ formPaper ใส่ไว้
   function peBindTpl(host, kind, pe) {
     peWatch(host);
+    // รอบ 73: ลักษณะหัวข้อ/เรียงเลข/แทรกย่อหน้า จากแถบเมนู (script_ribbon) — ย่อหน้าในเนื้อหาตามลำดับบนหน้ากระดาษ · เขียนเฉพาะย่อหน้าที่ข้อความเปลี่ยน
+    host._peDoc = {
+      items: () => [...host.querySelectorAll('[data-pe]')].filter(x => x._pe && x._pe.struct).map(x => ({ node: x, text: (x._plain ? x.textContent : peText(x)).replace(/[\u200B\u2060\uFEFF]/g, '') })),
+      apply: (texts, fi, at) => {
+        const items = host._peDoc.items();
+        items.forEach((it, i) => { if (texts[i] != null && texts[i] !== it.text) { const s = peSlot(it.node.dataset.pe, true); if (s) s.t = texts[i]; } });
+        const f = items[fi];
+        peTouch(true, f ? { ref: f.node.dataset.pe, at: at } : null);
+      },
+      insert: i => { const it = host._peDoc.items()[i]; if (!it) return; it.node.focus(); pePlain(it.node); peCaret(it.node, it.node.textContent.length); peTplSplit(it.node); }
+    };
     if (kind === 'form') {
       host.querySelectorAll('.fl-p[data-pe]').forEach(p => peTplItem(p, p.dataset.pe, p.classList.contains('is-ed'), true));
     } else {

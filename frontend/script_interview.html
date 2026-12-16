@@ -41,12 +41,18 @@
 
   function ivRenderList() {
     const host = document.getElementById('ivBody');
-    const wrap = el('div', 'iv');
-    const bar = el('div', 'd-flex flex-wrap align-items-center gap-2 mb-2');
+    const wrap = el('div', 'iv iv-list-mac');
+    const hd = el('div', 'iv-mac-bar mb-2');
+    const dots = el('span', 'iv-mac-dots'); dots.append(el('i', 'is-r'), el('i', 'is-y'), el('i', 'is-g'));
+    const htx = el('div', 'iv-mac-htx');
+    htx.append(el('b', '', 'ระบบสอบปากคำอัจฉริยะ (ทุกคดี)'), el('small', '', 'บันทึกไว้แก้ไขต่อได้ตลอด · สำรองไฟล์เสียงใน Drive 7 วันแล้วลบอัตโนมัติเพื่อประหยัดพื้นที่'));
+    hd.append(dots, htx, el('span', 'ms-auto'), actionButton('btn-sm btn-primary fw-bold iv-ai-cta', 'fa-microphone-lines', '+ เริ่มสอบปากคำใหม่', () => ivNew()));
+    wrap.append(hd);
+    const bar = el('div', 'iv-list-bar mb-2');
     const q = el('input', 'form-control form-control-sm iv-search');
-    q.placeholder = 'ค้นหาชื่อผู้ให้ถ้อยคำ / คดี / ฐานความผิด';
+    q.placeholder = '🔍 ค้นหาชื่อผู้ให้ถ้อยคำ / คดี / ฐานความผิด';
     q.value = Iv.q || '';
-    bar.append(actionButton('btn-sm btn-primary fw-bold', 'fa-microphone-lines', 'เริ่มสอบปากคำ', () => ivNew()), q, el('span', 'small text-secondary ms-auto', Iv.list.length + ' ฉบับ'));
+    bar.append(q, el('span', 'iv-cnt-pill ms-auto', 'ทั้งหมด ' + Iv.list.length + ' ฉบับ'));
     wrap.append(bar);
     const table = el('div', 'iv-list');
     const draw = () => {
@@ -54,21 +60,41 @@
       Iv.q = s;
       const rows = Iv.list.filter(r => !s || [r.personName, r.title, ivLinkLabel(r), ivShort(r.topicId)].join(' ').indexOf(s) !== -1);
       table.replaceChildren(...(rows.length ? rows.map(r => {
-        const b = el('button', 'iv-row');
-        b.type = 'button';
+        const card = el('div', 'iv-row-mac');
+        const mainBtn = el('button', 'iv-row-hit');
+        mainBtn.type = 'button';
         const left = el('span', 'iv-row-main');
         left.append(el('b', '', r.personName || r.title || '(ยังไม่ระบุชื่อ)'), el('small', 'text-secondary', [IV_KIND[r.kind], r.topicId ? ivShort(r.topicId) : '', ivLinkLabel(r)].filter(Boolean).join(' · ')));
-        const right = el('span', 'iv-row-meta small text-secondary');
-        right.append(document.createTextNode('ถาม/ตอบ ' + r.qa + ' · เสียง ' + r.audio + ' ช่วง'), el('br'), document.createTextNode(String(r.updatedAt || '').replace('T', ' ')));
-        b.append(el('span', 'iv-kind is-' + r.kind, IV_KIND[r.kind] || 'พยาน'), left, right);
-        b.addEventListener('click', () => ivOpen(r.id));
-        return b;
-      }) : [el('div', 'empty-state', Iv.list.length ? 'ไม่พบตามคำค้น' : 'ยังไม่มีบันทึกคำให้การ — กด "เริ่มสอบปากคำ"')]));
+        const meta = el('span', 'iv-row-meta small text-secondary');
+        meta.append(document.createTextNode('ถาม/ตอบ ' + r.qa + ' ข้อ · เสียง ' + r.audio + ' ช่วง'), el('br'), document.createTextNode(String(r.updatedAt || '').replace('T', ' ')));
+        mainBtn.append(el('span', 'iv-kind is-' + r.kind, IV_KIND[r.kind] || 'พยาน'), left, meta);
+        mainBtn.addEventListener('click', () => ivOpen(r.id));
+        const acts = el('div', 'iv-row-acts');
+        acts.append(
+          actionButton('btn-sm btn-outline-primary', 'fa-pen-to-square', 'แก้ไขต่อ', () => ivOpen(r.id)),
+          actionButton('btn-sm btn-outline-danger', 'fa-trash', 'ลบ', () => ivDeleteById(r.id, r.personName || r.title || ''))
+        );
+        card.append(mainBtn, acts);
+        return card;
+      }) : [el('div', 'empty-state', Iv.list.length ? 'ไม่พบตามคำค้น' : 'ยังไม่มีบันทึกคำให้การ — กด "+ เริ่มสอบปากคำใหม่" ด้านบนได้เลยครับ')]));
     };
     q.addEventListener('input', draw);
     draw();
     wrap.append(table);
     host.replaceChildren(wrap);
+  }
+
+  async function ivDeleteById(id, label) {
+    const ok = await Swal.fire({ icon: 'warning', title: 'ลบบันทึกคำให้การนี้?', text: (label ? '“' + label + '” — ' : '') + 'ลบออกจากรายการคำให้การในระบบ', showCancelButton: true, confirmButtonText: 'ลบเลย', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#dc2626' });
+    if (!ok.isConfirmed) return;
+    showLoader(true);
+    try {
+      const res = await callApi('apiDeleteTestimony', id);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'ลบไม่สำเร็จ');
+      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: 'ลบบันทึกคำให้การแล้ว' });
+      loadInterviewPage();
+    } catch (error) { showError(error); }
   }
 
   /* ---------- เริ่มสอบปากคำ / แก้ฐานความผิด-เหตุการณ์ ---------- */
@@ -77,28 +103,43 @@
     const p = preset || {};
     const me0 = typeof currentUser !== 'undefined' && currentUser ? currentUser : {};
     Iv.setup = { edit: false, kind: p.kind || 'witness', name: p.name || '', before: ((p.data || {}).before) || me0.displayName || '', link: p.caseId ? 'C:' + p.caseId : p.companyId ? 'B:' + p.companyId : '',
-      text: '', files: [], summary: '', topicIds: p.topicIds || [], tailored: [], why: {}, persons: [], facts: [], q: '', preset: p };
+      text: '', prompt: '', files: [], links: [], summary: '', topicIds: p.topicIds || [], tailored: [], why: {}, persons: [], facts: [], q: '', preset: p };
     if (AppNav.page !== 'interview') showPage('interview'); else ivRenderSetup();
   }
 
   function ivEditSetup() {
     const R = Iv.rec;
     Iv.setup = { edit: true, kind: R.kind, name: R.data.person.name || '', before: (ivInvestigators(R.data)[0] || {}).name || '', link: R.caseId ? 'C:' + R.caseId : R.companyId ? 'B:' + R.companyId : '',
-      text: '', files: [], summary: R.data.brief || '', topicIds: ivTopicIds(R).slice(), tailored: (R.data.tailored || []).slice(), why: {}, persons: [], facts: [], q: '' };
+      text: '', prompt: ((R.data.prompts || []).find(x => x.src === 'ก่อนสอบ') || {}).text || '', files: [], links: (R.data.links || []).slice(), summary: R.data.brief || '', topicIds: ivTopicIds(R).slice(), tailored: (R.data.tailored || []).slice(), why: {}, persons: [], facts: [], q: '' };
     ivRenderSetup();
   }
 
   function ivRenderSetup() {
     const host = document.getElementById('ivBody');
     const S = Iv.setup;
-    const wrap = el('div', 'iv-setup');
-    const head = el('div', 'iv-bar');
-    head.append(actionButton('btn-sm btn-outline-light', 'fa-arrow-left', S.edit ? 'กลับคำให้การ' : 'รายการคำให้การ', () => { Iv.setup = null; loadInterviewPage(); }),
-      el('b', '', S.edit ? 'แก้รายละเอียดเริ่มต้น — เปลี่ยนฐานะ ชื่อ ผู้สอบ คดี เพิ่มไฟล์/ฐานความผิดได้ (ถาม/ตอบที่บันทึกไว้ยังอยู่ครบ)' : 'เริ่มสอบปากคำ'));
+    const wrap = el('div', 'iv-setup iv-mac');
+    const head = el('div', 'iv-bar iv-mac-bar');
+    const dots = el('span', 'iv-mac-dots');
+    dots.append(el('i', 'is-r'), el('i', 'is-y'), el('i', 'is-g'));
+    head.append(dots, actionButton('btn-sm btn-outline-light', 'fa-arrow-left', S.edit ? 'กลับคำให้การ' : 'รายการคำให้การ', () => { Iv.setup = null; loadInterviewPage(); }),
+      el('b', '', S.edit ? 'แก้รายละเอียดเริ่มต้น — เพิ่มไฟล์ ลิงก์ พร้อมท์ หรือเปลี่ยนฐานความผิดได้ (ถาม/ตอบเดิมอยู่ครบ)' : 'เตรียมสอบปากคำอัจฉริยะ (สำหรับทุกคดีของ พงส.)'));
     wrap.append(head);
+    // แถบ 4 ขั้นตอนสไตล์ macOS
+    const stepper = el('div', 'iv-stepper');
+    [['s1', '1', 'ผู้ให้ถ้อยคำ & พงส.', 'ivSt1'], ['s2', '2', 'ไฟล์ ลิงก์ & พร้อมท์ AI', 'ivSt2'], ['s3', '3', 'ฐานความผิด (' + S.topicIds.length + ')', 'ivSt3'], ['s4', '4', 'นำเข้า / เริ่มสอบ', 'ivSt4']].forEach(([cls, no, lb, tid]) => {
+      const b = el('button', 'iv-stp ' + cls);
+      b.type = 'button';
+      b.append(el('i', '', no), el('span', '', lb));
+      b.addEventListener('click', () => { const t = document.getElementById(tid); if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+      stepper.append(b);
+    });
+    wrap.append(stepper);
     // 1) ผู้ให้ถ้อยคำ
-    const s1 = el('section', 'iv-step');
-    s1.append(el('div', 'iv-step-t', '1. ผู้ให้ถ้อยคำ'));
+    const s1 = el('section', 'iv-step s1');
+    s1.id = 'ivSt1';
+    const s1h = el('div', 'iv-step-h');
+    s1h.append(el('span', 'iv-badge s1', 'ขั้นตอนที่ 1'), el('div', 'iv-step-t mb-0', 'ผู้ให้ถ้อยคำ พนักงานสอบสวน และคดีที่เกี่ยวข้อง'));
+    s1.append(s1h);
     const kinds = el('div', 'iv-kinds');
     Object.keys(IV_KIND).forEach(k => {
       const b = el('button', 'iv-kindbtn' + (S.kind === k ? ' is-on' : ''));
@@ -128,26 +169,89 @@
     const lab = (t, n) => { const w = el('label', 'iv-f'); w.append(el('span', '', t), n); return w; };
     row.append(lab('ชื่อผู้ให้ถ้อยคำ', name), lab('ผู้สอบ (ต่อหน้า / ผู้บันทึก)', before), lab('ผูกกับคดี / บริษัท (AI ใช้ข้อมูลคดีประกอบ)', link));
     s1.append(kinds, row);
-    // 2) AI เรียนรู้เหตุการณ์
-    const s2 = el('section', 'iv-step');
-    s2.append(el('div', 'iv-step-t', '2. ให้ AI เรียนรู้เหตุการณ์ (ไม่บังคับ — ช่วยเลือกฐานความผิดและปรับคำถามตามพฤติการณ์)'));
+    // 2) โยนไฟล์ ลิงก์ และป้อนพร้อมท์/ข้อมูลสดก่อนสอบ ให้ AI เรียนรู้และสร้างประเด็นคำถาม
+    const s2 = el('section', 'iv-step s2');
+    s2.id = 'ivSt2';
+    const s2h = el('div', 'iv-step-h');
+    s2h.append(el('span', 'iv-badge s2', 'ขั้นตอนที่ 2'), el('div', 'iv-step-t mb-0', 'โยนไฟล์ ลิงก์ & ป้อนพร้อมท์ให้ AI เรียนรู้คดีและสร้างประเด็นคำถาม'));
+    s2.append(s2h);
     const ta = el('textarea', 'form-control form-control-sm');
-    ta.rows = 4;
-    ta.placeholder = 'พิมพ์เล่าเหตุการณ์สั้น ๆ: ใคร ทำอะไร กับใคร ที่ไหน เมื่อใด เสียหายอะไร (หรือแนบเอกสาร เช่น บันทึกประจำวัน คำร้องทุกข์ หนังสือส่งเรื่อง)';
+    ta.rows = 3;
+    ta.placeholder = 'พิมพ์เล่าเหตุการณ์หรือข้อเท็จจริงในคดีนี้: ใคร ทำอะไร กับใคร ที่ไหน เมื่อใด เสียหายอะไร (หรือโยนไฟล์เอกสาร/ลิงก์ด้านล่างได้เลย)';
     ta.value = S.text;
     ta.addEventListener('input', () => { S.text = ta.value; S.analyzed = false; });
-    if (S.edit) ta.placeholder = 'เล่าเหตุการณ์เพิ่ม หรือแนบเอกสารเพิ่ม → AI สรุปใหม่ เติมช่องที่ยังว่าง และร่างถาม/ตอบเพิ่มเติมต่อท้าย (ไม่ทับของเดิม)';
-    const fl = el('label', 'btn btn-sm btn-outline-light mb-0');
-    fl.append(el('i', 'fas fa-paperclip me-1'), document.createTextNode('แนบเอกสาร (PDF / ภาพ / Word ≤ 3 ไฟล์)'));
+    if (S.edit) ta.placeholder = 'เล่าเหตุการณ์เพิ่ม หรือแนบเอกสาร/ลิงก์เพิ่ม → AI สรุปใหม่ เติมช่องที่ยังว่าง และร่างถาม/ตอบเพิ่มเติมต่อท้าย (ไม่ทับของเดิม)';
+    // กล่องลากวางไฟล์ ≤ 6 ไฟล์
+    const dz = el('label', 'iv-dropzone');
     const fi = el('input', 'd-none');
     fi.type = 'file';
     fi.multiple = true;
     fi.accept = '.pdf,.docx,.txt,image/*';
-    fi.addEventListener('change', () => { S.files = S.files.concat(Array.from(fi.files || [])).slice(0, 3); S.analyzed = false; ivRenderSetup(); });
-    fl.append(fi);
+    const addFiles = list => {
+      const arr = Array.from(list || []);
+      arr.forEach(f => { if (S.files.length < 6 && !S.files.some(z => z.name === f.name && z.size === f.size)) S.files.push(f); });
+      S.analyzed = false;
+      ivRenderSetup();
+    };
+    fi.addEventListener('change', () => addFiles(fi.files));
+    dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('is-over'); });
+    dz.addEventListener('dragleave', () => dz.classList.remove('is-over'));
+    dz.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('is-over'); if (e.dataTransfer && e.dataTransfer.files.length) addFiles(e.dataTransfer.files); });
+    const dzTx = el('span', 'iv-dz-tx');
+    dzTx.append(el('b', '', 'คลิกเลือกไฟล์ หรือลากเอกสารมาวางที่นี่ (สูงสุด 6 ไฟล์)'), el('small', '', 'บันทึกประจำวัน · คำร้องทุกข์ · สลิป/ภาพถ่าย · รายงานสืบสวน · PDF · Word (.docx) · ข้อความ'));
+    dz.append(fi, el('i', 'fas fa-cloud-arrow-up iv-dz-ic'), dzTx, el('span', 'iv-dz-btn', 'เลือกไฟล์'));
+    // แถบเพิ่มลิงก์
+    const lkRow = el('div', 'iv-lk-row');
+    const lkUrl = el('input', 'form-control form-control-sm');
+    lkUrl.type = 'url';
+    lkUrl.placeholder = 'วางลิงก์ข่าว / โซเชียล / เอกสารออนไลน์ https://…';
+    const lkNote = el('input', 'form-control form-control-sm');
+    lkNote.type = 'text';
+    lkNote.placeholder = 'คำอธิบายลิงก์ (เช่น โพสต์เพจ, ข่าว, หลักฐาน)';
+    const addLink = () => {
+      const u = (lkUrl.value || '').trim();
+      if (!/^https?:\/\/\S+$/i.test(u)) return Swal.fire({ toast: true, position: 'top', icon: 'warning', timer: 2200, showConfirmButton: false, title: 'ลิงก์ต้องขึ้นต้นด้วย http:// หรือ https://' });
+      S.links = S.links || [];
+      if (S.links.length >= 15) return;
+      if (!S.links.some(x => x.url === u)) S.links.push({ url: u, note: (lkNote.value || '').trim() });
+      S.analyzed = false;
+      ivRenderSetup();
+    };
+    lkUrl.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addLink(); } });
+    lkNote.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addLink(); } });
+    lkRow.append(lkUrl, lkNote, actionButton('btn-sm btn-outline-primary', 'fa-link', '+ เพิ่มลิงก์', addLink));
+    // รายการชิปไฟล์ + ลิงก์ที่แนบไว้
+    const chips = el('div', 'iv-chosen mt-2');
+    S.files.forEach((f, i) => {
+      const c = el('span', 'iv-chip is-file');
+      c.append(el('i', 'fas fa-paperclip'), document.createTextNode(' ' + f.name));
+      const x = el('button', 'iv-chip-x', '×'); x.type = 'button'; x.setAttribute('aria-label', 'เอาไฟล์ออก');
+      x.addEventListener('click', () => { S.files.splice(i, 1); ivRenderSetup(); });
+      c.append(x); chips.append(c);
+    });
+    (S.links || []).forEach((l, i) => {
+      const c = el('span', 'iv-chip is-link');
+      c.title = l.url;
+      c.append(el('i', 'fas fa-link'), document.createTextNode(' ' + (l.note || l.url).slice(0, 52)));
+      const x = el('button', 'iv-chip-x', '×'); x.type = 'button'; x.setAttribute('aria-label', 'เอาลิงก์ออก');
+      x.addEventListener('click', () => { S.links.splice(i, 1); ivRenderSetup(); });
+      c.append(x); chips.append(c);
+    });
+    // กล่องป้อนพร้อมท์สั่งงาน / ข้อมูลใหม่สดๆ ก่อนเริ่มสอบ
+    const prBox = el('div', 'iv-prompt-pre mt-2');
+    const prLbl = el('label', 'iv-prompt-lb');
+    prLbl.append(el('b', '', '💬 พร้อมท์สั่งงาน / ข้อมูลเพิ่มเติมสดๆ ถึง AI ก่อนเริ่มสอบ (Prompt)'),
+      el('small', '', 'สั่ง AI ได้อิสระ เช่น เน้นซักถามประเด็นใด ปรับคำถามตามฐานความผิดที่เลือก หรือข้อมูลเพิ่งได้มาสดๆ (ส่งต่อเข้าห้องสอบอัตโนมัติ)'));
+    const prTa = el('textarea', 'form-control form-control-sm');
+    prTa.rows = 2;
+    prTa.placeholder = 'เช่น เน้นซักถามเส้นทางเงินโอนบัญชีม้า 3 ทอด และให้ตั้งคำถามตัดข้อต่อสู้เรื่องไม่รู้เห็นเป็นใจ พร้อมเน้นความสัมพันธ์กับผู้ต้องหาที่ 1...';
+    prTa.value = S.prompt || '';
+    prTa.addEventListener('input', () => { S.prompt = prTa.value; S.analyzed = false; });
+    prBox.append(prLbl, prTa);
     const acts = el('div', 'd-flex flex-wrap align-items-center gap-2 mt-2');
-    acts.append(fl, ...S.files.map((f, i) => { const c = el('span', 'iv-chip', f.name); const x = el('button', 'iv-chip-x', '×'); x.type = 'button'; x.setAttribute('aria-label', 'เอาไฟล์ ' + f.name + ' ออก'); x.addEventListener('click', () => { S.files.splice(i, 1); ivRenderSetup(); }); c.append(x); return c; }), actionButton('btn-sm btn-warning fw-bold', 'fa-wand-magic-sparkles', 'AI วิเคราะห์เหตุการณ์', () => ivAnalyze(false)));
-    s2.append(ta, acts);
+    acts.append(actionButton('btn-sm btn-primary fw-bold iv-ai-cta', 'fa-wand-magic-sparkles', 'ให้ AI เรียนรู้ข้อมูล & สร้างประเด็นคำถาม' + (S.topicIds.length ? ' (ตาม ' + S.topicIds.length + ' ฐานที่เลือก)' : ''), () => ivAnalyze(false)),
+      el('small', 'text-secondary', 'AI จะสรุปเหตุการณ์ เสนอฐานความผิด และสร้างคำถามเจาะจงสำหรับคดีนี้ให้อัตโนมัติ'));
+    s2.append(ta, dz, lkRow, chips, prBox, acts);
     if (S.summary || S.edit) {
       const res = el('div', 'iv-analysis');
       const sm = el('textarea', 'form-control form-control-sm');
@@ -166,8 +270,11 @@
       s2.append(res);
     }
     // 3) ฐานความผิด
-    const s3 = el('section', 'iv-step');
-    s3.append(el('div', 'iv-step-t', '3. ฐานความผิด / ชุดประเด็นคำถาม (ติ๊กได้หลายฐาน กรณีหลายกรรมหลายกระทง)'));
+    const s3 = el('section', 'iv-step s3');
+    s3.id = 'ivSt3';
+    const s3h = el('div', 'iv-step-h');
+    s3h.append(el('span', 'iv-badge s3', 'ขั้นตอนที่ 3'), el('div', 'iv-step-t mb-0', 'เลือกฐานความผิด / ชุดประเด็นคำถาม (48 ฐาน + นอมินี · ติ๊กได้หลายฐาน)'));
+    s3.append(s3h);
     const chosen = el('div', 'iv-chosen');
     if (!S.topicIds.length) chosen.append(el('span', 'small text-secondary', 'ยังไม่เลือก — ติ๊กจากหมวดด้านล่าง หรือให้ AI วิเคราะห์เหตุการณ์'));
     S.topicIds.forEach(id => {
@@ -225,8 +332,11 @@
   const IV_PASTE_PERSON = '{ผู้ให้ถ้อยคำ}';
   const IV_PASTE_OFFICER = '{ผู้สอบ}';
   function ivPasteStep(S) {
-    const s4 = el('section', 'iv-step');
-    s4.append(el('div', 'iv-step-t', '4. นำถาม/ตอบจากสำนวนอื่น (ไม่บังคับ — คัดลอกถาม/ตอบจากคำให้การฉบับอื่นมาวาง)'));
+    const s4 = el('section', 'iv-step s4');
+    s4.id = 'ivSt4';
+    const s4h = el('div', 'iv-step-h');
+    s4h.append(el('span', 'iv-badge s4', 'ขั้นตอนที่ 4'), el('div', 'iv-step-t mb-0', 'นำถาม/ตอบจากสำนวนอื่น (ไม่บังคับ) แล้วกดเริ่มสอบปากคำ'));
+    s4.append(s4h);
     const ta = el('textarea', 'form-control form-control-sm');
     ta.rows = 5;
     ta.placeholder = 'วางข้อความถาม/ตอบที่คัดลอกมา (ทั้งฉบับก็ได้ — ระบบตัดหัวแบบพิมพ์ บรรทัดลงชื่อ และชื่อผู้ให้ถ้อยคำ/ผู้สอบของสำนวนเดิมออกให้ แล้วใช้ชื่อที่กรอกในข้อ 1)';
@@ -288,15 +398,17 @@
 
   async function ivAnalyze(quiet) {
     const S = Iv.setup;
-    if ((S.text || '').trim().length < 20 && !S.files.length) return Swal.fire({ icon: 'info', title: 'พิมพ์เล่าเหตุการณ์อย่างน้อย 1–2 บรรทัด หรือแนบเอกสาร' });
+    if ((S.text || '').trim().length < 10 && !(S.prompt || '').trim() && !S.files.length && !(S.links || []).length) {
+      return Swal.fire({ icon: 'info', title: 'พิมพ์เล่าเหตุการณ์ / พร้อมท์สั่ง AI หรือแนบไฟล์ / ลิงก์อย่างน้อย 1 รายการ' });
+    }
     showLoader(true);
     try {
       const files = [];
-      for (const f of S.files) {
+      for (const f of S.files.slice(0, 6)) {
         if (f.size > 10 * 1024 * 1024) { showLoader(false); return Swal.fire({ icon: 'warning', title: 'ไฟล์ ' + f.name + ' ใหญ่เกิน 10 MB' }); }
         files.push({ fileName: f.name, mimeType: f.type || (/\.docx$/i.test(f.name) ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : 'text/plain'), base64: await readFileBase64(f) });
       }
-      const res = await callApi('apiInterviewAnalyze', { text: S.text, files, kind: S.kind, name: S.name, caseId: S.link.indexOf('C:') === 0 ? S.link.slice(2) : '', companyId: S.link.indexOf('B:') === 0 ? S.link.slice(2) : '' });
+      const res = await callApi('apiInterviewAnalyze', { text: S.text, prompt: S.prompt || '', files, links: S.links || [], topicIds: S.topicIds || [], kind: S.kind, name: S.name, caseId: S.link.indexOf('C:') === 0 ? S.link.slice(2) : '', companyId: S.link.indexOf('B:') === 0 ? S.link.slice(2) : '' });
       showLoader(false);
       if (!res || !res.success) { showApiError(res, 'AI วิเคราะห์ไม่สำเร็จ'); return false; }
       S.summary = res.summary;
@@ -318,8 +430,9 @@
 
   async function ivStartFromSetup() {
     const S = Iv.setup;
-    if (!S.analyzed && ((S.text || '').trim().length >= 20 || S.files.length)) await ivAnalyze(true);
+    if (!S.analyzed && ((S.text || '').trim().length >= 15 || (S.prompt || '').trim() || S.files.length || (S.links || []).length)) await ivAnalyze(true);
     if (!S.topicIds.length) { const ok = await Swal.fire({ icon: 'question', title: 'ยังไม่ได้เลือกฐานความผิด', text: 'สอบต่อโดยไม่มีแนวคำถาม?', showCancelButton: true, confirmButtonText: 'สอบต่อ', cancelButtonText: 'กลับไปเลือก' }); if (!ok.isConfirmed) return; }
+    const initPrompt = String(S.prompt || '').trim();
     if (S.edit) {
       const R = Iv.rec;
       R.kind = S.kind;
@@ -335,6 +448,9 @@
       R.topicId = S.topicIds[0] || '';
       R.data.brief = S.summary;
       R.data.tailored = S.tailored;
+      R.data.links = (S.links || []).slice();
+      R.data.prompts = R.data.prompts || [];
+      if (initPrompt && !R.data.prompts.some(z => z.text === initPrompt)) R.data.prompts.unshift({ id: 'p0', at: new Date().toISOString(), t: 0, src: 'ก่อนสอบ', text: initPrompt });
       const filled = ivApplyPrefill(S.form);
       const pasted = ivPasteApply(S, R);   // รอบ 69: ถาม/ตอบจากสำนวนอื่น (ต่อท้าย)
       ivApplyChild();
@@ -354,7 +470,7 @@
       data: Object.assign({ title: 'บันทึกคำให้การ' + (S.kind === 'informant' ? 'ของ' : '') + IV_KIND[S.kind] + (S.name ? ' ' + S.name : ''), date: now.getDate() + ' ' + months[now.getMonth()] + ' ' + (now.getFullYear() + 543),
         before: S.before || me.displayName || '', recorder: '', investigators: [{ name: S.before || me.displayName || '', pos: me.position || '' }], qa: [], digits: 'thai', relation: S.kind === 'suspect' ? '' : 'ไม่เกี่ยวข้อง สาบานตนแล้ว' }, p.data || {}) };
     Iv.rec.data.person = Object.assign({}, (p.data || {}).person || {}, { name: S.name || ((p.data || {}).person || {}).name || '' });
-    Object.assign(Iv.rec.data, { topicIds: S.topicIds.slice(), brief: S.summary, tailored: S.tailored });
+    Object.assign(Iv.rec.data, { topicIds: S.topicIds.slice(), brief: S.summary, tailored: S.tailored, links: (S.links || []).slice(), prompts: initPrompt ? [{ id: 'p0', at: new Date().toISOString(), t: 0, src: 'ก่อนสอบ', text: initPrompt }] : [] });
     IvDoc.ai = new Set();
     IvDoc.edit = false;
     ivApplyPrefill(S.form);
@@ -423,31 +539,33 @@
   function ivMarkDirty() {
     Iv.dirty = true;
     const d = document.getElementById('ivDirty');
-    if (d) d.textContent = '● ยังไม่บันทึก';
+    if (d) { d.textContent = '● ยังไม่บันทึก'; d.className = 'iv-save-pill is-dirty'; }
   }
 
-  /* ---------- หน้าทำงาน ---------- */
+  /* ---------- หน้าทำงาน (โฉม macOS มินิมอล จัดวางปุ่มเป็นลำดับชัดเจน) ---------- */
   function ivRenderWork() {
     const host = document.getElementById('ivBody');
     if (!host || !Iv.rec) return;
     const R = Iv.rec;
-    const bar = el('div', 'iv-bar');
-    const dirty = el('span', 'small co-dirty');
+    const bar = el('div', 'iv-bar iv-work-bar');
+    const dots = el('span', 'iv-mac-dots'); dots.append(el('i', 'is-r'), el('i', 'is-y'), el('i', 'is-g'));
+    const dirty = el('span', 'iv-save-pill ' + (Iv.dirty ? 'is-dirty' : 'is-ok'));
     dirty.id = 'ivDirty';
-    dirty.textContent = Iv.dirty ? '● ยังไม่บันทึก' : '';
+    dirty.textContent = Iv.dirty ? '● ยังไม่บันทึก' : (R.id ? '✓ บันทึกแล้ว' : '● ฉบับใหม่');
     const title = el('div', 'iv-title');
     title.append(el('span', 'iv-kind is-' + R.kind, IV_KIND[R.kind]), el('b', '', R.data.person.name || '(ยังไม่ระบุชื่อ)'),
       el('small', 'text-secondary', [ivTopicIds(R).map(ivShort).join(' + '), ivLinkLabel(R)].filter(Boolean).join(' · ')));
-    bar.append(actionButton('btn-sm btn-outline-light', 'fa-arrow-left', 'รายการคำให้การ', ivBack), title, el('span', 'me-auto'), dirty,
-      actionButton('btn-sm btn-outline-light', 'fa-sliders', 'แก้รายละเอียดเริ่มต้น', ivEditSetup),
-      actionButton('btn-sm btn-primary fw-bold', 'fa-floppy-disk', 'บันทึก', () => ivSave()),
-      actionButton('btn-sm btn-outline-primary', 'fa-file-word', 'Word (แบบ ' + (R.kind === 'suspect' ? 'ส 56-5' : 'ส 56-4') + ')', ivWord));
-    // รอบ 66: ตั้งต้นคดีจากคำให้การผู้มาแจ้ง (ยังไม่ผูกคดี/บริษัท) → หน้านำเข้าข้อมูลคดี (AI อ่านคำให้การ)
-    if (!R.caseId && !R.companyId && typeof openCaseIntake === 'function') bar.append(actionButton('btn-sm btn-warning fw-bold', 'fa-folder-plus', 'ตั้งต้นคดีจากคำให้การนี้', async () => {
+    const acts = el('div', 'iv-work-acts');
+    acts.append(dirty,
+      actionButton('btn-sm btn-outline-secondary', 'fa-sliders', 'ตั้งค่า / ฐานความผิด', ivEditSetup),
+      actionButton('btn-sm btn-primary fw-bold iv-save-btn', 'fa-floppy-disk', 'บันทึกไว้แก้ไขต่อ', () => ivSave()),
+      actionButton('btn-sm btn-outline-primary fw-bold', 'fa-file-word', 'Word (' + (R.kind === 'suspect' ? 'ส 56-5' : 'ส 56-4') + ')', ivWord));
+    if (!R.caseId && !R.companyId && typeof openCaseIntake === 'function') acts.append(actionButton('btn-sm btn-warning fw-bold', 'fa-folder-plus', 'ตั้งต้นคดี', async () => {
       if (Iv.dirty || !R.id) { if ((await ivSave()) === false || !Iv.rec.id) return; }
       openCaseIntake({ testimonyId: Iv.rec.id, auto: true, category: '' });
     }));
-    if (R.id) bar.append(actionButton('btn-sm btn-outline-danger', 'fa-trash', 'ลบ', ivDelete));
+    if (R.id) acts.append(actionButton('btn-sm btn-outline-danger', 'fa-trash', 'ลบ', ivDelete));
+    bar.append(dots, actionButton('btn-sm btn-outline-secondary', 'fa-chevron-left', 'รายการ', ivBack), title, acts);
     const grid = el('div', 'iv-grid' + (ivDocView() === 'doc' ? ' is-doc' : ''));
     const work = el('section', 'iv-work');
     work.append(ivLivePanel(), ivForm());
@@ -685,8 +803,8 @@
       R.updatedAt = res.updatedAt;
       Iv.dirty = false;
       if (isNew) { try { localStorage.setItem('iv_asked_' + R.id, JSON.stringify(Iv.asked)); } catch (e) { /* ไม่มี storage */ } }
-      if (!silent) { Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1500, showConfirmButton: false, title: res.message }); ivRenderWork(); }
-      else { const d = document.getElementById('ivDirty'); if (d) d.textContent = ''; }
+      if (!silent) { Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1600, showConfirmButton: false, title: 'บันทึกไว้ในระบบแล้ว — กลับมาแก้ไขต่อได้ตลอด' }); ivRenderWork(); }
+      else { const d = document.getElementById('ivDirty'); if (d) { d.textContent = '✓ บันทึกแล้ว'; d.className = 'iv-save-pill is-ok'; } }
       return true;
     } catch (error) {
       if (!silent) showError(error);

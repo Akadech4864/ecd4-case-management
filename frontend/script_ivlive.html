@@ -345,9 +345,11 @@
   function ivBuildNextDocDraft(who, items) {
     const L = (items || []).filter(x => x && x.on !== false && x.item);
     if (!L.length) return '';
+    const inv0 = (Iv.rec && Iv.rec.data && Array.isArray(Iv.rec.data.investigators) && Iv.rec.data.investigators[0]) || null;
+    const contact = inv0 && inv0.name ? [inv0.name, inv0.pos, inv0.phone ? 'โทร. ' + inv0.phone : ''].filter(Boolean).join(' ') : '[ชื่อ / เบอร์ติดต่อพนักงานสอบสวน]';
     return 'เรียน ' + (who || 'ผู้ให้ถ้อยคำ') + '\n\nตามที่ท่านได้เข้าให้ถ้อยคำต่อพนักงานสอบสวนแล้วนั้น เพื่อความครบถ้วนและเป็นธรรมในการตรวจสอบข้อเท็จจริง ขอความร่วมมือท่านจัดเตรียมและนำเอกสาร/พยานหลักฐานดังต่อไปนี้มามอบเพิ่มเติมในครั้งถัดไป (พร้อมลงลายมือชื่อรับรองสำเนาถูกต้องทุกแผ่น) :\n\n' +
       L.map((d, i) => (i + 1) + '. ' + d.item + (d.why ? ' (' + d.why + ')' : '')).join('\n') +
-      '\n\nกำหนดนัดส่งมอบเอกสาร : [ระบุวัน-เวลา และสถานที่]\nหากมีข้อสงสัยหรือเอกสารเพิ่มเติมสามารถแจ้งกลับได้ที่ [ชื่อ / เบอร์ติดต่อพนักงานสอบสวน]\n\nขอขอบคุณในความร่วมมือครับ';
+      '\n\nกำหนดนัดส่งมอบเอกสาร : [ระบุวัน-เวลา และสถานที่]\nหากมีข้อสงสัยหรือเอกสารเพิ่มเติมสามารถติดต่อได้ที่ ' + contact + '\n\nขอขอบคุณในความร่วมมือครับ';
   }
   async function ivCopyNextDoc(text) {
     if (!text) return;
@@ -478,6 +480,7 @@
       const res = await callApi('apiInterviewAnalyzeAll', R.id || '', {
         transcript, qa: R.data.qa || [], kind: R.kind, topicIds: ivTopicIds(R),
         caseId: R.caseId, companyId: R.companyId, prompts: R.data.prompts || [],
+        investigators: R.data.investigators || [],
         evidenceFiles: evFiles, evidenceLinks: IvLive.evLinks || []
       });
       clearInterval(tm);

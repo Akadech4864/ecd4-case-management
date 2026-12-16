@@ -8434,6 +8434,26 @@
   .iv-nd-tx b { display: block; font-size: 0.88rem; color: #15803d; }
   .iv-nd-tx small { display: block; font-size: 0.78rem; color: #64748b; }
   .iv-seg.is-exp { opacity: 0.62; }
+  /* รอบ 79: การ์ดย่อยกรอกข้อมูลมืออาชีพ · ตัวเลือกผู้ให้ถ้อยคำและ จนท. แบบค้นหาได้ · ผู้ร่วมฟัง */
+  .iv-sub { background: rgba(148,163,184,.07); border: 1px solid var(--line, #d7dde8); border-radius: 13px; padding: 11px 13px; margin-bottom: 10px; }
+  .iv-sub:last-child { margin-bottom: 0; }
+  .iv-sub-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 9px; font-size: 0.88rem; }
+  .iv-fg-pro { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+  .iv-fg-pro .iv-f { flex: 1 1 150px; min-width: 0; }
+  .iv-fg-pro .iv-f.is-s { flex: 0 1 125px; }
+  .iv-fg-pro .iv-f.is-l { flex: 2 1 230px; }
+  .iv-inv-row, .iv-att-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; padding: 8px 10px; border: 1px solid var(--line, #d7dde8); border-radius: 11px; background: var(--card, #fff); margin-bottom: 7px; }
+  .iv-inv-row .iv-f, .iv-att-row .iv-f { flex: 1 1 160px; min-width: 0; }
+  .iv-inv-row .iv-f.is-l, .iv-att-row .iv-f.is-l { flex: 1.7 1 220px; }
+  .iv-att-row .iv-f.is-s2 { flex: 0 1 145px; }
+  .iv-pick-btn { flex: none; min-height: 31px; font-weight: 600; }
+  .iv-att-pill { font-size: 0.78rem; padding: 2px 9px; border-radius: 999px; }
+  .iv-picker { margin: 6px 0 10px; padding: 10px; border-radius: 12px; border: 1px solid rgba(10,132,255,.32); background: var(--card, #fff); box-shadow: 0 8px 24px rgba(15,23,42,.12); }
+  .iv-picker-grid { max-height: 220px; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 5px; }
+  .iv-pick-i { border: 1px solid var(--line, #d7dde8); border-radius: 9px; background: transparent; color: inherit; text-align: left; padding: 6px 9px; cursor: pointer; transition: background .12s, border-color .12s; }
+  .iv-pick-i:hover { background: rgba(10,132,255,.08); border-color: #0a84ff; }
+  .iv-pick-i b { display: block; font-size: 0.86rem; }
+  .iv-pick-i small { display: block; font-size: 0.75rem; color: #64748b; }
   @media (max-width: 767px) { .iv-stepper { grid-template-columns: repeat(2, minmax(0, 1fr)); } .iv-lk-row { grid-template-columns: 1fr; } .iv-row-mac { flex-wrap: wrap; } .iv-row-acts { width: 100%; justify-content: flex-end; } }
   /* รอบ 58: กรอกคำให้การแบบเอกสาร — กระดาษขาวทุกธีม (เหมือนสิ่งที่จะพิมพ์) · ตัวพิมพ์ของแบบฟอร์ม = ดำ · ที่เติม = น้ำเงินเข้ม บนเส้นประ */
   .iv-docwrap { display: flex; flex-direction: column; gap: 10px; }

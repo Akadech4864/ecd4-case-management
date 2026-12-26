@@ -258,6 +258,9 @@
     drop.dataset.nk = 'drop';
     drop.append(nsIcon('inbox'), nsEl('b', '', 'วางไฟล์อะไรก็ได้ที่นี่'), nsEl('small', '', 'PDF · รูป · Word · Excel · เสียง — ไม่ต้องแยกเอง'));
     left.append(drop);
+    const bk = d.buckets;
+    if (bk && bk.wait) left.append(nsAutoCard('จากถังข้อมูล', bk.wait, [nsAutoRow({ icon: 'db', tone: 'warn', title: 'ข้อมูลใหม่ ' + bk.wait + ' รายการ', sub: 'ตรวจแล้วกดอนุมัติ จึงเข้าคดี', act: 'ตรวจ', run: () => { bkReset(null); goCase('buckets'); bkGo('review'); }, key: 'bk' })]));
+    else if (bk && !bk.count) left.append(nsAutoCard('ทีมเก็บข้อมูลในชีตอยู่แล้ว?', '', [nsAutoRow({ icon: 'link', title: 'เชื่อมชีตหรือโฟลเดอร์', sub: 'ระบบดึงข้อมูลใหม่มาให้ตรวจเอง', act: 'เชื่อม', run: () => goCase('buckets'), key: 'bk' })]));
 
     const jobs = NsAuto.jobs.filter(j => j.caseId === NsAuto.caseId);
     const wait = nsAutoFiles('wait');

@@ -1,0 +1,663 @@
+<script>
+  /* =====================================================================
+     รอบ 78 เฟส 5 — ถังข้อมูล: เชื่อมชีต/โฟลเดอร์ → ข้อมูลใหม่รอตรวจ → อนุมัติ → เข้าคดี → ยังขาดอะไร
+     ใช้หน้าเดียวกัน 3 ที่: คดี (แท็บถังข้อมูล) · บริษัท (แท็บถังข้อมูล) · กำลังพล (ในกล่องรับ)
+     Bk.scope = { type: 'case' | 'company' | 'unit', id } · ไม่มีอะไรเข้าคดีก่อนกดอนุมัติ
+     ===================================================================== */
+  const Bk = { seq: 0, picks: {} };
+  const BK_EVERY = [['15', 'ทุก 15 นาที'], ['30', 'ทุก 30 นาที'], ['day', 'วันละครั้ง'], ['manual', 'กดเอง']];
+  const BK_ST = { new: ['เพิ่ม', 'inf'], fill: ['เติม', 'inf'], edit: ['แก้', 'warn'], conflict: ['ขัดกัน', 'bad'] };
+  const BK_IC = { persons: 'users', accounts: 'card', places: 'pin', daily: 'filetext', urls: 'globe', people: 'users' };
+  const BK_BLANK = { case: [['persons', 'บุคคล'], ['accounts', 'บัญชีธนาคาร'], ['places', 'สถานที่']], company: [['people', 'ผู้ถือหุ้น กรรมการ']], unit: [] };
+  const BK_SEND = 40;          // แถวต่อการบันทึก 1 ครั้ง
+  const BK_SHOW = 60;          // แถวที่แสดงก่อนกด "ดูอีก"
+
+  Object.assign(NsIcons, {
+    db: '<ellipse cx="12" cy="6" rx="7.5" ry="2.8"/><path d="M4.5 6v12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8V6M4.5 12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8"/>',
+    link: '<path d="M9.5 14.5l5-5M8 11l-2.2 2.2a3.8 3.8 0 0 0 5.4 5.4L13.4 16.4M16 13l2.2-2.2a3.8 3.8 0 0 0-5.4-5.4L10.6 7.6"/>',
+    table: '<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16M4 14.5h16M10 10v9"/>',
+    card: '<rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><path d="M3.5 10h17M7 15h3.5"/>',
+    pin: '<path d="M12 21s6.5-6 6.5-11a6.5 6.5 0 0 0-13 0c0 5 6.5 11 6.5 11z"/><circle cx="12" cy="10" r="2.4"/>',
+    globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.6 3.6 5.4 3.6 8.5s-1 5.9-3.6 8.5c-2.6-2.6-3.6-5.4-3.6-8.5S9.400 6.100 12 3.500z"/>'
+  });
+
+  function bkReset(scope) {
+    Object.assign(Bk, { scope: scope, key: scope ? scope.type + ':' + scope.id : '', data: null, items: null, total: 0, error: '', view: 'home', only: '', kind: '', filter: '', show: BK_SHOW, busy: '', picks: {}, tried: false, seq: Bk.seq + 1 });
+  }
+  bkReset(null);
+  const bkWord = () => (Bk.scope.type === 'company' ? 'บริษัท' : Bk.scope.type === 'unit' ? 'กล่องรับ' : 'คดี');
+  const bkFind = id => (Bk.data ? Bk.data.buckets : []).find(b => b.id === id);
+
+  /* ---------- ที่วางหน้า ---------- */
+  function bkMount(host, type, id) {
+    if (Bk.key !== type + ':' + id) bkReset({ type: type, id: id });
+    Bk.host = host;
+    host.classList.add('bk', 'ns-pg');
+    bkDraw();
+    if (!Bk.tried) { Bk.tried = true; bkLoad(); }
+  }
+  function bkCase() {
+    const host = document.getElementById('bkCase');
+    const d = Cases.detail;
+    if (!host || !d || !d.buckets) return;
+    // ข้อมูลคดีโหลดใหม่: จำนวนรอตรวจต่างจากที่เห็นอยู่ → โหลดถังใหม่
+    const same = Bk.key === 'case:' + d.caseData.caseId;
+    bkMount(host, 'case', d.caseData.caseId);
+    if (same && Bk.detail !== d && Bk.data && !Bk.busy) bkLoad();
+    Bk.detail = d;
+  }
+  function bkCompany(host) {
+    const id = (Co.doc && Co.doc.companyId) || '';
+    if (!id) { host.className = 'bk ns-pg'; host.replaceChildren(hrEmpty('บันทึกบริษัทก่อน', 'แล้วจึงเชื่อมถังข้อมูลได้', 'db')); return; }
+    bkMount(host, 'company', id);
+  }
+  // กล่องรับกำลังพล: เฉพาะผู้จัดการของกอง
+  function bkUnit() {
+    if (!Hx.canManage || !Hr.data || !Hr.data.unit) return null;
+    if (!Bk.unitNode) Bk.unitNode = nsEl('div', 'bk-unit');
+    bkMount(Bk.unitNode, 'unit', Hr.data.unit.unitId);
+    return Bk.unitNode;
+  }
+  function bkOpenAt(link) {
+    if (link.page === 'company') { openCompany(link.id); Co.mode = 'buckets'; return; }
+    openCase(link.id);
+    if (Bk.key === 'case:' + link.id) { Bk.view = 'home'; Bk.tried = false; }
+    goCase('buckets');
+  }
+
+  async function bkLoad() {
+    const seq = ++Bk.seq;
+    const scope = Bk.scope;
+    let res = null, rev = null, why = '';
+    try {
+      res = await callApi('apiBuckets', scope);
+      if (seq === Bk.seq && res && res.success && Bk.view === 'review') rev = await callApi('apiBucketReview', scope, Bk.only);
+    } catch (e) { why = (e && e.message) || String(e); }
+    if (seq !== Bk.seq) return;
+    const bad = !res || !res.success ? res : rev && !rev.success ? rev : null;
+    Bk.error = why || (!res || bad ? (bad && bad.message) || 'โหลดไม่สำเร็จ' : '');
+    if (res && res.success) {
+      Bk.data = res;
+      if (scope.type === 'case' && Cases.detail && Cases.detail.buckets && Cases.detail.caseData.caseId === scope.id) Object.assign(Cases.detail.buckets, { wait: res.wait, count: res.buckets.length });
+    }
+    if (rev && rev.success) { Bk.items = rev.items; Bk.total = rev.total; }
+    bkDraw();
+    if (typeof nsRender === 'function' && scope.type !== 'unit') nsRender();      // ตัวเลขบนแท็บ + ปุ่มหัวหน้า
+  }
+
+  function bkDraw() {
+    if (!Bk.host || !Bk.scope) return;
+    nsSafe('ถังข้อมูล', () => nsSwap(Bk.host, Bk.view === 'review' ? bkReview() : bkHome()));
+  }
+  function bkGo(view, only) {
+    Object.assign(Bk, { view: view, only: only || '', filter: '', show: BK_SHOW, items: null });
+    bkDraw();
+    if (Bk.scope.type !== 'unit') {
+      const center = document.getElementById('shellCenter');
+      if (center) center.scrollTop = 0;
+      window.scrollTo(0, 0);
+    }
+    if (typeof nsRender === 'function') nsRender();
+    bkLoad();
+  }
+
+  /* ---------- หน้าแรกของถัง ---------- */
+  function bkLink(url, text, cls) {
+    const a = nsEl('a', cls || 'ns-btn sec sm', text);
+    a.href = /^https:\/\/(docs|drive)\.google\.com\//.test(url) ? url : '#';
+    a.target = '_blank';
+    a.rel = 'noopener';
+    return a;
+  }
+  function bkHome() {
+    const d = Bk.data;
+    const out = [];
+    if (Bk.error) {
+      const note = nsEl('div', 'ns-note');
+      note.append(nsIcon('alert'), nsEl('span', 'ns-g', Bk.error), hrBtn('ns-btn sec sm', '', 'ลองใหม่', bkLoad));
+      out.push(note);
+    }
+    if (!d) { if (!Bk.error) out.push(nsEl('div', 'ns-empty', 'กำลังโหลด…')); return out; }
+    const unit = Bk.scope.type === 'unit';
+    if (unit && !d.buckets.length) {
+      const row = nsEl('div', 'bk-mini');
+      row.append(nsEl('span', 'ns-g', 'ให้ระบบดึงไฟล์จากโฟลเดอร์ Drive มาเอง'), hrBtn('ns-btn sec sm', 'link', 'เชื่อมโฟลเดอร์', () => bkWizard()));
+      return out.concat(row);
+    }
+    if (d.wait) {
+      const bar = nsEl('div', 'bk-new');
+      const t = nsEl('span', 'ns-g');
+      const from = d.buckets.filter(b => b.wait);
+      t.append(nsEl('b', '', 'ข้อมูลใหม่ ' + d.wait + ' รายการ'), document.createTextNode(' รอตรวจ · จาก' + (from.length === 1 ? ' ' + from[0].name : ' ' + from.length + ' ถัง')));
+      bar.append(nsIcon('db'), t, hrBtn('ns-btn pri sm', '', 'ตรวจ', () => bkGo('review')));
+      out.push(bar);
+    }
+    if (!d.buckets.length) out.push(bkEmpty()); else {
+      const tools = nsEl('div', 'bk-tools');
+      const isF = b => b.kind === 'folder';
+      const nf = d.buckets.filter(isF).length;
+      if (nf && nf < d.buckets.length) tools.append(hrChips([['', 'ทั้งหมด ' + d.buckets.length], ['sheet', 'ชีต ' + (d.buckets.length - nf)], ['folder', 'โฟลเดอร์ ' + nf]], Bk.kind, k => { Bk.kind = k; bkDraw(); }));
+      else tools.append(nsEl('h2', 'hr-h', (unit ? 'โฟลเดอร์ที่เชื่อมไว้ ' : 'ถังที่เชื่อมไว้ ') + d.buckets.length));
+      tools.append(nsEl('span', 'ns-grow'), hrBtn('ns-btn sec sm', 'clock', 'ประวัติ', () => bkHistory({}, 'ประวัติถังข้อมูล')));
+      const up = hrBtn('ns-btn sec sm', 'refresh', Bk.busy === 'sync' ? 'กำลังตรวจ…' : 'ตรวจตอนนี้', () => bkSync(''));
+      up.disabled = !!Bk.busy;
+      tools.append(up);
+      if (Bk.scope.type !== 'case') tools.append(hrBtn(unit ? 'ns-btn sec sm' : 'ns-btn yl sm', 'link', 'เชื่อมถัง', () => bkWizard()));
+      out.push(tools);
+      const grid = nsEl('div', 'bk-grid');
+      d.buckets.filter(b => !Bk.kind || isF(b) === (Bk.kind === 'folder')).forEach(b => grid.append(bkCard(b)));
+      out.push(grid);
+      if (d.timer === false && d.buckets.some(b => b.every !== 'manual')) out.push(nsEl('p', 'pp-hint', 'ตัวตั้งเวลายังไม่ทำงาน ให้กด "ตรวจตอนนี้" เอง'));
+    }
+    if (unit || !d.gaps.length) return out;
+    const main = nsEl('div', 'ns-stack');
+    main.append(...out);
+    const side = hrCard('ยังขาด', hrBadge(String(d.gaps.reduce((n, g) => n + g.n, 0)), 'warn'), d.gaps.map(bkGap), 'bk-gaps');
+    const split = nsEl('div', 'ns-split');
+    split.append(main, side);
+    return [split];
+  }
+
+  function bkEmpty() {
+    const c = nsEl('section', 'ns-card bk-empty');
+    c.append(nsIcon('db', 'lg'), nsEl('b', '', 'ยังไม่ได้เชื่อมถัง'), nsEl('p', '', 'วางลิงก์ชีตหรือโฟลเดอร์ที่ทีมใช้อยู่ ระบบอ่านให้เอง คุณตรวจแล้วกดอนุมัติ'));
+    const acts = nsEl('div', 'hr-acts hr-mid');
+    acts.append(hrBtn(Bk.scope.type === 'case' ? 'ns-btn pri' : 'ns-btn yl', 'link', 'เชื่อมถัง', () => bkWizard()));
+    BK_BLANK[Bk.scope.type].slice(0, 1).forEach(() => acts.append(hrBtn('ns-btn sec', 'table', 'สร้างชีตเปล่า', bkBlank)));
+    c.append(acts);
+    return c;
+  }
+
+  const bkTime = at => (at ? formatThaiStamp(at).replace(/:\d\d น\.$/, ' น.') : 'ยังไม่ได้ตรวจ');
+  function bkCard(b) {
+    const c = nsEl('section', 'ns-card bk-card');
+    c.dataset.st = b.state === 'ok' && b.wait ? 'wait' : b.state;
+    const h = nsEl('div', 'bk-h');
+    const first = ((b.cols || []).find(x => x.to) || { to: '' }).to.split('.')[0];
+    const ic = nsEl('span', 'ns-lic' + (b.state !== 'ok' ? ' bad' : b.wait ? ' y' : ''));
+    ic.append(nsIcon(b.kind === 'folder' ? 'folder' : b.kind === 'statement' ? 'chart' : BK_IC[first] || 'table'));
+    const t = nsEl('span', 'ns-g');
+    t.append(nsEl('b', '', b.name), nsEl('small', '', b.kind === 'folder' ? 'โฟลเดอร์ Drive' : 'ชีต › ' + b.tab));
+    const more = nsBtn('pp-ib', () => bkSettings(b), 'ตั้งค่าถัง ' + b.name);
+    more.append(nsIcon('gear', 'sm'));
+    more.dataset.nk = 'set:' + b.id;
+    h.append(ic, t, more);
+    const n = nsEl('div', 'bk-n');
+    n.append(nsEl('b', '', b.kind === 'statement' ? '' : String(b.rows)), nsEl('span', 'ns-g', b.kind === 'statement' ? 'รายการเดินบัญชี' : b.kind === 'folder' ? 'ไฟล์' : 'แถว'),
+      b.state === 'denied' ? hrBadge('เปิดไม่ได้', 'bad') : b.state === 'error' ? hrBadge('ต้องแก้', 'bad') : b.wait ? hrBadge('ใหม่ ' + b.wait, 'warn') : hrBadge('ปกติ', 'ok'));
+    const every = (BK_EVERY.find(x => x[0] === b.every) || ['', ''])[1];
+    const meta = nsEl('p', 'bk-m', b.error || bkTime(b.checkedAt) + ' · ' + every);
+    if (b.error) meta.dataset.bad = '1';
+    const acts = nsEl('div', 'hr-acts');
+    if (b.wait) acts.append(hrBtn('ns-btn pri sm', '', 'ตรวจ', () => bkGo('review', b.id)));
+    if (b.state === 'error' && b.canEdit && b.kind === 'sheet') acts.append(hrBtn('ns-btn sec sm', '', 'จับคู่ใหม่', () => bkRemap(b)));
+    if (b.state === 'denied') acts.append(hrBtn('ns-btn sec sm', '', 'วิธีแก้', () => bkHelp()));
+    acts.append(bkLink(b.url, 'เปิด'));
+    if (b.bad && b.kind === 'sheet') acts.append(hrTag('อ่านไม่ได้ ' + b.bad + ' แถว', 'warn'));
+    c.append(h, n, meta, acts);
+    return c;
+  }
+
+  function bkGap(g) {
+    const row = nsEl('div', 'ns-li');
+    const ic = nsEl('span', 'ns-lic warn');
+    ic.append(nsIcon(g.view === 'accounts' ? 'card' : 'user'));
+    const t = nsEl('span', 'ns-g');
+    t.append(nsEl('span', 't', g.title), nsEl('span', 's', g.n + (g.view === 'accounts' ? ' บัญชี' : ' คน') + ' · ' + g.names.join(', ') + (g.n > g.names.length ? ' …' : '')));
+    row.append(ic, t, hrBtn('ns-btn sec sm', '', 'ดู', () => {
+      if (g.view === 'company') return cmOpenTopic('2.1');
+      goCase(g.view === 'accounts' ? 'register' : 'persons');
+    }));
+    return row;
+  }
+
+  function bkHelp() {
+    const mail = Bk.data && Bk.data.mail;
+    const ol = nsEl('ol', 'bk-ol');
+    ['เปิดชีตหรือโฟลเดอร์ใน Google Drive', 'กดแชร์ แล้วใส่อีเมลของระบบด้านล่าง เลือก "ผู้มีสิทธิ์อ่าน"', 'กลับมากด "ตรวจตอนนี้"'].forEach(x => ol.append(nsEl('li', '', x)));
+    hrSheet('ให้ระบบเปิดไฟล์ได้', [ol].concat(mail ? [bkMail(mail)] : []));
+  }
+  function bkMail(mail) {
+    const r = nsEl('div', 'hr-box bk-mail');
+    r.append(nsEl('span', 'ns-g', mail), hrBtn('ns-btn sec sm', '', 'คัดลอก', () => hrCopy(mail)));
+    return r;
+  }
+
+  async function bkSync(id) {
+    if (Bk.busy) return;
+    const key = Bk.key;
+    Bk.busy = 'sync';
+    bkDraw();
+    let res = null;
+    try { res = await callApi('apiBucketSync', Bk.scope, id); } catch (e) { res = { success: false, message: (e && e.message) || 'ตรวจไม่สำเร็จ' }; }
+    if (key !== Bk.key) return;
+    Bk.busy = '';
+    Swal.fire({ toast: true, position: 'top', icon: res && res.success && !res.errors.length ? 'success' : 'warning', timer: 3200, showConfirmButton: false, title: (res && res.message) || 'ตรวจไม่สำเร็จ' });
+    bkLoad();
+  }
+
+  /* ---------- เชื่อมถัง ---------- */
+  // แผ่นเดียว เปลี่ยนเนื้อในทีละขั้น: วางลิงก์ → จับคู่ช่อง → ตั้งชื่อและรอบตรวจ
+  function bkWizard(edit) {
+    const w = { step: 1, url: '', probe: null, tab: null, statement: false, form: { every: '15', notify: true, approver: 'lead' } };
+    const body = nsEl('div', 'pp-body ns-pg hr-b bk-w');
+    const foot = nsEl('div', 'pp-foot');
+    const sheet = ppSheet(edit ? 'จับคู่ช่องใหม่' : 'เชื่อมถัง', [body, foot], true);
+    const show = (kids, btns) => { body.replaceChildren(...kids); body.scrollTop = 0; foot.replaceChildren(...btns.filter(Boolean)); const f = body.querySelector('input, select'); if (f) f.focus({ preventScroll: true }); };
+    const steps = n => nsEl('p', 'bk-step', 'ขั้น ' + n + ' จาก 3');
+
+    const one = () => {
+      const url = ppField('ลิงก์ Google Sheet หรือโฟลเดอร์ Drive', w.url, { type: 'url', inputmode: 'url', placeholder: 'https://docs.google.com/spreadsheets/…', maxlength: 500 });
+      const next = async () => {
+        w.url = url.input.value.trim();
+        if (!w.url) return hrWarn('วางลิงก์ก่อน');
+        const res = await ppCall('apiBucketProbe', [Bk.scope, { url: w.url }], false);
+        if (!res) return;
+        w.probe = res;
+        w.form.name = res.name;
+        if (res.kind === 'folder') return three();
+        w.tab = res.tabs.find(t => t.on) || res.tabs.find(t => t.cols.some(c => c.to)) || res.tabs[0] || null;
+        if (!w.tab) return hrWarn('ชีตนี้ไม่มีแท็บที่อ่านได้');
+        w.statement = !!w.tab.statement;
+        two();
+      };
+      url.input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); next(); } });
+      const mail = Bk.data && Bk.data.mail;
+      show([steps(1), url].concat(mail ? [nsEl('p', 'pp-hint', 'แชร์ไฟล์ให้อีเมลนี้ก่อน (อ่านอย่างเดียว)'), bkMail(mail)] : []),
+        [BK_BLANK[Bk.scope.type].length ? hrSide('สร้างชีตเปล่า', () => { sheet.close(); bkBlank(); }) : null, hrMain('ต่อไป', next)]);
+    };
+
+    const two = () => {
+      const t = w.tab;
+      const kids = edit ? [] : [steps(2)];
+      if (w.probe.tabs.length > 1 && !edit) {
+        const sel = hrSelect(w.probe.tabs.map(x => [x.id, x.name + ' · ' + x.rows + ' แถว']), t.id);
+        sel.addEventListener('change', () => { w.tab = w.probe.tabs.find(x => x.id === sel.value); w.statement = !!w.tab.statement; two(); });
+        kids.push(hrField('แท็บ', sel));
+      }
+      if (t.statement && !edit) {
+        const ck = hrCheck('เป็นรายการเดินบัญชีของธนาคาร', w.statement);
+        ck.input.addEventListener('change', () => { w.statement = ck.input.checked; two(); });
+        kids.push(ck);
+      }
+      if (!w.statement) {
+        const list = nsEl('div', 'bk-cols');
+        t.cols.forEach(c => list.append(bkCol(c, t.cols, two)));
+        kids.push(nsEl('h3', 'hr-h', 'คอลัมน์ในชีต → ช่องใน' + bkWord()), list);
+        if (t.cols.some(c => !c.to && c.head)) kids.push(hrBtn('ns-btn sec sm', 'spark', 'ให้ AI ช่วยจับคู่ที่เหลือ', async () => {
+          const res = await ppCall('apiBucketProbe', [Bk.scope, edit ? { id: edit.id, ai: true } : { url: w.url, tab: t.name, ai: true }], false);
+          const got = res && res.tabs[0];
+          if (!got) return;
+          const used = {};
+          t.cols.forEach(c => { if (c.to) used[c.to] = true; });
+          got.cols.forEach(g => { const c = t.cols.find(x => x.i === g.i); if (c && !c.to && g.to && !used[g.to]) { c.to = g.to; c.sure = 'check'; used[g.to] = true; } });
+          two();
+        }), nsEl('p', 'pp-hint', 'AI เห็นเฉพาะชื่อหัวตาราง ไม่เห็นข้อมูล'));
+      }
+      show(kids, edit ? [hrMain('บันทึก', async () => {
+        const res = await ppCall('apiBucketSave', [Bk.scope, { id: edit.id, cols: t.cols, headRow: t.headRow }], 'บันทึกแล้ว');
+        if (res) { sheet.close(); bkLoad(); }
+      })] : [hrSide('กลับ', one), hrMain('ต่อไป', () => {
+        if (!w.statement && !t.cols.some(c => c.to)) return hrWarn('เลือกอย่างน้อย 1 คอลัมน์');
+        w.form.name = w.probe.tabs.length > 1 ? t.name : w.probe.name;
+        three();
+      })]);
+    };
+
+    const three = () => {
+      const f = bkForm(w.form, true);
+      const p = w.probe;
+      const info = p.kind === 'folder' ? 'พบ ' + p.files + ' ไฟล์' + (p.other ? ' · ข้าม ' + p.other + ' ไฟล์ที่ไม่รองรับ' : '') : w.tab.name + ' · ' + w.tab.rows + ' แถว';
+      show([steps(3), nsEl('p', 'bk-info', info)].concat(f.nodes), [hrSide('กลับ', p.kind === 'folder' ? one : two), hrMain('เชื่อม', async () => {
+        Object.assign(w.form, f.read());
+        const form = Object.assign({ url: w.url }, w.form);
+        if (p.kind === 'sheet') Object.assign(form, { tab: w.tab.name, headRow: w.tab.headRow }, w.statement ? { kind: 'statement' } : { cols: w.tab.cols });
+        const res = await ppCall('apiBucketSave', [Bk.scope, form], 'เชื่อมแล้ว');
+        if (!res) return;
+        sheet.close();
+        if (res.error) Swal.fire({ icon: 'warning', title: 'เชื่อมแล้ว แต่ยังอ่านไม่ได้', text: res.error });
+        bkGo('home');
+      })]);
+    };
+    if (edit) { w.url = edit.url; w.probe = edit.probe; w.tab = edit.probe.tabs[0]; two(); } else one();
+  }
+
+  function bkCol(c, all, redraw) {
+    const r = nsEl('div', 'bk-col');
+    const t = nsEl('span', 'ns-g');
+    t.append(nsEl('b', '', c.head || 'คอลัมน์ ' + c.col), nsEl('small', '', [c.col, c.sample].filter(Boolean).join(' · ')));
+    const sel = nsEl('select', 'form-select');
+    sel.setAttribute('aria-label', 'บันทึก "' + (c.head || c.col) + '" ลงช่องไหน');
+    const opt = (box, v, text) => { const o = nsEl('option', '', text); o.value = v; o.disabled = !!v && all.some(x => x !== c && x.to === v); box.append(o); };
+    opt(sel, '', 'ไม่ใช้');
+    Bk.data.fields.forEach(g => { const og = nsEl('optgroup'); og.label = g.title; g.fields.forEach(f => opt(og, f.to, f.label)); sel.append(og); });
+    sel.value = c.to || '';
+    sel.addEventListener('change', () => { c.to = sel.value; c.sure = 'yes'; redraw(); });
+    r.append(t);
+    if (c.to && c.sure === 'check') r.append(hrTag('ตรวจดู', 'warn'));
+    r.append(sel);
+    return r;
+  }
+
+  function bkForm(v, isNew, b) {
+    const name = ppField('ชื่อถัง', v.name, { maxlength: 80 });
+    const every = hrSelect(BK_EVERY, v.every);
+    const notify = hrCheck('แจ้งเตือนเมื่อมีข้อมูลใหม่', v.notify !== false);
+    const lead = Bk.scope.type !== 'unit' && Bk.data.canLead;
+    const who = hrSelect([['lead', 'หัวหน้า' + bkWord()], ['team', 'ทุกคนในทีม']], v.approver || 'lead');
+    const nodes = [name, hrField('ตรวจอัตโนมัติ', every)];
+    if (lead) nodes.push(hrField('ใครอนุมัติได้', who));
+    nodes.push(notify);
+    let key = null;
+    if (b && b.kind === 'sheet') {
+      key = hrSelect([['', 'ให้ระบบเลือก']].concat(b.cols.filter(c => c.head).map(c => [c.head, c.head])), b.keyCol || '');
+      const adv = nsEl('details', 'bk-adv');
+      adv.append(nsEl('summary', '', 'ขั้นสูง'), hrField('คอลัมน์ที่ไม่ซ้ำกัน (ใช้จำแถว)', key));
+      nodes.push(adv);
+    }
+    return { nodes: nodes, read: () => Object.assign({ name: name.input.value.trim(), every: every.value, notify: notify.input.checked }, lead ? { approver: who.value } : {}, key ? { keyCol: key.value } : {}) };
+  }
+
+  function bkSettings(b) {
+    const list = [];
+    const act = (icon, text, run, bad) => { const x = nsBtn('ns-li' + (bad ? ' is-bad' : ''), run); const ic = nsEl('span', 'ns-lic' + (bad ? ' bad' : '')); ic.append(nsIcon(icon)); x.append(ic, nsEl('span', 'ns-g t', text)); list.push(x); };
+    let s = null;
+    act('refresh', 'ตรวจถังนี้ตอนนี้', () => { s.close(); bkSync(b.id); });
+    act('clock', 'ประวัติของถังนี้', () => { s.close(); bkHistory({ bucketId: b.id }, 'ประวัติ ' + b.name); });
+    if (b.canEdit && b.kind === 'sheet') act('table', 'จับคู่ช่องใหม่', () => { s.close(); bkRemap(b); });
+    if (b.canEdit) act('trash', 'เอาถังออก', async () => {
+      const ok = await Swal.fire({ icon: 'question', titleText: 'เอา "' + b.name + '" ออก?', text: 'ข้อมูลที่อนุมัติแล้วยังอยู่ ไฟล์ต้นทางไม่ถูกลบ', showCancelButton: true, confirmButtonText: 'เอาออก', cancelButtonText: 'ยกเลิก', focusCancel: true });
+      if (!ok.isConfirmed) return;
+      if (await ppCall('apiBucketRemove', [Bk.scope, b.id], 'เอาออกแล้ว')) { s.close(); bkLoad(); }
+    }, true);
+    const f = b.canEdit ? bkForm(b, false, b) : null;
+    s = hrSheet(b.name, (f ? f.nodes : []).concat(nsEl('div', 'bk-more')), f ? [hrMain('บันทึก', async () => {
+      if (await ppCall('apiBucketSave', [Bk.scope, Object.assign({ id: b.id }, f.read())], 'บันทึกแล้ว')) { s.close(); bkLoad(); }
+    })] : null);
+    s.body.querySelector('.bk-more').append(...list);
+  }
+  async function bkRemap(b) {
+    const res = await ppCall('apiBucketProbe', [Bk.scope, { id: b.id }], false);
+    if (!res) return;
+    if (!res.tabs.length) return hrWarn('ไม่พบแท็บนี้ในชีตแล้ว');
+    // คงที่เคยเลือกไว้ถ้าหัวตารางยังชื่อเดิม
+    res.tabs[0].cols.forEach(c => { const old = b.cols.find(x => x.head === c.head && c.head); if (old) { c.to = old.to; c.sure = 'yes'; } });
+    const used = {};
+    res.tabs[0].cols.forEach(c => { if (c.to && used[c.to]) c.to = ''; used[c.to] = true; });
+    bkWizard({ id: b.id, url: b.url, probe: res });
+  }
+  function bkBlank() {
+    const s = hrSheet('สร้างชีตเปล่า', [nsEl('p', 'pp-hint', 'ได้ชีตพร้อมหัวตาราง แชร์ให้ทีม' + bkWord() + ' และเชื่อมให้ทันที')].concat(BK_BLANK[Bk.scope.type].map(k => {
+      const b = nsBtn('ns-li', async () => {
+        const res = await ppCall('apiBucketBlank', [Bk.scope, k[0]], false);
+        if (!res) return;
+        s.close();
+        bkLoad();
+        const done = hrSheet('พร้อมใช้', [nsEl('p', '', res.message), bkLink(res.url, 'เปิดชีต', 'ns-btn pri')]);
+        return done;
+      });
+      const ic = nsEl('span', 'ns-lic');
+      ic.append(nsIcon(BK_IC[k[0]]));
+      b.append(ic, nsEl('span', 'ns-g t', k[1]), nsIcon('chevr', 'sm'));
+      return b;
+    })));
+  }
+
+  /* ---------- ตรวจข้อมูลใหม่ ---------- */
+  // Bk.picks[แถว|ช่อง] = 'sheet' | 'keep' | '' (รอไว้ก่อน) · ไม่มีค่า = ตามที่ระบบเสนอ · ผูกกับเนื้อหาที่เห็น ชีตเปลี่ยน = เลือกใหม่
+  const bkPk = (x, v) => [x.rowId, x.sig, v.id, v.have].join('|');
+  const bkPick = (x, v) => { const p = Bk.picks[bkPk(x, v)]; return p === undefined ? (v.pick ? 'sheet' : '') : p; };
+  const bkRowPick = x => Bk.picks[x.rowId + '|' + x.sig] || '';
+  function bkKinds(x) { return x.file || x.statement ? ['file'] : x.gone ? ['gone'] : x.vals.map(v => (v.state === 'fill' ? 'new' : v.state)); }
+  const bkFiltered = () => (Bk.items || []).filter(x => !Bk.filter || bkKinds(x).indexOf(Bk.filter) !== -1);
+  const bkOnScreen = () => bkFiltered().slice(0, Bk.show);          // อนุมัติได้เฉพาะแถวที่เห็นบนจอ
+  function bkSelected() {
+    let on = 0, all = 0;
+    bkOnScreen().filter(x => x.can).forEach(x => {
+      if (x.file) { all++; if (bkRowPick(x) !== 'no') on++; } else if (x.gone) { all++; if (bkRowPick(x)) on++; } else if (!x.statement) x.vals.forEach(v => { all++; if (bkPick(x, v)) on++; });
+    });
+    return { on: on, all: all };
+  }
+
+  function bkReview() {
+    const out = [];
+    const head = nsEl('div', 'bk-rh');
+    const back = nsBtn('pp-ib', () => bkGo('home'), 'กลับไปหน้าถังข้อมูล');
+    back.append(nsIcon('chevl', 'sm'));
+    back.dataset.nk = 'bk-back';
+    const t = nsEl('div', 'ns-g');
+    const one = Bk.only && bkFind(Bk.only);
+    t.append(nsEl('h2', '', 'ตรวจข้อมูลใหม่'), nsEl('small', '', one ? one.name : 'ทุกถัง'));
+    head.append(back, t);
+    out.push(head);
+    if (Bk.error) { const note = nsEl('div', 'ns-note'); note.append(nsIcon('alert'), nsEl('span', 'ns-g', Bk.error), hrBtn('ns-btn sec sm', '', 'ลองใหม่', bkLoad)); out.push(note); }
+    if (!Bk.items) { if (!Bk.error) out.push(nsEl('div', 'ns-empty', 'กำลังโหลด…')); return out; }
+    if (!Bk.items.length) { const c = nsEl('section', 'ns-card'); c.append(hrEmpty('ตรวจครบแล้ว', 'ไม่มีข้อมูลใหม่จากถัง', 'check')); out.push(c); return out; }
+    const n = {};
+    Bk.items.forEach(x => Array.from(new Set(bkKinds(x))).forEach(k => { n[k] = (n[k] || 0) + 1; }));
+    const names = [['new', 'เพิ่ม'], ['edit', 'แก้'], ['conflict', 'ขัดกัน'], ['file', 'ไฟล์'], ['gone', 'หายจากชีต']].filter(k => n[k[0]]);
+    if (Bk.filter && !n[Bk.filter]) Bk.filter = '';
+    if (names.length > 1) out.push(hrChips([['', 'ทั้งหมด ' + Bk.items.length]].concat(names.map(k => [k[0], k[1] + ' ' + n[k[0]]])), Bk.filter, k => { Bk.filter = k; Bk.show = BK_SHOW; bkDraw(); }));
+    const list = bkFiltered();
+    const box = nsEl('section', 'ns-card bk-list');
+    bkOnScreen().forEach(x => box.append(bkRow(x)));
+    if (list.length > Bk.show) box.append(hrBtn('ns-btn sec sm', '', 'ดูอีก ' + Math.min(BK_SHOW, list.length - Bk.show) + ' รายการ', () => { Bk.show += BK_SHOW; bkDraw(); }));
+    out.push(box);
+    if (Bk.total > Bk.items.length) out.push(nsEl('p', 'pp-hint', 'แสดง ' + Bk.items.length + ' จาก ' + Bk.total + ' แถว ที่เหลือขึ้นมาหลังอนุมัติชุดนี้'));
+    if (Bk.items.some(x => x.can)) {
+      const s = bkSelected();
+      const shown = bkOnScreen().length;
+      const bar = nsEl('div', 'bk-bar');
+      const b = hrBtn('ns-btn yl', 'check', Bk.busy === 'save' ? 'กำลังบันทึก ' + (Bk.done || 0) + '/' + s.on : 'อนุมัติ ' + s.on + ' รายการ', bkApprove);
+      b.dataset.nk = 'bk-ok';
+      b.disabled = !s.on || !!Bk.busy;
+      bar.append(nsEl('span', 'ns-g', 'เลือก ' + s.on + ' จาก ' + s.all + (s.all > s.on ? ' · ที่เหลือค้างไว้' : '') + (Bk.items.length > shown ? ' · อีก ' + (Bk.items.length - shown) + ' แถวยังไม่แสดง' : '')), b);
+      out.push(bar);
+    } else out.push(nsEl('p', 'pp-hint', 'หัวหน้า' + bkWord() + 'เป็นคนอนุมัติ คุณดูได้อย่างเดียว'));
+    return out;
+  }
+
+  function bkSeg(list, on, run, label) { const s = hrSeg(list, on, run, label); s.classList.add('bk-seg'); return s; }
+  function bkRow(x) {
+    const r = nsEl('div', 'bk-r');
+    const h = nsEl('div', 'bk-rt');
+    const src = bkLink(x.url, x.file || x.statement ? 'เปิดไฟล์' : (x.gone ? 'เดิมแถว ' : 'แถว ') + x.no, 'bk-src');
+    const cols = Array.from(new Set(Object.values(x.where || {}).join(' ').split(' '))).filter(Boolean).join(', ');
+    if (cols) src.title = 'คอลัมน์ ' + cols;
+    src.prepend(nsIcon('link', 'sm'));
+    const set = v => { Bk.picks[x.rowId + '|' + x.sig] = v; bkDraw(); };
+    if (x.file) {
+      const drop = bkRowPick(x) === 'drop';
+      const c = hrCheck(x.file.name, !drop && bkRowPick(x) !== 'no');
+      c.input.disabled = !x.can;
+      c.input.dataset.nk = 'f:' + x.rowId;
+      c.input.addEventListener('change', () => set(c.input.checked ? '' : 'no'));
+      h.append(c, x.file.again ? hrBadge('ไฟล์ถูกแก้', 'warn') : hrBadge('ไฟล์ใหม่', 'inf'), src);
+      if (x.can) {
+        const no = nsBtn('bk-no', () => set(drop ? '' : 'drop'), (drop ? 'เอากลับมา ' : 'ไม่เอา ') + x.file.name);
+        no.textContent = drop ? 'เอากลับ' : 'ไม่เอา';
+        no.dataset.nk = 'n:' + x.rowId;
+        h.append(no);
+      }
+      r.append(h);
+      if (x.file.path) r.append(nsEl('small', 'bk-ex', x.file.path));
+      return r;
+    }
+    h.append(nsEl('b', 'ns-g', x.statement ? x.bucket : x.title || 'แถว ' + x.no), src);
+    r.append(h);
+    if (x.statement) {
+      const a = nsEl('div', 'hr-acts');
+      if (x.can) a.append(hrBtn('ns-btn pri sm', '', 'เปิดตรวจ', () => bkStatement(x)), hrBtn('ns-btn sec sm', '', 'บันทึกเรียบร้อยแล้ว', () => bkSend([{ rowId: x.rowId, sig: x.sig, done: true }])));
+      r.append(nsEl('small', 'bk-ex', 'รายการเดินบัญชีมีการเปลี่ยนแปลง'), a);
+      return r;
+    }
+    if (x.gone) {
+      r.append(nsEl('small', 'bk-ex', 'แถวนี้หายจากชีต' + (x.targets.length ? ' · เคยเติม' + x.targets.join(' และ') : '')));
+      if (x.can) r.append(bkSeg([['keep', 'คงไว้ใน' + bkWord()], ['out', 'เอาออก']], bkRowPick(x), set, 'แถวที่หายจากชีต'));
+      return r;
+    }
+    x.vals.forEach(v => r.append(bkVal(x, v)));
+    const ex = Object.keys(x.extra || {}).filter(k => x.extra[k]);
+    if (ex.length) { const d = nsEl('details', 'bk-adv'); d.append(nsEl('summary', '', 'คอลัมน์อื่นในแถวนี้'), ...ex.map(k => nsEl('small', 'bk-ex', k + ': ' + x.extra[k]))); r.append(d); }
+    return r;
+  }
+  function bkVal(x, v) {
+    const row = nsEl('div', 'bk-v');
+    const now = bkPick(x, v);
+    const put = p => { Bk.picks[bkPk(x, v)] = p; bkDraw(); };
+    if (now === 'keep') row.dataset.off = '1';
+    row.dataset.st = v.state;
+    const g = nsEl('div', 'ns-g');
+    const l = nsEl('div', 'bk-l');
+    const st = BK_ST[v.state];
+    l.append(hrBadge(st[0], st[1]), nsEl('span', '', (Bk.scope.type === 'case' && v.state === 'new' ? { persons: 'บุคคล', accounts: 'บัญชี', places: 'สถานที่', daily: 'บันทึกประจำวัน', urls: 'เว็บไซต์' }[v.t] + ' · ' : '') + v.label));
+    const ch = nsEl('div', 'bk-ch');
+    // ขัดกันและยังไม่เลือก: ยังไม่ขีดฆ่าของเดิม
+    if (v.have) ch.append(nsEl(v.how || (v.state === 'conflict' && now !== 'sheet') ? 'span' : 's', '', v.have), nsIcon('chevr', 'sm'));
+    ch.append(nsEl('ins', '', v.value));
+    g.append(l, ch);
+    if (v.how) g.append(nsEl('small', '', v.how === 'swap' ? 'แทนที่เฉพาะบรรทัดเดิมของถัง' : 'ต่อท้ายข้อความเดิม'));
+    if (v.final) { const d = nsEl('details', 'bk-adv'); d.append(nsEl('summary', '', 'ดูข้อความหลังบันทึก'), nsEl('div', 'bk-final', v.final)); g.append(d); }
+    if (v.warn) g.append(nsEl('small', 'bk-warn', v.warn));
+    if (!x.can) { row.append(g); return row; }
+    if (v.state === 'conflict') {
+      const s = bkSeg([['keep', 'ใช้ของเดิม'], ['sheet', 'ใช้จากชีต']], now, k => put(now === k ? '' : k), v.label + ' ใช้ค่าไหน');
+      s.querySelectorAll('button').forEach((b, i) => { b.dataset.nk = 'v:' + x.rowId + v.id + i; });
+      g.append(s);
+      row.append(g);
+      return row;
+    }
+    const ck = nsEl('input', 'form-check-input');
+    ck.type = 'checkbox';
+    ck.checked = now === 'sheet';
+    ck.dataset.nk = 'v:' + x.rowId + v.id;
+    ck.setAttribute('aria-label', [x.title, st[0], v.label, v.value].join(' '));
+    ck.addEventListener('change', () => put(ck.checked ? 'sheet' : ''));
+    const no = nsBtn('bk-no', () => put(now === 'keep' ? '' : 'keep'), (now === 'keep' ? 'เอากลับมา ' : 'ไม่เอา ') + v.label);
+    no.textContent = now === 'keep' ? 'เอากลับ' : 'ไม่เอา';
+    no.dataset.nk = 'n:' + x.rowId + v.id;
+    const lab = nsEl('label', 'bk-ck');
+    lab.append(ck);
+    row.append(lab, g, no);
+    return row;
+  }
+
+  // ส่งทีละชุด หยุดเมื่อผิดพลาด (ชุดที่บันทึกแล้วไม่หาย)
+  async function bkApprove() {
+    if (Bk.busy) return;
+    if (Bk.scope.type === 'company' && Co.dirty) return hrWarn('บันทึกข้อมูลบริษัทที่แก้ค้างไว้ก่อน');
+    const rows = [], files = [];
+    bkOnScreen().filter(x => x.can).forEach(x => {
+      if (x.file) { if (bkRowPick(x) === 'drop') rows.push({ rowId: x.rowId, sig: x.sig, done: true }); else if (bkRowPick(x) !== 'no') files.push(x); return; }
+      if (x.gone) { if (bkRowPick(x)) rows.push({ rowId: x.rowId, sig: x.sig, gone: bkRowPick(x) }); return; }
+      if (x.statement) return;
+      const vals = x.vals.filter(v => bkPick(x, v)).map(v => ({ id: v.id, have: v.have, use: bkPick(x, v) }));
+      if (vals.length) rows.push({ rowId: x.rowId, sig: x.sig, vals: vals });
+    });
+    await bkSend(rows, files);
+  }
+  async function bkSend(rows, files) {
+    const scope = Bk.scope, key = Bk.key;
+    const sum = { saved: 0, kept: 0, skipped: 0, files: 0, errors: [] };
+    const inbox = [];
+    const reads = [];
+    Object.assign(Bk, { busy: 'save', done: 0 });
+    bkDraw();
+    let stop = '';
+    const step = k => { Bk.done += k; if (key === Bk.key) bkDraw(); };
+    for (let i = 0; i < rows.length && !stop; i += BK_SEND) {
+      const part = rows.slice(i, i + BK_SEND);
+      let res = null;
+      try { res = await callApi('apiBucketApprove', scope, part); } catch (e) { res = { success: false, message: (e && e.message) || '' }; }
+      if (!res || !res.success) { stop = (res && res.message) || 'บันทึกไม่สำเร็จ'; break; }
+      ['saved', 'kept', 'skipped'].forEach(k => { sum[k] += res[k] || 0; });
+      sum.errors.push(...(res.errors || []));
+      step(part.reduce((n, x) => n + (x.vals ? x.vals.length : 1), 0));
+    }
+    for (const x of files || []) {
+      if (stop) break;
+      let res = null;
+      try { res = await callApi('apiBucketTake', scope, x.rowId); } catch (e) { res = { success: false, message: (e && e.message) || '' }; }
+      if (res && res.success) {
+        sum.files++;
+        if (res.inboxId) inbox.push(res.inboxId);
+        if (res.attachmentId) reads.push({ attachmentId: res.attachmentId, fileName: res.fileName });
+      } else sum.errors.push(x.file.name + ': ' + ((res && res.message) || 'นำเข้าไม่สำเร็จ'));
+      step(1);
+    }
+    if (key === Bk.key) Bk.busy = '';
+    const text = [sum.saved ? 'เข้า' + bkWord() + 'แล้ว ' + sum.saved + ' รายการ' : '', sum.files ? 'รับไฟล์ ' + sum.files : '', sum.kept ? 'ไม่รับ ' + sum.kept : '', sum.skipped ? 'ข้อมูลเพิ่งเปลี่ยน ตรวจใหม่ ' + sum.skipped : ''].filter(Boolean).join(' · ');
+    if (stop || sum.errors.length) Swal.fire({ icon: 'warning', title: text || 'ยังไม่ได้บันทึก', text: [stop].concat(sum.errors.slice(0, 8)).filter(Boolean).join('\n'), customClass: { htmlContainer: 'hr-pre' } });
+    else Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 3200, showConfirmButton: false, title: (text || 'บันทึกแล้ว') + (reads.length ? ' · AI กำลังอ่าน ดูที่ภาพรวม' : '') });
+    if (reads.length && typeof nsAutoReadAgain === 'function' && AppNav.caseId === scope.id) { nsAutoCaseIs(scope.id); nsAutoReadAgain(reads); }
+    if (key !== Bk.key) return;
+    await bkLoad();
+    if (key !== Bk.key) return;
+    if (Bk.view === 'review' && Bk.items && !Bk.items.length) { Bk.view = 'home'; bkDraw(); }
+    if (scope.type === 'case' && sum.saved && AppNav.page === 'caseDetail' && AppNav.caseId === scope.id) { await loadCaseDetail(); }
+    if (scope.type === 'company' && (sum.saved || sum.files)) await bkCoFresh(scope.id);
+    if (inbox.length) hxAfterAdd(inbox);
+  }
+  // บริษัท: ข้อมูลที่ถืออยู่ในหน้าเก่ากว่าฐานแล้ว → โหลดใหม่ กันกดบันทึกทับ
+  async function bkCoFresh(id) {
+    let res = null;
+    try { res = await callApi('apiGetCompany', id); } catch (e) { return; }
+    if (!res || !res.success || !Co.doc || Co.doc.companyId !== id || Co.dirty) return;
+    Co.data = res;
+    coStartDoc(res.company);
+  }
+
+  async function bkStatement(x) {
+    const res = await ppCall('apiBucketStatement', [Bk.scope, x.bucketId], false);
+    if (!res) return;
+    const bin = atob(res.base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    openStatementImport();
+    analyzeStatementFiles([new File([bytes], res.fileName, { type: res.mimeType })]);
+  }
+
+  /* ---------- ประวัติ / ที่มา ---------- */
+  const BK_KIND = { new: 'เพิ่ม', edit: 'แก้', keep: 'ใช้ของเดิม', file: 'รับไฟล์', gone: 'เอาออก' };
+  async function bkHistory(opts, title, scope) {
+    const at = scope || Bk.scope;
+    const res = await ppCall('apiBucketHistory', [at, opts], false);
+    if (!res) return;
+    const box = nsEl('div', 'bk-hist');
+    const s = hrSheet(title, [box], null, true);
+    if (!res.items.length) box.append(hrEmpty('ยังไม่มีประวัติ', '', 'clock'));
+    res.items.forEach(x => {
+      const r = nsEl('div', 'bk-hr');
+      const g = nsEl('div', 'ns-g');
+      const t = nsEl('div', 'bk-l');
+      t.append(hrBadge(BK_KIND[x.kind] || x.kind, x.kind === 'new' || x.kind === 'file' ? 'inf' : x.kind === 'gone' ? 'bad' : 'warn'), nsEl('b', '', x.title), x.label ? nsEl('span', '', x.label) : '');
+      g.append(t);
+      if (x.field) { const ch = nsEl('div', 'bk-ch'); if (x.old) ch.append(nsEl('s', '', x.kind === 'keep' ? x.new : x.old), nsIcon('chevr', 'sm')); ch.append(nsEl('ins', '', x.kind === 'keep' ? x.old : x.new)); g.append(ch); }
+      g.append(nsEl('small', 'bk-ex', [bkTime(x.at), x.by, x.bucket + (x.row ? ' แถว ' + x.row : '')].filter(Boolean).join(' · ')));
+      r.append(g);
+      if (x.undone) r.append(hrTag('ย้อนแล้ว'));
+      else if (x.canUndo) r.append(hrBtn('ns-btn sec sm', '', x.kind === 'keep' ? 'ตรวจใหม่' : 'ย้อนกลับ', async () => {
+        if (!await ppCall('apiBucketUndo', [at, x.id], 'ย้อนกลับแล้ว')) return;
+        s.close();
+        if (Bk.key === at.type + ':' + at.id) bkLoad();
+        if (at.type === 'case' && AppNav.page === 'caseDetail') loadCaseDetail(); else if (at.type === 'company') bkCoFresh(at.id);
+      }));
+      box.append(r);
+    });
+    if (res.total > res.items.length) box.append(nsEl('p', 'pp-hint', 'แสดงล่าสุด ' + res.items.length + ' จาก ' + res.total));
+  }
+
+  // แถบบอกที่มาในฟอร์มแก้บุคคล/สถานที่/บัญชี (ไม่ล็อกช่อง) · ไม่ได้มาจากถัง = null
+  function bkOrigin(ref) {
+    const d = Cases.detail;
+    const f = nsOn() && d && d.buckets && d.buckets.from[ref];
+    if (!f) return null;
+    const box = nsEl('div', 'bk-org ns-pg');
+    const g = nsEl('span', 'ns-g');
+    g.append(nsEl('b', '', 'มาจากถัง ' + f.name + ' แถว ' + f.row), nsEl('small', '', f.live ? 'แก้ที่ชีตดีกว่า ระบบจะพามาเอง' : 'ถังนี้ถูกเอาออกแล้ว'));
+    box.append(nsIcon('db'), g);
+    if (f.url) box.append(bkLink(f.url, 'แก้ที่ชีต'));
+    box.append(hrBtn('ns-btn sec sm', '', 'ประวัติ', () => bkHistory({ ref: ref }, 'ที่มาของข้อมูล', { type: 'case', id: d.caseData.caseId })));
+    return box;
+  }
+</script>

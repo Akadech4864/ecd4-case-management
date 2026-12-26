@@ -93,7 +93,7 @@
         wrap.append(note);
       }
       const x = Hx.open && Hx.items ? Hx.items.find(i => i.id === Hx.open) : null;
-      if (x) wrap.append(...hxReview(x)); else wrap.append(hxNew(), hxList());
+      if (x) wrap.append(...hxReview(x)); else wrap.append(...[hxNew(), bkUnit(), hxList()].filter(Boolean));
     }
     const ta = page.querySelector('.hx-new textarea');
     const focus = ta && ta === document.activeElement ? [ta.selectionStart, ta.selectionEnd] : null;

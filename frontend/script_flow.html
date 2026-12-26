@@ -108,6 +108,8 @@
       parts.push(back);
     }
     parts.push(head);
+    const from = bkOrigin(a.accountId);
+    if (from) parts.push(from);
     if (Flow.note) {
       const note = el('div', 'app-notice mb-2');
       note.append(el('i', 'fas fa-circle-info me-2'), document.createTextNode(Flow.note));

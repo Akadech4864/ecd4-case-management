@@ -47,12 +47,15 @@
     if (Cases.tab === 'register') { Cases.tab = 'accounts'; Cases.stage = 'ST04'; Cases.scrollRegister = true; }
     if (Cases.tab === 'tasks' || !Cases.tab) Cases.tab = 'overview';
     if (Cases.tab === 'places' || Cases.tab === 'persons') { Field.hubFocus = Cases.tab; Cases.tab = 'stage'; Cases.stage = 'ST05'; }
+    // ถังข้อมูล (รอบ 78): มีเฉพาะหน้าตาใหม่ และคนในทีมคดี
+    if (Cases.tab === 'buckets' && (!nsOn() || (Cases.detail && !Cases.detail.buckets))) Cases.tab = 'overview';
     const tab = Cases.tab;
     const paneKey = tab === 'letters' ? 'report' : tab;
     document.querySelectorAll('.case-pane').forEach(pane => pane.classList.toggle('d-none', pane.dataset.pane !== paneKey));
     if (!Cases.detail) return;
     renderStageHead();
     if (tab === 'overview') renderOverview();
+    if (tab === 'buckets') bkCase();
     if (tab === 'stage') renderStagePage();
     // หน้าออกรายงาน: คอลัมน์หมายค้นใช้ไฟล์หมายที่ศาลออก (โหลดคลังไฟล์ด้วย)
     if (tab === 'report') { Report.scope = 'main'; loadReportPane(); loadHubPane(); renderReportGuide(); }

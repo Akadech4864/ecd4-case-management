@@ -1,0 +1,118 @@
+<style>
+  /* =====================================================================
+     รอบ 78 เฟส 5 — ถังข้อมูล (.bk-) · ใช้เฉพาะหน้าตาใหม่ · โหลดหลัง hr_css
+     ===================================================================== */
+  html[data-shell="new"] .bk { display: flex; flex-direction: column; gap: 14px; min-width: 0; color: var(--ns-ink); }
+  html[data-shell="new"] .bk-unit { margin: 14px 0; }
+  html[data-shell="new"] .bk .ns-g, html[data-shell="new"] .bk-w .ns-g, html[data-shell="new"] .bk-hist .ns-g, html[data-shell="new"] .bk-org .ns-g, html[data-shell="new"] .bk-mail .ns-g { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  html[data-shell="new"] .bk small, html[data-shell="new"] .bk-w small, html[data-shell="new"] .bk-hist small, html[data-shell="new"] .bk-org small { font-size: 0.8125rem; color: var(--ns-ink3); }
+  html[data-shell="new"] .bk p { margin: 0; }
+  html[data-shell="new"] .bk a.ns-btn, html[data-shell="new"] .bk-org a.ns-btn, html[data-shell="new"] .pp-sheet a.ns-btn { text-decoration: none; }
+  html[data-shell="new"] .bk .ns-btn:disabled { opacity: .5; cursor: default; }
+  html[data-shell="new"] .bk-mini { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 18px; border: 1px dashed var(--ns-line2); border-radius: 18px; font-size: 0.875rem; color: var(--ns-ink2); }
+  html[data-shell="new"] .bk-new { display: flex; align-items: center; gap: 12px; padding: 12px 14px 12px 16px; border-radius: 16px; background: var(--ns-warn-bg); }
+  html[data-shell="new"] .bk-new > .ns-ic { color: var(--ns-warn); flex: none; }
+  html[data-shell="new"] .bk-new b { font-weight: 600; }
+  html[data-shell="new"] .bk-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  html[data-shell="new"] .bk .pp-chips { margin: 0; }
+  html[data-shell="new"] .bk-tools .ns-grow { flex: 1; }
+  html[data-shell="new"] .bk h2.hr-h { font-size: 0.9375rem; font-weight: 600; margin: 0; color: var(--ns-ink2); }
+
+  /* ---------- การ์ดถัง ---------- */
+  html[data-shell="new"] .bk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); gap: 14px; }
+  html[data-shell="new"] .bk-card { display: flex; flex-direction: column; gap: 10px; }
+  html[data-shell="new"] .bk-card[data-st="wait"] { border-color: var(--ns-pri); }
+  html[data-shell="new"] .bk-h { display: flex; align-items: center; gap: 12px; }
+  html[data-shell="new"] .bk-h b, html[data-shell="new"] .bk-h small { display: block; line-height: 1.35; }
+  html[data-shell="new"] .bk-h b { font-weight: 600; }
+  html[data-shell="new"] .bk-n { display: flex; align-items: baseline; gap: 8px; color: var(--ns-ink3); font-size: 0.8125rem; }
+  html[data-shell="new"] .bk-n > b { font-size: 1.5rem; line-height: 1.2; font-weight: 600; color: var(--ns-ink); font-variant-numeric: tabular-nums; }
+  html[data-shell="new"] .bk-n > b:empty { display: none; }
+  html[data-shell="new"] .bk-n .ns-bdg { align-self: center; }
+  html[data-shell="new"] .bk-m { font-size: 0.8125rem; color: var(--ns-ink3); overflow-wrap: anywhere; }
+  html[data-shell="new"] .bk-m[data-bad="1"] { color: var(--ns-bad); }
+  html[data-shell="new"] .bk-card .hr-acts { margin-top: auto; }
+  html[data-shell="new"] .bk .pp-tag.warn { background: var(--ns-warn-bg); color: var(--ns-warn); }
+  html[data-shell="new"] .bk-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 36px 18px; text-align: center; color: var(--ns-ink3); }
+  html[data-shell="new"] .bk-empty b { color: var(--ns-ink); font-weight: 600; }
+  html[data-shell="new"] .bk-empty p { max-width: 380px; }
+  html[data-shell="new"] .bk-empty .hr-acts { margin-top: 8px; padding: 0; }
+  html[data-shell="new"] .bk-gaps .ns-li { align-items: flex-start; }
+
+  /* ---------- เชื่อมถัง ---------- */
+  html[data-shell="new"] .bk-w { display: flex; flex-direction: column; gap: 14px; }
+  html[data-shell="new"] .bk-w > .ns-btn { align-self: flex-start; }
+  html[data-shell="new"] .bk-w p { margin: 0; }
+  html[data-shell="new"] .bk-w h3.hr-h { margin: 0; }
+  html[data-shell="new"] .bk-step { font-size: 0.8125rem; color: var(--ns-ink3); }
+  html[data-shell="new"] .bk-info { font-weight: 600; }
+  html[data-shell="new"] .bk-mail { display: flex; align-items: center; gap: 10px; font-size: 0.875rem; }
+  html[data-shell="new"] .bk-cols { border-top: 1px solid var(--ns-line); }
+  html[data-shell="new"] .bk-col { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--ns-line); }
+  html[data-shell="new"] .bk-col b, html[data-shell="new"] .bk-col small { display: block; line-height: 1.35; }
+  html[data-shell="new"] .bk-col b { font-weight: 500; }
+  html[data-shell="new"] .bk-col small { max-height: 2.7em; overflow: hidden; }
+  html[data-shell="new"] .bk-col select { flex: none; width: 46%; }
+  html[data-shell="new"] .bk-adv summary { min-height: 32px; display: inline-flex; align-items: center; font-size: 0.8125rem; color: var(--ns-link); cursor: pointer; }
+  html[data-shell="new"] .bk-adv .bk-ex { display: block; }
+  html[data-shell="new"] .hr-b > .pp-f + .pp-f, html[data-shell="new"] .hr-b > .hr-ck, html[data-shell="new"] .hr-b > .bk-adv { margin-top: 12px; }
+  html[data-shell="new"] .bk-w > .pp-f + .pp-f, html[data-shell="new"] .bk-w > .hr-ck, html[data-shell="new"] .bk-w > .bk-adv { margin-top: 0; }
+  html[data-shell="new"] .bk-more { margin-top: 14px; border-top: 1px solid var(--ns-line); }
+  html[data-shell="new"] .bk-more .is-bad .t { color: var(--ns-bad); }
+  html[data-shell="new"] .bk-ol { padding-left: 1.25em; margin: 0 0 14px; }
+  html[data-shell="new"] .bk-ol li { margin-bottom: 6px; }
+
+  /* ---------- ตรวจข้อมูลใหม่ ---------- */
+  html[data-shell="new"] .bk-rh { display: flex; align-items: center; gap: 12px; }
+  html[data-shell="new"] .bk-rh h2 { font-size: 1.125rem; font-weight: 600; margin: 0; line-height: 1.35; }
+  html[data-shell="new"] .bk-list { padding: 4px 18px; }
+  html[data-shell="new"] .bk-list > .ns-btn { margin: 14px 0; }
+  html[data-shell="new"] .bk-r { padding: 14px 0; border-bottom: 1px solid var(--ns-line); }
+  html[data-shell="new"] .bk-r:last-child { border-bottom: 0; }
+  html[data-shell="new"] .bk-rt { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+  html[data-shell="new"] .bk-rt b { font-weight: 600; }
+  html[data-shell="new"] .bk-rt .hr-ck { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  html[data-shell="new"] .bk-src { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 0 9px; border-radius: 8px; background: var(--ns-inf-bg); color: var(--ns-inf); font-size: 0.8125rem; font-weight: 500; text-decoration: none; white-space: nowrap; }
+  html[data-shell="new"] .bk-r > .hr-acts, html[data-shell="new"] .bk-r > .bk-seg { margin-top: 10px; }
+  html[data-shell="new"] .bk-r > .bk-seg { width: fit-content; }
+  html[data-shell="new"] .bk-v { display: flex; align-items: flex-start; gap: 10px; padding-top: 10px; }
+  html[data-shell="new"] .bk-v[data-off="1"] .bk-ch ins { opacity: .5; }
+  html[data-shell="new"] .bk-v[data-st="conflict"] { padding-left: 34px; }
+  html[data-shell="new"] .bk-r > .bk-ex { display: block; margin-top: 4px; }
+  html[data-shell="new"] .bk-ck { display: grid; place-items: center; width: 24px; height: 24px; flex: none; margin: 0; }
+  html[data-shell="new"] .bk-ck input, html[data-shell="new"] .bk .hr-ck input { width: 20px; height: 20px; margin: 0; }
+  html[data-shell="new"] .bk-l { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 0.875rem; color: var(--ns-ink2); }
+  html[data-shell="new"] .bk-l b { font-weight: 600; color: var(--ns-ink); }
+  html[data-shell="new"] .bk-ch { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 4px; line-height: 1.5; }
+  html[data-shell="new"] .bk-ch s { color: var(--ns-ink3); white-space: pre-line; overflow-wrap: anywhere; min-width: 0; }
+  html[data-shell="new"] .bk-ch ins { text-decoration: none; padding: 1px 7px; border-radius: 6px; background: var(--ns-ok-bg); color: var(--ns-ok); font-weight: 500; white-space: pre-line; overflow-wrap: anywhere; min-width: 0; }
+  html[data-shell="new"] .bk-ch .ns-ic { color: var(--ns-ink3); flex: none; }
+  html[data-shell="new"] .bk-ch span { white-space: pre-line; overflow-wrap: anywhere; min-width: 0; }
+  html[data-shell="new"] .bk-final { padding: 8px 12px; border-radius: 10px; background: var(--ns-tile); font-size: 0.875rem; white-space: pre-line; overflow-wrap: anywhere; }
+  html[data-shell="new"] .bk small.bk-warn { display: block; color: var(--ns-warn); margin-top: 3px; }
+  html[data-shell="new"] .bk-v .bk-seg { margin-top: 8px; }
+  html[data-shell="new"] .bk-no { flex: none; min-height: 32px; padding: 0 8px; border: 0; background: none; font: 500 0.8125rem/1.2 var(--ns-font); color: var(--ns-ink3); cursor: pointer; border-radius: 8px; }
+  html[data-shell="new"] .bk-no:hover { color: var(--ns-ink); background: var(--ns-tile); }
+  html[data-shell="new"] .bk-bar { position: sticky; bottom: 12px; z-index: 5; display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 18px; border-radius: 999px; background: var(--ns-surface); border: 1px solid var(--ns-line2); box-shadow: 0 8px 28px rgba(15, 27, 45, .16); font-size: 0.875rem; color: var(--ns-ink2); }
+
+  /* ---------- ประวัติ · ที่มาในฟอร์ม ---------- */
+  html[data-shell="new"] .bk-hr { display: flex; align-items: flex-start; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--ns-line); }
+  html[data-shell="new"] .bk-hr:last-child { border-bottom: 0; }
+  html[data-shell="new"] .bk-org { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; margin-bottom: 14px; border-radius: 14px; background: var(--ns-inf-bg); font-size: 0.875rem; color: var(--ns-ink); }
+  html[data-shell="new"] .bk-org > .ns-ic { color: var(--ns-inf); flex: none; }
+  html[data-shell="new"] .bk-org b, html[data-shell="new"] .bk-org small { display: block; line-height: 1.4; }
+  html[data-shell="new"] .bk-org b { font-weight: 600; }
+  :where(html[data-shell="new"]) :where(.bk, .bk-w, .bk-org) :where(button, a, summary):focus-visible { outline: 2px solid var(--ns-link); outline-offset: 2px; }
+
+  @media (max-width: 767.98px) {
+    html[data-shell="new"] .bk-grid { grid-template-columns: minmax(0, 1fr); }
+    html[data-shell="new"] .bk-src, html[data-shell="new"] .bk-no, html[data-shell="new"] .bk-adv summary { min-height: 44px; }
+    html[data-shell="new"] .bk-ck { width: 44px; height: 44px; margin: -10px 0 0 -10px; }
+    html[data-shell="new"] .bk-list { padding: 2px 16px; }
+    html[data-shell="new"] .bk-col { flex-wrap: wrap; }
+    html[data-shell="new"] .bk-col > .ns-g { flex-basis: 60%; }
+    html[data-shell="new"] .bk-col select { width: 100%; }
+    html[data-shell="new"] .bk-bar { bottom: calc(84px + env(safe-area-inset-bottom)); border-radius: 18px; }
+    html[data-shell="new"] .bk-org > .ns-g { flex-basis: 75%; }
+  }
+</style>

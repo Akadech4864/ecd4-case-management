@@ -129,7 +129,7 @@
   // แท็บของหน้าที่เปิดอยู่ (ในคดี / ในบริษัท) — null = ใช้เมนูย่อยของหมวดตามปกติ
   function nsPageTabs() {
     if (AppNav.page === 'caseDetail' && nsCaseReady()) {
-      const n = nsCaseNav({ view: caseView(), bait: Cases.detail.canSeeBait !== false });
+      const n = nsCaseNav({ view: caseView(), bait: Cases.detail.canSeeBait !== false, buckets: Cases.detail.buckets });
       return { on: n.on, tabs: n.tabs, go: nsCaseGo };
     }
     // เปิดบริษัทถัดไปแล้วยังโหลดไม่เสร็จ/ไม่สำเร็จ: ไม่ค้างแท็บของบริษัทก่อนหน้า
@@ -278,8 +278,9 @@
   function nsCaseNav(s) {
     const v = s.view || 'overview';
     const bait = s.bait !== false;
-    const on = v === 'overview' ? 'over' : v === 'letters' || v === 'report' || v === 'docs' ? 'docs' : v === 'field' ? 'field' : 'steps';
+    const on = v === 'overview' ? 'over' : v === 'letters' || v === 'report' || v === 'docs' ? 'docs' : v === 'field' ? 'field' : v === 'buckets' ? 'buckets' : 'steps';
     const tabs = [{ k: 'over', t: 'ภาพรวม' }, { k: 'steps', t: 'ขั้นตอน' }, { k: 'docs', t: 'เอกสาร' }];
+    if (s.buckets) tabs.splice(2, 0, { k: 'buckets', t: 'ถังข้อมูล' + (s.buckets.wait ? ' ' + s.buckets.wait : '') });
     if (bait) tabs.push({ k: 'field', t: 'ภาคสนาม' });
     const docs = [{ k: 'docs', t: 'ไฟล์คดี' }];
     if (bait) docs.push({ k: 'letters', t: 'หนังสือขอข้อมูล' });
@@ -295,6 +296,7 @@
   function nsCaseGo(k) {
     if (k === 'over') return goCase('overview');
     if (k === 'field') return goCase('field');
+    if (k === 'buckets') return goCase('buckets');
     if (k === 'docs') {
       const docs = nsCaseNav({ view: 'docs', bait: Cases.detail.canSeeBait !== false }).docs;
       return goCase(docs.some(d => d.k === NsPages.docView) ? NsPages.docView : 'docs');
@@ -399,7 +401,7 @@
     Object.keys(boxes).forEach(k => { boxes[k].hidden = false; });
     const d = Cases.detail;
     const c = d.caseData;
-    const nav = nsCaseNav({ view: caseView(), bait: d.canSeeBait !== false });
+    const nav = nsCaseNav({ view: caseView(), bait: d.canSeeBait !== false, buckets: d.buckets });
     const main = nav.on === 'over' || nav.on === 'steps';
     if (nav.on === 'docs') NsPages.docView = caseView();
     const auto = nav.on === 'over' && nsAutoOn(d);      // รอบ 84: โหมดอัตโนมัติ (script_caseauto)
@@ -427,6 +429,7 @@
     if (main && c.isMember && !busy && next.label !== 'เพิ่มงาน') acts.append(nsAct('ns-btn2', 'plus', 'เพิ่มงาน', () => openTaskForm(nav.on === 'steps' && Cases.stage ? { stageCode: Cases.stage } : undefined)));
     if (auto) acts.append(...nsAutoActs());
     else if (main && next.run) acts.append(nsAct('ns-pri-yl', next.icon, next.label, next.run, 'next'));
+    if (nav.on === 'buckets' && Bk.view === 'home') acts.append(nsAct('ns-btn2', 'upload', 'อัปโหลด', () => { nsAutoPick('auto'); nsAutoChoose(); }), nsAct('ns-pri-yl', 'link', 'เชื่อมถัง', () => { if (Bk.data) bkWizard(); }, 'next'));
     top.append(name, acts);
     const kids = [top, nsTabsNode(nav.tabs, nav.on, nsCaseGo)];
     if (main && c.isMember) kids.push(nsAutoSwitch(auto));
@@ -533,8 +536,8 @@
   /* ================= นอมินี ================= */
   function nsCoNav(mode) {
     return {
-      on: mode === 'stages' || mode === 'docs' || mode === 'requests' ? mode : 'map',
-      tabs: [{ k: 'map', t: 'ภาพรวม' }, { k: 'stages', t: 'ขั้นตอน' }, { k: 'requests', t: 'ขอข้อมูล' }, { k: 'docs', t: 'เอกสาร' }]
+      on: mode === 'stages' || mode === 'docs' || mode === 'requests' || mode === 'buckets' ? mode : 'map',
+      tabs: [{ k: 'map', t: 'ภาพรวม' }, { k: 'stages', t: 'ขั้นตอน' }, { k: 'buckets', t: 'ถังข้อมูล' }, { k: 'requests', t: 'ขอข้อมูล' }, { k: 'docs', t: 'เอกสาร' }]
     };
   }
 
@@ -559,6 +562,7 @@
     if (k === 'map') return cmBackToMap();
     if (k === 'stages') return cmOpenTopic((Co.view && Co.view.topic) || '1.1');
     if (k === 'requests') return crqOpen('');
+    if (k === 'buckets') { Co.mode = 'buckets'; return renderCompanyPage(); }
     return cmdOpenDocs();
   }
 

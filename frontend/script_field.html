@@ -970,6 +970,8 @@
       c.append(l, inp, dl);
       return c;
     };
+    const from = isNew ? null : bkOrigin(isPerson ? v.personId : v.placeId);
+    if (from) parts.push(from);
     const row = el('div', 'row g-3');
     if (isPerson) {
       row.append(sec('ข้อมูลบุคคล', 'is-violet'),

@@ -536,7 +536,7 @@
       if (view === 'overview') parts.push(crumb(name));
       else {
         parts.push(crumb(name, () => goCase('overview')), sep());
-        const label = view.indexOf('stage:') === 0 ? stageLabel(Cases.stage) : ({ report: 'ออกรายงาน', docs: 'เอกสารคดี', places: 'สถานที่', persons: 'บุคคล', register: 'ทะเบียนบัญชี', letters: 'หนังสือขอข้อมูล', field: 'ปฏิบัติการภาคสนาม' })[view] || view;
+        const label = view.indexOf('stage:') === 0 ? stageLabel(Cases.stage) : ({ buckets: 'ถังข้อมูล', report: 'ออกรายงาน', docs: 'เอกสารคดี', places: 'สถานที่', persons: 'บุคคล', register: 'ทะเบียนบัญชี', letters: 'หนังสือขอข้อมูล', field: 'ปฏิบัติการภาคสนาม' })[view] || view;
         parts.push(crumb(label));
       }
     }

@@ -742,7 +742,7 @@
     const bar = el('div', 'co-actions d-flex flex-wrap align-items-center gap-2 mb-2');
     const dirty = el('span', 'small co-dirty');
     dirty.id = 'coDirty';
-    const mode = Co.mode === 'stages' || Co.mode === 'docs' || Co.mode === 'requests' ? Co.mode : 'map';
+    const mode = Co.mode === 'stages' || Co.mode === 'docs' || Co.mode === 'requests' || (Co.mode === 'buckets' && nsOn()) ? Co.mode : 'map';
     const back = mode === 'map' ? actionButton('btn-sm btn-outline-light', 'fa-arrow-left', 'ตารางนิติบุคคล', backToCompanies)
       : actionButton('btn-sm btn-primary', 'fa-arrow-left', 'กลับแผนผังการสืบสวน', async () => {
         if (Co.mode === 'docs' && Co.draftDirty) {
@@ -759,6 +759,14 @@
       const box = el('div');
       host.replaceChildren(bar, box);
       crqRender(box);
+      coRefresh();
+      renderCrumbs();
+      return;
+    }
+    if (mode === 'buckets') {
+      const box = el('div');
+      host.replaceChildren(bar, box);
+      bkCompany(box);
       coRefresh();
       renderCrumbs();
       return;
@@ -972,7 +980,8 @@
       return false;
     }
     const people = Co.people.filter(p => String(p.name || '').trim()).map(p => { const q = Object.assign({}, p); delete q._k; return q; });
-    const form = Object.assign({}, d, { people });
+    // basePeople = รายชื่อตามที่โหลดมา: ค่าหรือคนที่ถังข้อมูลเติมระหว่างเปิดหน้าค้างไว้จะไม่ถูกทับ
+    const form = Object.assign({}, d, { people, basePeople: ((Co.data || {}).company || {}).people || [] });
     delete form.drafts;
     delete form.requests;
     delete form.topicFiles;
@@ -1001,7 +1010,7 @@
 
   async function coDelete() {
     const d = Co.doc;
-    const ok = await Swal.fire({ icon: 'warning', title: 'ลบ "' + d.name + '"?', text: 'ข้อมูลบุคคลและผลตรวจของบริษัทนี้จะไม่แสดงอีก', showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b', focusCancel: true });
+    const ok = await Swal.fire({ icon: 'warning', titleText: 'ลบ "' + d.name + '"?', text: 'ข้อมูลบุคคลและผลตรวจของบริษัทนี้จะไม่แสดงอีก', showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b', focusCancel: true });
     if (!ok.isConfirmed) return;
     showLoader(true);
     try {

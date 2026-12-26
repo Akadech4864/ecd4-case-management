@@ -1,0 +1,751 @@
+<script>
+  /* =====================================================================
+     รอบ 78 เฟส 4 — ภารกิจ · ประชุม · รายงานเวร · อัตรากำลัง (ข้อมูลและชิ้นส่วนร่วมอยู่ใน script_hr)
+     ===================================================================== */
+  const HR_SELF = ['ลา', 'ไปราชการ'];
+  const HR_LEAVE = ['ลาพักผ่อน', 'ลากิจ', 'ลาป่วย', 'ลาอื่น ๆ'];
+  const HR_NEED = ['เข้าเวร', 'สรุปก่อนออกเวร', 'ปิดรายงานประจำวัน'];
+
+  const hrMine = m => m.people.some(p => p.s === hrMe());
+  const hrOver = m => m.end < Hr.data.now;
+  const hrEndOf = m => (m.end > m.start ? m.end : m.end + '~');
+  const hrLeadText = m => (m.kind === 'ประชุม' ? 'ประธาน' : 'หัวหน้า');
+  // คนในรายการที่มีเวรเวลาเดียวกัน [{ s, d }]
+  function hrClashes(m) {
+    if (m.status || hrOver(m)) return [];
+    const out = [];
+    m.people.filter(p => p.r !== 'no').forEach(p => { const d = hrOnDuty(p.s, m.start, hrEndOf(m))[0]; if (d) out.push({ s: p.s, d: d }); });
+    return out;
+  }
+  const hrCanReply = m => hrMine(m) && !m.status && m.kind !== 'ลา' && !hrOver(m);
+  function hrAnswers(m) {
+    const n = r => m.people.filter(p => (p.r || '') === r).length;
+    return { yes: n('yes'), no: n('no'), wait: n('') };
+  }
+
+  /* ================= รายการ 1 แถว ================= */
+  function hrItem(m) {
+    const b = nsBtn('hr-mi' + (m.status === 'ยกเลิก' ? ' is-off' : ''), () => hrMission(m.id));
+    b.dataset.nk = 'm:' + m.id;
+    const day = m.start.slice(0, 10);
+    const now = !hrOver(m) && m.start <= Hr.data.now && !m.status;
+    const today = day === hrToday();
+    const t = nsEl('span', 'ns-g');
+    t.append(nsEl('span', 't', m.kind === 'ลา' || HR_SELF.indexOf(m.kind) !== -1 ? m.title + (m.people.length ? ' · ' + m.people.map(p => hrShort(p.s)).join(', ') : '') : m.title));
+    t.append(nsEl('span', 's', [today && !m.allDay ? '' : hrWhen(m), m.place, m.leadId ? hrLeadText(m) + ' ' + hrShort(m.leadId) : ''].filter(Boolean).join(' · ')));
+    const tags = nsEl('span', 'hr-tags');
+    if (HR_SELF.indexOf(m.kind) === -1 && m.people.length) tags.append(hrTag(m.people.length + ' คน'));
+    tags.append(hrTag(m.kind));
+    if (hrMine(m)) tags.append(hrTag('มีคุณ', 'y'));
+    const c = hrClashes(m).length;
+    if (c) tags.append(hrTag('ติดเวร ' + c + ' คน', 'warn'));
+    if (m.orders.length) { const left = m.orders.filter(o => !o.done).length; tags.append(left ? hrTag('ค้าง ' + left, 'warn') : hrTag('สั่งการครบ', 'ok')); }
+    t.append(tags);
+    const badge = m.status ? hrBadge(m.status, m.status === 'เสร็จ' ? 'ok' : '') : now ? hrBadge('กำลังทำ', 'ok') : hrOver(m) ? null : hrBadge(today ? m.start.slice(11) : hrSoon(day), today || hrSoon(day) === 'พรุ่งนี้' ? 'warn' : '');
+    b.append(today && !m.allDay ? hrTile(m.start.slice(11), m.end > m.start && m.end.slice(0, 10) === day ? m.end.slice(11) : 'น.', now) : hrDayTile(day, now), t);
+    if (badge) b.append(badge);
+    return b;
+  }
+  function hrItems(list) {
+    const c = nsEl('section', 'ns-card hr-list');
+    c.append(...list.map(hrItem));
+    return c;
+  }
+  // จัดกลุ่มตามวัน (เรื่องที่เริ่มไปแล้วและยังไม่จบ = วันนี้)
+  function hrByDay(list) {
+    const out = [];
+    const today = hrToday();
+    const key = m => (m.start.slice(0, 10) < today ? today : m.start.slice(0, 10));
+    const last = m => (HR_SELF.indexOf(m.kind) === -1 ? 0 : 1);
+    list.slice().sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : last(a) - last(b) || (a.start < b.start ? -1 : 1))).forEach(m => {
+      const k = key(m);
+      const g = out[out.length - 1];
+      if (g && g.k === k) g.list.push(m); else out.push({ k: k, list: [m] });
+    });
+    return [].concat(...out.map(g => [nsEl('h2', 'hr-h', hrSoon(g.k) + ' · ' + hrDayText(g.k)), hrItems(g.list)]));
+  }
+  const hrPast = list => list.filter(m => hrOver(m) || m.status).slice().reverse();
+  const hrNext = list => list.filter(m => !hrOver(m) && !m.status);
+
+  /* ================= หน้าภารกิจ ================= */
+  function hrDrawMissions(page) {
+    if (!page) return;
+    const all = Hr.data ? Hr.data.missions : [];
+    const list = all.filter(m => m.kind !== 'ประชุม');
+    const next = hrNext(list);
+    const week = next.filter(m => m.start.slice(0, 10) <= hrAdd(hrToday(), 7)).length;
+    const wrap = hrFrame('missions', 'ภารกิจ', '7 วันนี้ ' + week + ' เรื่อง', () => [hrBtn('ns-btn yl', 'plus', 'เพิ่ม', () => hrMissionForm({ kind: 'ภารกิจ', day: Hr.mView === 'month' ? Hr.calDay : '' }))]);
+    if (wrap.ready) {
+      const tools = nsEl('div', 'hr-tools');
+      tools.append(hrSeg([['list', 'รายการ'], ['month', 'เดือน']], Hr.mView, k => { Hr.mView = k; Hr.month = ''; if (k === 'list' && !hrCovers(hrToday(), hrAdd(hrToday(), 30))) return hrLoad(hrToday()); hrDraw(); }, 'แบบ'));
+      const left = [tools];
+      if (Hr.mView === 'month') {
+        tools.append(nsEl('span', 'ns-grow'), hrNav(hrMonthText(hrCalMonth()), ['เดือนก่อน', () => hrSetMonth(hrMonthAdd(hrCalMonth(), -1))], ['เดือนถัดไป', () => hrSetMonth(hrMonthAdd(hrCalMonth(), 1))], ['เดือนนี้', () => hrSetMonth(hrToday().slice(0, 7))]));
+        const m = hrCalMonth();
+        left.push(...(hrCovers(m + '-01', hrMonthDays(m).pop()) ? hrCalendar(all) : [hrWait()]));
+      } else {
+        left.push(hrChips([['', 'ทั้งหมด'], ['me', 'ของฉัน'], ['work', 'ภารกิจ อบรม พิธี'], ['away', 'ลา ไปราชการ'], ['past', 'ผ่านแล้ว']].filter(c => c[0] !== 'me' || hrMe()), Hr.mFilter, k => { Hr.mFilter = k; hrDraw(); }));
+        const f = Hr.mFilter;
+        const rows = f === 'past' ? hrPast(list) : next.filter(m => !f || (f === 'me' ? hrMine(m) : (HR_SELF.indexOf(m.kind) !== -1) === (f === 'away')));
+        if (!rows.length) { const c = nsEl('section', 'ns-card'); c.append(hrEmpty(f === 'past' ? 'ยังไม่มีรายการที่ผ่านมา' : 'ยังไม่มีภารกิจ', f ? '' : 'กด "เพิ่ม" หรือโยนไฟล์คำสั่งเข้ากล่องรับ', 'calendar')); left.push(c); } else if (f === 'past') left.push(hrItems(rows)); else left.push(...hrByDay(rows));
+        left.push(nsEl('p', 'pp-hint', f === 'past' ? 'ย้อนหลัง 40 วัน เก่ากว่านี้ดูที่ "เดือน"' : 'ล่วงหน้า 2 เดือน ไกลกว่านี้ดูที่ "เดือน"'));
+      }
+      wrap.append(hrSplit(left, [hrClashCard(next), hrResultCard(list), hrTrashLink()]));
+    }
+    nsSwap(page, [wrap]);
+  }
+
+  // จัดเวรซ้อนกับภารกิจ (เฉพาะผู้จัดการ)
+  function hrClashCard(next) {
+    if (!hrBoss()) return null;
+    const rows = [].concat(...next.map(m => hrClashes(m).map(c => Object.assign({ m: m }, c))));
+    if (!rows.length) return null;
+    return hrCard('เวรซ้อนภารกิจ', hrBadge(String(rows.length), 'bad'), rows.slice(0, 6).map(c => {
+      const r = nsEl('div', 'hr-sw');
+      const t = nsEl('div', 'ns-g');
+      t.append(nsEl('b', '', hrShort(c.s)), nsEl('span', '', hrDayText(c.d.date) + ' · เวร' + hrType(c.d.typeId).name + ' + ' + c.m.title));
+      const acts = nsEl('div', 'hr-acts');
+      acts.append(hrBtn('ns-btn sec sm', '', 'หาคนแทนเวร', () => hrEditSlots(c.d.date, [c.d.typeId])));
+      r.append(t, acts);
+      return r;
+    }), 'hr-clash');
+  }
+  function hrResultCard(list) {
+    const rows = hrPast(list).filter(m => !m.status && m.can && m.kind !== 'ลา');
+    if (!rows.length) return null;
+    return hrCard('รอรายงานผล', hrBadge(String(rows.length), 'warn'), rows.slice(0, 6).map(m => {
+      const r = nsEl('div', 'ns-li');
+      const t = nsEl('div', 'ns-g');
+      t.append(nsEl('span', 't', m.title), nsEl('span', 's', hrDayText(m.start.slice(0, 10))));
+      r.append(t, hrBtn('ns-btn sec sm', '', 'รายงาน', () => hrResult(m)));
+      return r;
+    }));
+  }
+  function hrTrashLink() {
+    const box = nsEl('div', 'hr-trash');
+    box.append(hrBtn('ns-btn sec sm', 'trash', 'ถังขยะ', hrTrash));
+    return box;
+  }
+
+  /* ---------- ปฏิทินเดือน ---------- */
+  const hrCalMonth = () => Hr.month || hrToday().slice(0, 7);
+  function hrCalendar(all) {
+    const month = hrCalMonth();
+    const days = hrMonthDays(month);
+    const on = day => all.filter(m => m.status !== 'ยกเลิก' && m.start.slice(0, 10) <= day && m.end.slice(0, 10) >= day);
+    if (!Hr.calDay || Hr.calDay.slice(0, 7) !== month) Hr.calDay = days.indexOf(hrToday()) !== -1 ? hrToday() : days[0];
+    const grid = nsEl('div', 'hr-cal');
+    HR_WEEK.forEach(w => grid.append(nsEl('span', 'hr-cw', w)));
+    for (let i = 0; i < new Date(days[0] + 'T00:00:00Z').getUTCDay(); i++) grid.append(nsEl('span', 'hr-cb'));
+    days.forEach(day => {
+      const list = on(day);
+      const b = nsBtn((day === hrToday() ? 'is-now ' : '') + (day === Hr.calDay ? 'is-on' : ''), () => { Hr.calDay = day; hrDraw(); });
+      b.setAttribute('aria-label', hrDayText(day) + ' ' + (list.length ? list.length + ' รายการ' : 'ว่าง'));
+      b.dataset.day = day;
+      b.dataset.nk = 'cal:' + day;
+      b.append(nsEl('b', '', String(Number(day.slice(8)))));
+      list.slice(0, 3).forEach(m => b.append(nsEl('span', m.kind === 'ประชุม' ? 'mt' : HR_SELF.indexOf(m.kind) !== -1 ? 'aw' : '', m.title)));
+      if (list.length > 3) b.append(nsEl('small', '', '+' + (list.length - 3)));
+      grid.append(b);
+    });
+    const card = nsEl('section', 'ns-card hr-calc');
+    card.append(grid);
+    const picked = on(Hr.calDay);
+    const out = [card, nsEl('h2', 'hr-h', hrDayText(Hr.calDay))];
+    if (picked.length) out.push(hrItems(picked)); else out.push(nsEl('p', 'pp-hint', Hr.calDay === hrToday() ? 'วันนี้ว่าง' : 'วันนั้นว่าง'));
+    return out;
+  }
+
+  /* ================= หน้าประชุม ================= */
+  function hrDrawMeetings(page) {
+    if (!page) return;
+    const list = Hr.data ? Hr.data.missions.filter(m => m.kind === 'ประชุม') : [];
+    const next = hrNext(list);
+    const wrap = hrFrame('meetings', 'ประชุม', 'ข้างหน้า ' + next.length + ' นัด', () => [hrBtn('ns-btn yl', 'plus', 'นัดประชุม', () => hrMissionForm({ kind: 'ประชุม' }))]);
+    if (wrap.ready) {
+      const f = Hr.gFilter;
+      const left = [hrChips([['next', 'กำลังจะถึง ' + next.length], ['me', 'ของฉัน'], ['past', 'ผ่านแล้ว']].filter(c => c[0] !== 'me' || hrMe()), f, k => { Hr.gFilter = k; hrDraw(); })];
+      const rows = f === 'me' ? next.filter(hrMine) : next;
+      const past = hrPast(list);
+      if (f !== 'past') {
+        if (rows.length) left.push(hrMeetHero(rows[0]));
+        else { const c = nsEl('section', 'ns-card'); c.append(hrEmpty('ยังไม่มีนัดประชุม', '', 'users')); left.push(c); }
+        if (rows.length > 1) left.push(hrItems(rows.slice(1)));
+      }
+      const old = f === 'past' ? past : f === 'next' ? past.slice(0, 5) : [];
+      if (old.length) left.push(nsEl('h2', 'hr-h', 'ผ่านแล้ว'), hrItems(old));
+      else if (f === 'past') left.push(nsEl('p', 'pp-hint', 'ยังไม่มีประชุมที่ผ่านมาใน 40 วัน'));
+      const orders = [].concat(...list.map(m => m.orders.filter(o => !o.done && o.staffId === hrMe() && hrMe()).map(o => ({ m: m, o: o }))));
+      const mine = orders.length ? hrCard('ข้อสั่งการของฉัน', hrBadge(String(orders.length), 'warn'), orders.slice(0, 8).map(x => {
+        const b = nsBtn('ns-li', () => hrMission(x.m.id));
+        const t = nsEl('span', 'ns-g');
+        t.append(nsEl('span', 't', x.o.text), nsEl('span', 's', x.m.title + (x.o.due ? ' · ภายใน ' + hrDayText(x.o.due) : '')));
+        b.append(t, nsIcon('chevr', 'sm'));
+        return b;
+      })) : null;
+      wrap.append(hrSplit(left, [mine, hrResultCard(list), hrTrashLink()]));
+    }
+    nsSwap(page, [wrap]);
+  }
+  function hrMeetHero(m) {
+    const box = nsEl('section', 'hr-hero');
+    const pills = nsEl('div', 'hr-pills');
+    pills.append(nsEl('span', '', hrSoon(m.start.slice(0, 10) < hrToday() ? hrToday() : m.start.slice(0, 10)) + (m.allDay ? '' : ' ' + m.start.slice(11))));
+    if (m.place) pills.append(nsEl('span', '', m.place));
+    const a = hrAnswers(m);
+    box.append(pills, nsEl('h2', '', m.title), nsEl('p', '', [m.leadId ? hrLeadText(m) + ' ' + hrShort(m.leadId) : '', 'มา ' + a.yes, 'ไม่มา ' + a.no, 'ยังไม่ตอบ ' + a.wait].filter(Boolean).join(' · ')));
+    const acts = nsEl('div', 'hr-acts');
+    if (hrCanReply(m)) acts.append(...hrReplyBtns(m, 'gl'));
+    acts.append(hrBtn('ns-btn gl', '', 'รายละเอียด', () => hrMission(m.id)));
+    box.append(acts);
+    return box;
+  }
+
+  // ปุ่มตอบรับของฉัน (ที่เลือกแล้วมีเครื่องหมายถูก)
+  function hrReplyBtns(m, cls) {
+    const me = m.people.find(p => p.s === hrMe()) || {};
+    const b = (r, text, run) => {
+      const x = hrBtn('ns-btn ' + (cls || (me.r === r ? 'pri' : 'sec')) + (me.r === r ? ' is-pick' : ''), me.r === r ? 'check' : '', text, run);
+      x.setAttribute('aria-pressed', String(me.r === r));
+      return x;
+    };
+    return [b('yes', 'ไปได้', () => hrDo('apiMissionReply', [m.id, { reply: 'yes' }], 'ตอบรับแล้ว')), b('no', 'ไปไม่ได้', () => hrReplyNo(m, ''))];
+  }
+  async function hrReplyNo(m, staffId) {
+    const ask = await Swal.fire({ title: 'ไปไม่ได้เพราะอะไร', input: 'text', inputPlaceholder: 'เช่น ติดเวร ติดศาล (ไม่ใส่ก็ได้)', inputAttributes: { maxlength: 200 }, showCancelButton: true, confirmButtonText: 'ส่ง', cancelButtonText: 'ยกเลิก' });
+    if (!ask.isConfirmed) return;
+    hrDo('apiMissionReply', [m.id, Object.assign({ reply: 'no', why: String(ask.value || '').trim() }, staffId ? { staffId: staffId } : {})], 'แจ้งแล้ว');
+  }
+
+  /* ================= รายละเอียด ================= */
+  function hrMission(id) {
+    const m0 = Hr.data.missions.find(x => x.id === id);
+    if (!m0) return;
+    const sheet = hrSheet(m0.title, [], null, true);
+    const redraw = () => {
+      const m = Hr.data.missions.find(x => x.id === id);
+      if (!m) return sheet.close();
+      sheet.card.querySelector('h2').textContent = m.title;
+      const old = sheet.body.querySelector('.hr-or-new');      // ข้อสั่งการที่พิมพ์ค้าง: คงข้อความ คน และวันไว้
+      nsSwap(sheet.body, hrMissionBody(m, sheet, old ? old.typed() : null).filter(Boolean));
+    };
+    Hr.open = { id: id, sheet: sheet, redraw: redraw };
+    redraw();
+  }
+
+  function hrFact(icon, label, text, extra) {
+    const r = nsEl('div', 'hr-fact');
+    const t = nsEl('div', 'ns-g');
+    t.append(nsEl('small', '', label), nsEl('b', '', text));
+    r.append(nsIcon(icon), t);
+    if (extra) r.append(extra);
+    return r;
+  }
+
+  function hrMissionBody(m, sheet, typed) {
+    const meeting = m.kind === 'ประชุม';
+    const self = HR_SELF.indexOf(m.kind) !== -1;
+    const secret = m.kind === 'ลา' && !m.can && !hrMine(m);
+    const tags = nsEl('div', 'hr-tags');
+    tags.append(hrTag(m.kind), hrTag(m.status || (hrOver(m) ? 'ผ่านแล้ว' : m.start <= Hr.data.now ? 'กำลังทำ' : hrSoon(m.start.slice(0, 10))), m.status === 'เสร็จ' ? 'ok' : m.status ? '' : 'warn'));
+    if (hrMine(m)) tags.append(hrTag('มีคุณ', 'y'));
+    const facts = nsEl('div', 'hr-facts');
+    facts.append(hrFact('calendar', 'เวลา', hrWhen(m), m.status === 'ยกเลิก' || hrOver(m) || self ? null : hrBtn('ns-btn sec sm', '', 'ลงปฏิทิน', () => hrIcs(m))));
+    if (m.place) facts.append(hrFact('pin', 'สถานที่', m.place));
+    if (m.leadId) facts.append(hrFact('user', hrLeadText(m), hrName(m.leadId), hrCall(hrP(m.leadId))));
+    if (m.link) {
+      const a = nsEl('a', 'ns-btn sec sm', 'เปิดลิงก์');
+      a.href = /^https?:\/\//i.test(m.link) ? m.link : '#';
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      facts.append(hrFact('link', 'ลิงก์', m.link.replace(/^https?:\/\//i, '').slice(0, 60), a));
+    }
+    if (m.caseId) facts.append(hrFact('folder', 'คดี', m.caseName, hrBtn('ns-btn sec sm', '', 'เปิดคดี', () => { ppCloseAll(); openCase(m.caseId); })));
+    const out = [tags, facts];
+    if (hrCanReply(m)) {
+      const r = nsEl('div', 'hr-acts');
+      r.append(...hrReplyBtns(m));
+      out.push(r);
+    }
+    if (m.detail) out.push(nsEl('h3', 'hr-h', meeting ? 'วาระ / รายละเอียด' : 'รายละเอียด'), nsEl('p', 'hr-pre hr-box', m.detail));
+    if (m.people.length) out.push(...hrPeopleList(m, secret || self));
+    if (!self && (m.can || m.orders.length)) out.push(...hrOrders(m, typed));
+    if (m.result) out.push(nsEl('h3', 'hr-h', 'ผล'), nsEl('p', 'hr-pre hr-box', m.result + (m.resultBy ? '\n— ' + m.resultBy : '')));
+    const acts = nsEl('div', 'hr-acts hr-end');
+    if (!secret) acts.append(hrBtn('ns-btn sec', 'copy', 'คัดลอกข้อความ', () => hrCopy(hrMissionText(m))));
+    if (m.can) {
+      if (!m.status) acts.append(hrBtn('ns-btn sec', 'edit', 'แก้ไข', () => hrMissionForm(m)));
+      if (m.status !== 'ยกเลิก' && m.kind !== 'ลา') acts.append(hrBtn('ns-btn ' + (hrOver(m) && !m.status ? 'pri' : 'sec'), 'check', m.result ? 'แก้ผล' : 'ลงผล', () => hrResult(m)));
+      if (!m.status && !hrOver(m)) acts.append(hrBtn('ns-btn sec', '', 'ยกเลิกรายการ', () => hrCancel(m)));
+      if (m.status) acts.append(hrBtn('ns-btn sec', '', 'เปิดกลับมา', () => hrDo('apiMissionClose', [m.id, { status: '' }], 'เปิดกลับมาแล้ว')));
+      acts.append(hrBtn('ns-btn sec', 'trash', 'ลบ', () => hrDelete('mission', m.id, m.title, sheet)));
+    }
+    out.push(acts);
+    if (m.by) out.push(nsEl('p', 'pp-hint', 'เพิ่มโดย ' + m.by + (m.source ? ' · จาก' + m.source : '')));
+    return out;
+  }
+
+  function hrPeopleList(m, plain) {
+    const a = hrAnswers(m);
+    const head = nsEl('div', 'hr-row');
+    head.append(nsEl('h3', 'hr-h', 'คน ' + m.people.length));
+    if (!plain) head.append(nsEl('span', 'pp-hint', 'มา ' + a.yes + ' · ไม่มา ' + a.no + ' · ยังไม่ตอบ ' + a.wait));
+    if (!plain && m.can && a.wait && !m.status && !hrOver(m)) head.append(nsEl('span', 'ns-grow'), hrBtn('ns-btn sec sm', 'bell', 'เตือนคนยังไม่ตอบ', () => hrDo('apiMissionRemind', [m.id], 'เตือนแล้ว')));
+    const box = nsEl('div', 'hr-box hr-people');
+    const busy = {};
+    hrClashes(m).forEach(c => { busy[c.s] = c.d; });
+    const order = { no: 0, yes: 2 };
+    m.people.slice().sort((x, y) => (x.r in order ? order[x.r] : 1) - (y.r in order ? order[y.r] : 1)).forEach(p => {
+      const sub = [p.why, busy[p.s] ? 'ติดเวร ' + hrType(busy[p.s].typeId).name : ''].filter(Boolean).join(' · ');
+      const badge = plain ? null : p.r === 'yes' ? hrBadge('ไปได้', 'ok') : p.r === 'no' ? hrBadge('ไปไม่ได้', 'bad') : hrBadge('ยังไม่ตอบ');
+      const row = hrPersonRow(p.s, sub, badge);
+      if (!plain && m.can && !p.r && !m.status && !hrOver(m) && p.s !== hrMe()) {
+        const who = Hr.data.staff.find(s => s.staffId === p.s);
+        const b = nsBtn('pp-ib', () => hrReplyFor(m, p.s), 'ตอบแทน ' + hrName(p.s) + (who && !who.acc ? ' (ยังไม่มีบัญชี)' : ''));
+        b.append(nsIcon('edit', 'sm'));
+        row.append(b);
+      }
+      box.append(row);
+    });
+    return [head, box];
+  }
+  async function hrReplyFor(m, staffId) {
+    const ask = await Swal.fire({ title: 'ตอบแทน ' + hrShort(staffId), showCancelButton: true, showDenyButton: true, confirmButtonText: 'ไปได้', denyButtonText: 'ไปไม่ได้', cancelButtonText: 'ปิด' });
+    if (ask.isConfirmed) return hrDo('apiMissionReply', [m.id, { reply: 'yes', staffId: staffId }], 'บันทึกแล้ว');
+    if (ask.isDenied) return hrReplyNo(m, staffId);
+  }
+
+  /* ---------- ข้อสั่งการ ---------- */
+  function hrOrders(m, typed) {
+    const box = nsEl('div', 'hr-box');
+    m.orders.forEach(o => {
+      const row = nsEl('div', 'hr-or' + (o.done ? ' is-done' : ''));
+      const c = hrCheck('', o.done);
+      c.input.disabled = !m.can && o.staffId !== hrMe();
+      c.input.setAttribute('aria-label', 'เสร็จแล้ว: ' + o.text);
+      c.input.addEventListener('change', async () => { if (!(await hrDo('apiMissionOrderDone', [m.id, o.id, c.input.checked], 'บันทึกแล้ว'))) c.input.checked = o.done; });
+      const t = nsEl('div', 'ns-g');
+      const late = !o.done && o.due && o.due < hrToday();
+      t.append(nsEl('b', '', o.text), nsEl('span', late ? 'bad' : '', [o.staffId ? hrShort(o.staffId) : 'ยังไม่ระบุคน', o.due ? (late ? 'เกินกำหนด ' : 'ภายใน ') + hrDayText(o.due) : ''].filter(Boolean).join(' · ')));
+      row.append(c, t);
+      if (m.can) {
+        const x = nsBtn('pp-ib', async () => { const ok = await Swal.fire({ icon: 'question', title: 'เอาข้อสั่งการนี้ออก?', text: o.text, showCancelButton: true, confirmButtonText: 'เอาออก', cancelButtonText: 'ยกเลิก' }); if (ok.isConfirmed) hrDo('apiMissionOrders', [m.id, { remove: o.id }], 'เอาออกแล้ว'); }, 'เอาออก: ' + o.text);
+        x.append(nsIcon('x', 'sm'));
+        row.append(x);
+      }
+      box.append(row);
+    });
+    if (m.can) {
+      const add = nsEl('div', 'hr-or-new');
+      const text = nsEl('input', 'form-control');
+      text.placeholder = 'เพิ่มข้อสั่งการ';
+      text.maxLength = 500;
+      text.setAttribute('aria-label', 'ข้อสั่งการใหม่');
+      const was = typed || { text: '', staffId: '', due: '' };
+      text.value = was.text;
+      const who = hrPick([was.staffId], { one: true, label: 'ผู้รับผิดชอบ' });
+      who.querySelector('input').placeholder = 'ผู้รับผิดชอบ';
+      const due = nsEl('input', 'form-control');
+      due.type = 'date';
+      due.setAttribute('aria-label', 'กำหนดเสร็จ');
+      due.value = was.due;
+      let sent = false, busy = false;
+      add.typed = () => (sent ? null : { text: text.value, staffId: who.ids[0] || '', due: due.value });
+      add.append(text, who, due, hrBtn('ns-btn sec', '', 'เพิ่ม', async () => {
+        if (!text.value.trim()) return text.focus();
+        if (busy) return;
+        busy = true;
+        await hrDo('apiMissionOrders', [m.id, { add: { text: text.value.trim(), staffId: who.ids[0] || '', due: due.value } }], 'บันทึกแล้ว', () => { sent = true; });
+        busy = false;
+      }));
+      box.append(add);
+    }
+    return [nsEl('h3', 'hr-h', 'ข้อสั่งการ'), box];
+  }
+
+  /* ---------- ผล · ยกเลิก · ลบ · ถังขยะ ---------- */
+  function hrResult(m) {
+    const t = hrArea(m.result, 6, { maxlength: 5000, placeholder: 'ผลที่ได้ จำนวน ปัญหา สิ่งที่ต้องทำต่อ' });
+    let sheet = null;
+    sheet = hrSheet('ผล · ' + m.title, [hrField('ผลการปฏิบัติ', t, true)], [hrMain('บันทึกผล', async () => {
+      await hrDo('apiMissionClose', [m.id, { status: 'เสร็จ', result: t.value.trim() }], 'บันทึกผลแล้ว', () => sheet.close());
+    })]);
+  }
+  async function hrCancel(m) {
+    const ok = await Swal.fire({ icon: 'warning', title: 'ยกเลิก ' + m.title + '?', text: 'ทุกคนในรายการจะได้รับแจ้ง', showCancelButton: true, confirmButtonText: 'ยกเลิกรายการ', cancelButtonText: 'ปิด' });
+    if (ok.isConfirmed) hrDo('apiMissionClose', [m.id, { status: 'ยกเลิก' }], 'ยกเลิกแล้ว');
+  }
+  async function hrDelete(kind, id, title, sheet) {
+    const ok = await Swal.fire({ icon: 'warning', title: 'ลบ ' + title + '?', text: 'กู้คืนได้จากถังขยะภายใน 30 วัน', showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก' });
+    if (ok.isConfirmed) await hrDo('apiHrDelete', [kind, id], 'ย้ายไปถังขยะแล้ว', () => { if (sheet) sheet.close(); });
+  }
+  async function hrTrash() {
+    const res = await ppCall('apiHrTrash', [Hr.unitId], false);
+    if (!res) return;
+    const rows = res.items.map(x => {
+      const r = nsEl('div', 'ns-li');
+      const t = nsEl('div', 'ns-g');
+      t.append(nsEl('span', 't', x.title), nsEl('span', 's', hrDayText(x.date) + ' · ลบเมื่อ ' + formatThaiStamp(x.at).replace(/:\d\d น\.$/, ' น.')));
+      const b = hrBtn('ns-btn sec sm', '', 'กู้คืน', async () => { await hrDo('apiHrRestore', [x.kind, x.id], 'กู้คืนแล้ว', () => r.remove()); });
+      r.append(t, b);
+      return r;
+    });
+    hrSheet('ถังขยะ', rows.length ? rows.concat(nsEl('p', 'pp-hint', 'เก็บไว้ 30 วัน')) : [hrEmpty('ถังขยะว่าง', '', 'trash')]);
+  }
+
+  /* ---------- ข้อความสำหรับ LINE · ไฟล์ปฏิทิน ---------- */
+  function hrMissionText(m) {
+    const a = hrAnswers(m);
+    const names = m.people.filter(p => p.r !== 'no').map(p => hrName(p.s));
+    return [(m.status === 'ยกเลิก' ? '[ยกเลิก] ' : '') + m.kind + ': ' + m.title, 'เวลา: ' + hrWhen(m), m.place ? 'สถานที่: ' + m.place : '', m.leadId ? hrLeadText(m) + ': ' + hrName(m.leadId) : '', m.link ? 'ลิงก์: ' + m.link : '', m.detail ? '\n' + m.detail : '',
+      names.length ? '\nผู้เกี่ยวข้อง ' + names.length + ' คน\n' + names.map((n, i) => (i + 1) + '. ' + n).join('\n') : '', a.no ? 'ไปไม่ได้: ' + m.people.filter(p => p.r === 'no').map(p => hrShort(p.s)).join(', ') : '',
+      m.orders.length ? '\nข้อสั่งการ\n' + m.orders.map((o, i) => (i + 1) + '. ' + o.text + (o.staffId ? ' — ' + hrShort(o.staffId) : '') + (o.due ? ' (ภายใน ' + hrDayText(o.due) + ')' : '')).join('\n') : ''].filter(Boolean).join('\n');
+  }
+  function hrIcs(m) {
+    const esc = t => String(t || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+    const day = s => s.slice(0, 10).replace(/-/g, '');
+    const utc = s => new Date(s.replace(' ', 'T') + ':00+07:00').toISOString().replace(/[-:]|\.\d{3}/g, '');
+    const when = m.allDay ? ['DTSTART;VALUE=DATE:' + day(m.start), 'DTEND;VALUE=DATE:' + day(hrAdd(m.end.slice(0, 10), 1))] : ['DTSTART:' + utc(m.start), 'DTEND:' + utc(m.end)];
+    const text = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//ECD4//HR//TH', 'BEGIN:VEVENT', 'UID:' + m.id + '@ecd4', 'DTSTAMP:' + new Date().toISOString().replace(/[-:]|\.\d{3}/g, '')].concat(when, ['SUMMARY:' + esc(m.title), 'LOCATION:' + esc(m.place), 'DESCRIPTION:' + esc([m.detail, m.link].filter(Boolean).join('\n')), 'END:VEVENT', 'END:VCALENDAR']).join('\r\n');
+    const a = nsEl('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/calendar' }));
+    a.download = m.title.replace(/[\\/:*?"<>|]/g, ' ').slice(0, 60) + '.ics';
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+
+  /* ================= ฟอร์มภารกิจ / ประชุม / ลา ================= */
+  // m = ของเดิม หรือ { kind, day: วันที่เลือกไว้ } · done(value) = ใช้จากกล่องรับ (ไม่บันทึกเอง)
+  function hrMissionForm(m, done) {
+    const old = m.id || m.missionId || '';
+    let kind = m.kind || 'ภารกิจ';
+    const s0 = m.start || (m.day || hrToday()) + ' 09:00', e0 = m.end || '';
+    const allDay0 = m.start ? !!m.allDay : HR_SELF.indexOf(kind) !== -1;
+    const people = (m.staffIds || (m.people || []).map(p => p.s)).filter(id => id !== m.leadId);
+    const f = {
+      title: ppField('เรื่อง', kind === 'ลา' ? '' : m.title, { maxlength: 200 }),
+      leave: hrField('ประเภทการลา', hrSelect(HR_LEAVE.concat(m.title && kind === 'ลา' && HR_LEAVE.indexOf(m.title) === -1 ? [m.title] : []).map(x => [x, x]), kind === 'ลา' ? m.title : 'ลาพักผ่อน')),
+      date: ppField('วันที่', s0.slice(0, 10), { type: 'date' }), from: ppField('เวลาเริ่ม', allDay0 ? '09:00' : s0.slice(11), { type: 'time' }), to: ppField('ถึงเวลา', e0 && !allDay0 && e0 > s0 ? e0.slice(11) : '', { type: 'time' }),
+      last: ppField('ถึงวันที่ (ถ้าหลายวัน)', e0 && e0.slice(0, 10) !== s0.slice(0, 10) ? e0.slice(0, 10) : '', { type: 'date' }),
+      all: hrCheck('ทั้งวัน', allDay0), place: ppField('สถานที่', m.place, { maxlength: 200 }), link: ppField('ลิงก์', m.link, { type: 'url', maxlength: 480, placeholder: 'https://' }), detail: hrField('รายละเอียด', hrArea(m.detail, 4, { maxlength: 5000 }), true)
+    };
+    f.title.classList.add('is-wide');
+    const lead = hrPick([m.leadId], { one: true, label: 'หัวหน้า' });
+    const pick = hrPick(people, { label: 'คนที่ไป' });
+    const box = (text, node) => { const w = nsEl('div', 'hr-f is-wide'); w.append(nsEl('span', '', text), node); return w; };
+    const cases = hrCaseSelect(m);
+    const kinds = nsEl('div', 'pp-chips');
+    const form = nsEl('div', 'pp-form');
+    const more = nsEl('details', 'hr-more is-wide');
+    more.append(nsEl('summary', '', 'เพิ่มเติม'), nsEl('div', 'pp-form'));
+    more.open = !!(m.detail || m.link || m.caseId || m.caseHidden);
+    const alone = () => HR_SELF.indexOf(kind) !== -1 && !hrBoss();
+    const draw = () => {
+      kinds.replaceChildren(...Hr.data.kinds.filter(k => !old || k === kind || (HR_SELF.indexOf(k) === -1 && HR_SELF.indexOf(kind) === -1)).map(k => {
+        const b = nsBtn('pp-chip' + (k === kind ? ' is-on' : ''), () => { if (!old && !m.start) f.all.input.checked = HR_SELF.indexOf(k) !== -1; kind = k; draw(); });
+        b.textContent = k;
+        b.setAttribute('aria-pressed', String(k === kind));
+        return b;
+      }));
+      const leave = kind === 'ลา';
+      const all = f.all.input.checked;
+      const mine = nsEl('b', 'hr-only', hrMe() ? hrName(hrMe()) : 'บัญชีของคุณยังไม่ผูกกับรายชื่อ');
+      form.replaceChildren(...[leave ? f.leave : f.title, f.date, all ? null : f.from, all ? null : f.to, f.last, f.all, leave ? null : f.place,
+        HR_SELF.indexOf(kind) === -1 ? box(kind === 'ประชุม' ? 'ประธาน' : 'หัวหน้า', lead) : null, box(leave ? 'คนที่ลา' : kind === 'ประชุม' ? 'ผู้เข้าประชุม' : 'คนที่ไป', alone() ? mine : pick), more].filter(Boolean));
+      more.lastChild.replaceChildren(...[f.detail, leave ? null : f.link, leave ? null : cases].filter(Boolean));
+    };
+    f.all.input.addEventListener('change', draw);
+    draw();
+    const read = () => {
+      const day = f.date.input.value, end = f.last.input.value || day, all = f.all.input.checked;
+      const leave = kind === 'ลา', self = HR_SELF.indexOf(kind) !== -1;
+      if (!leave && !f.title.input.value.trim()) return void (hrWarn('ใส่ชื่อเรื่องก่อน'));
+      if (!day) return void hrWarn('เลือกวันที่');
+      if (!all && !f.from.input.value) return void hrWarn('ใส่เวลาเริ่ม หรือเลือก "ทั้งวัน"');
+      const start = day + ' ' + (all ? '00:00' : f.from.input.value);
+      const stop = end + ' ' + (all ? '23:59' : f.to.input.value || (end === day ? f.from.input.value : '23:59'));
+      if (stop < start) return void hrWarn('เวลาสิ้นสุดอยู่ก่อนเวลาเริ่ม ถ้าข้ามวันให้ใส่ "ถึงวันที่"');
+      const ids = alone() ? [hrMe()].filter(Boolean) : pick.ids;
+      if (self && !ids.length) return void hrWarn(alone() ? 'บัญชีของคุณยังไม่ผูกกับรายชื่อ ให้ผู้ดูแลผูกก่อน' : 'เลือกคนที่' + kind);
+      const v = { missionId: old, rev: m.rev || '', unitId: Hr.unitId, kind: kind, title: leave ? f.leave.input.value : f.title.input.value.trim(), start: start, end: stop, allDay: all, place: leave ? '' : f.place.input.value.trim(), leadId: self ? '' : lead.ids[0] || '', staffIds: ids, detail: f.detail.input.value.trim(), link: leave ? '' : f.link.input.value.trim() };
+      if (!m.caseHidden) v.caseId = leave ? '' : cases.input.value;
+      return v;
+    };
+    let sheet = null;
+    sheet = hrSheet((old ? 'แก้ไข' : 'เพิ่ม') + (kind === 'ประชุม' ? 'ประชุม' : old ? '' : 'ภารกิจ'), [kinds, form], [hrMain(done ? 'ใส่รายการ' : 'บันทึก', async () => {
+      const v = read();
+      if (!v) return;
+      if (done) { sheet.close(); return done(v); }
+      const res = await ppCall('apiSaveMission', [v], false);
+      if (!res) return;
+      sheet.close();
+      const say = (res.clash || []).slice(0, 6).map(c => c.text);
+      if (res.noAccount) say.push(res.noAccount + ' คนยังไม่มีบัญชี ต้องแจ้งเอง');
+      if ((res.clash || []).length) Swal.fire({ icon: 'info', title: 'บันทึกแล้ว แต่มีคนติดงานอื่น', text: say.join('\n'), customClass: { htmlContainer: 'hr-pre' } });
+      else Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2600, showConfirmButton: false, title: [res.message].concat(say).join(' · ') });
+      await hrLoad(hrAnchor());
+    })], true);
+    return sheet;
+  }
+
+  // เลือกคดี (ไม่บังคับ) · โหลดรายการคดีเมื่อยังไม่มี
+  function hrCaseSelect(m) {
+    const sel = hrSelect([['', m.caseHidden ? 'ผูกคดีที่คุณเปิดไม่ได้' : 'ไม่ผูกคดี']].concat(m.caseId ? [[m.caseId, m.caseName || m.caseId]] : []), m.caseId || '');
+    sel.disabled = !!m.caseHidden;
+    const fill = list => {
+      const was = sel.value;
+      (list || []).forEach(c => { if (Array.from(sel.options).some(o => o.value === c.caseId)) return; const o = nsEl('option', '', c.caseName || c.caseId); o.value = c.caseId; sel.append(o); });
+      sel.value = was;
+    };
+    if ((Cases.list || []).length) fill(Cases.list); else nsHomeCases().then(r => { Cases.list = r.cases || []; fill(Cases.list); }).catch(() => { /* ไม่มีรายการคดี: ไม่ผูกคดี */ });
+    return hrField('คดี', sel, true);
+  }
+
+  /* ================= รายงานเวร ================= */
+  // เรียงตามเวลาจริงของเวร: เวรข้ามคืน เวลาก่อนเริ่มเวร = เช้าวันรุ่งขึ้น อยู่ท้าย (ยกเว้น "เข้าเวร" ที่มาก่อนเวลา)
+  function hrReportsOf(day, side) {
+    const begin = Hr.data.types.filter(t => !t.off && (t.side === side || !t.side) && t.end <= t.start).map(t => t.start).sort()[0] || '';
+    const key = r => (r.time < begin && r.kind !== 'เข้าเวร' ? '1' : '0') + r.time;
+    return Hr.data.reports.filter(r => r.date === day && r.side === side).sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+  }
+
+  function hrDrawReport(page) {
+    if (!page) return;
+    const day = hrDay();
+    const wrap = hrFrame('dutyreport', 'รายงานเวร', hrDayText(day), () => [
+      hrReportsOf(day, Hr.rSide).length ? hrBtn('ns-btn sec', 'copy', 'คัดลอกข้อความ', () => hrCopy(hrReportText(day, Hr.rSide))) : null, hrBtn('ns-btn yl', 'edit', 'เขียนรายงาน', () => hrReportForm({}))]);
+    if (wrap.ready) {
+      const tools = nsEl('div', 'hr-tools' + (day === hrToday() ? ' is-today' : ''));
+      tools.append(hrSeg(Hr.data.sides.map(s => [s, s]), Hr.rSide, k => { Hr.rSide = k; hrDraw(); }, 'งาน'), nsEl('span', 'ns-grow'),
+        hrNav(hrDayText(day), ['วันก่อน', () => hrSetDay(hrAdd(day, -1))], ['วันถัดไป', () => hrSetDay(hrAdd(day, 1))], ['วันนี้', () => hrSetDay(hrToday())]));
+      const list = hrReportsOf(day, Hr.rSide);
+      const card = nsEl('section', 'ns-card hr-list');
+      if (list.length) card.append(...list.map(hrReportRow)); else if (!hrCovers(day, day)) card.append(...hrWait().childNodes); else card.append(hrEmpty('ยังไม่มีรายงาน' + (day === hrToday() ? 'วันนี้' : 'ของ ' + hrDayText(day)), day <= hrToday() ? 'เริ่มจาก "เข้าเวร"' : '', 'filetext'));
+      wrap.append(hrSplit([tools, hrStrip(day, d => Hr.data.reports.some(r => r.date === d && r.side === Hr.rSide)), card], [hrNeedCard(day), hrWeekCard(), hrTrashLink()]));
+    }
+    nsSwap(page, [wrap]);
+    hrStripShow(page);
+  }
+
+  function hrReportRow(r) {
+    const row = nsEl('div', 'hr-rp');
+    const head = nsEl('div', 'hr-row');
+    head.append(nsEl('time', '', r.time), nsEl('b', 'ns-g', r.title && r.title !== r.kind ? r.title : r.kind), hrTag(r.kind));
+    row.append(head);
+    if (r.detail) row.append(nsEl('p', 'hr-pre', r.detail));
+    const counts = Hr.data.reportCounts.filter(c => r.counts[c[0]]);
+    if (counts.length) {
+      const box = nsEl('div', 'hr-box hr-cn');
+      counts.forEach(c => { const x = nsEl('div'); x.append(nsEl('span', '', c[1]), nsEl('b', '', String(r.counts[c[0]]))); box.append(x); });
+      row.append(box);
+    }
+    const tags = nsEl('div', 'hr-acts');
+    r.files.forEach(f => tags.append(hrBtn('ns-btn sec sm', /^image\//.test(f.mime) ? 'camera' : 'filetext', f.name, () => hrFile(f))));
+    if (r.caseId) tags.append(hrBtn('ns-btn sec sm', 'folder', r.caseName, () => openCase(r.caseId)));
+    if (r.can) {
+      tags.append(hrBtn('ns-btn sec sm', 'edit', 'แก้ไข', () => hrReportForm(r)));
+      tags.append(hrBtn('ns-btn sec sm', 'trash', 'ลบ', () => hrDelete('report', r.id, 'รายงาน ' + r.kind)));
+    }
+    if (tags.childNodes.length) row.append(tags);
+    if (r.by) row.append(nsEl('small', 'pp-hint', 'โดย ' + r.by));
+    return row;
+  }
+  function hrFile(f) {
+    if (/^(image\/(jpeg|png|gif|webp)|application\/pdf|text\/plain)$/.test(f.mime || '')) return viewAttachment({ attachmentId: f.id });
+    return myfDownload({ id: f.id });
+  }
+
+  function hrMissing(day, side) {
+    const have = hrReportsOf(day, side).map(r => r.kind);
+    return HR_NEED.filter(k => have.indexOf(k) === -1);
+  }
+  function hrNeedCard(day) {
+    const miss = hrMissing(day, Hr.rSide);
+    const list = hrReportsOf(day, Hr.rSide);
+    const late = day < hrToday();
+    const rows = HR_NEED.map(k => {
+      const at = list.filter(r => r.kind === k);
+      const r = nsEl('div', 'ns-li');
+      const t = nsEl('div', 'ns-g');
+      t.append(nsEl('span', 't', k), nsEl('span', 's', at.map(x => x.time + ' น.').join(' · ') || (day > hrToday() ? 'ยังไม่ถึงวัน' : 'ยังไม่ส่ง')));
+      r.append(t, at.length ? hrBadge('ครบ', 'ok') : late ? hrBadge('ขาด', 'bad') : hrBadge('รอ'));
+      return r;
+    });
+    if (miss.length && day <= hrToday() && hrBoss()) rows.push(hrBtn('ns-btn sec', 'bell', 'เตือนคนเข้าเวร', () => hrDo('apiDutyReportRemind', [{ unitId: Hr.unitId, date: day, side: Hr.rSide }], 'เตือนแล้ว')));
+    return hrCard('ความครบ', hrBadge((HR_NEED.length - miss.length) + ' จาก ' + HR_NEED.length, miss.length ? 'warn' : 'ok'), rows, 'hr-need');
+  }
+  function hrWeekCard() {
+    const rows = [];
+    const first = Hr.data.reports.filter(r => r.side === Hr.rSide).map(r => r.date).sort()[0] || hrToday();   // ก่อนเริ่มใช้ระบบ = ไม่นับว่าขาด
+    for (let i = 0; i < 7; i++) {
+      const day = hrAdd(hrToday(), -i);
+      if (!hrCovers(day, day)) break;
+      const miss = hrMissing(day, Hr.rSide).length;
+      const b = nsBtn('ns-li', () => hrSetDay(day));
+      b.dataset.nk = 'wk:' + day;
+      b.append(nsEl('span', 'ns-g', hrDayText(day) + (i ? '' : ' · วันนี้')), !miss ? hrBadge('ครบ', 'ok') : day < first ? hrBadge('ไม่มีรายงาน') : i ? hrBadge('ขาด ' + miss, 'bad') : hrBadge('เหลือ ' + miss));
+      rows.push(b);
+    }
+    return rows.length ? hrCard('7 วันล่าสุด', null, rows) : null;
+  }
+
+  function hrReportText(day, side) {
+    const names = Array.from(new Set([].concat(...Hr.data.duties.filter(d => d.date === day && [side, ''].indexOf(hrType(d.typeId).side) !== -1).map(d => d.staffIds)))).map(hrName);
+    const out = ['รายงานเวรงาน' + side + ' ' + Hr.data.unit.name, 'วันที่ ' + hrShortDay(day) + ' ' + (Number(day.slice(0, 4)) + 543)];
+    if (names.length) out.push('ผู้เข้าเวร: ' + names.join(', '));
+    hrReportsOf(day, side).forEach(r => {
+      out.push('', r.time + ' น. ' + r.kind + (r.title && r.title !== r.kind ? ' · ' + r.title : ''));
+      if (r.detail) out.push(r.detail);
+      Hr.data.reportCounts.forEach(c => { if (r.counts[c[0]]) out.push('- ' + c[1] + ' ' + r.counts[c[0]]); });
+      if (r.files.length) out.push('(ไฟล์แนบ ' + r.files.length + ')');
+    });
+    return out.join('\n');
+  }
+
+  // r = ของเดิม หรือค่าเริ่ม · done(value) = ใช้จากกล่องรับ
+  function hrReportForm(r, done) {
+    // ยังอยู่เวรที่เริ่มเมื่อวาน (เช่น 07:45 สรุปก่อนออกเวร) = รายงานของวันที่เริ่มเวร
+    const live = !r.date && hrDay() === hrToday() ? Hr.data.mine.find(d => d.date < hrToday() && hrLive(d)) : null;
+    const day0 = r.date || (live ? live.date : hrDay() > hrToday() ? hrToday() : hrDay());
+    const side0 = r.side || (live && hrType(live.typeId).side) || Hr.rSide || Hr.data.sides[0];
+    let kind = r.kind || hrMissing(day0, side0)[0] || 'ระหว่างเวร';
+    const files = (r.files || []).slice();
+    const f = { date: ppField('วันที่', day0, { type: 'date' }), side: hrField('งาน', hrSelect(Hr.data.sides.map(s => [s, s]), side0)), time: ppField('เวลา', r.time || Hr.data.now.slice(11), { type: 'time' }), title: ppField('หัวข้อ', r.title, { maxlength: 200, placeholder: 'เช่น สอบปากคำ นาย ก.' }), detail: hrField('รายละเอียด', hrArea(r.detail, 5, { maxlength: 10000 }), true) };
+    f.title.classList.add('is-wide');
+    const nums = Hr.data.reportCounts.map(c => { const x = ppField(c[1], (r.counts || {})[c[0]] || '', { type: 'number', min: 0, inputmode: 'numeric' }); x.k = c[0]; return x; });
+    const cases = hrCaseSelect(r);
+    const kinds = nsEl('div', 'pp-chips');
+    const form = nsEl('div', 'pp-form');
+    const fileBox = nsEl('div', 'hr-acts is-wide');
+    const drawFiles = () => {
+      fileBox.replaceChildren(...files.map(x => {
+        const c = nsEl('span', 'hr-pc', x.name);
+        const b = nsBtn('', () => { files.splice(files.indexOf(x), 1); drawFiles(); }, 'เอา ' + x.name + ' ออก');
+        b.textContent = '×';
+        c.append(b);
+        return c;
+      }), hrBtn('ns-btn sec sm', 'camera', 'แนบภาพ / ไฟล์', () => hrPickFiles(async list => {
+        for (const file of list.slice(0, 20 - files.length)) {
+          if (file.size > 10 * 1024 * 1024) { await hrWarn(file.name + ' เกิน 10 MB'); continue; }
+          let data = '';
+          try { data = await readFileBase64(file); } catch (e) { await hrWarn('เปิด ' + file.name + ' ไม่ได้'); continue; }
+          const res = await ppCall('apiHrUpload', [{ unitId: Hr.unitId, fileName: file.name, mimeType: file.type || myfMime(file.name), base64: data }], false);
+          if (!res) break;
+          files.push({ id: res.attachmentId, name: res.name, mime: file.type });
+          drawFiles();
+        }
+      })));
+    };
+    const draw = () => {
+      kinds.replaceChildren(...Hr.data.reportKinds.map(k => {
+        const b = nsBtn('pp-chip' + (k === kind ? ' is-on' : ''), () => { kind = k; draw(); });
+        b.textContent = k;
+        b.setAttribute('aria-pressed', String(k === kind));
+        return b;
+      }));
+      const sum = kind === 'สรุปก่อนออกเวร' || kind === 'ปิดรายงานประจำวัน' || nums.some(n => Number(n.input.value));
+      form.replaceChildren(...[f.date, f.time, f.side, f.title, f.detail].concat(sum ? nums : [], done ? [] : fileBox, cases));
+    };
+    drawFiles();
+    draw();
+    let sheet = null;
+    sheet = hrSheet(r.id ? 'แก้รายงาน' : 'เขียนรายงาน', [kinds, form], [hrMain(done ? 'ใส่รายการ' : 'บันทึก', async () => {
+      const counts = {};
+      if (nums[0].isConnected) nums.forEach(n => { const v = Math.floor(Number(n.input.value)); if (v > 0) counts[n.k] = v; });
+      const v = { reportId: r.id || '', rev: r.rev || '', unitId: Hr.unitId, date: f.date.input.value, side: f.side.input.value, kind: kind, time: f.time.input.value, title: f.title.input.value.trim(), detail: f.detail.input.value.trim(), counts: counts, fileIds: files.map(x => x.id) };
+      if (!r.caseHidden) v.caseId = cases.input.value;
+      if (!v.date || !v.time) return hrWarn('ใส่วันที่และเวลา');
+      if (!v.title && !v.detail && !v.fileIds.length && !Object.keys(counts).length) return hrWarn('ยังไม่ได้ใส่ข้อมูล');
+      if (done) { sheet.close(); return done(v); }
+      await hrDo('apiSaveDutyReport', [v], 'บันทึกรายงานแล้ว', () => {
+        sheet.close();
+        Object.assign(Hr, { day: v.date, rSide: v.side });      // พาไปวันที่บันทึก จะได้เห็นรายงานที่เพิ่งเขียน
+        if (!hrCovers(v.date, v.date)) Hr.from = '';
+      });
+    })], true);
+    return sheet;
+  }
+  function hrPickFiles(run) {
+    const input = nsEl('input', 'd-none');
+    input.type = 'file';
+    input.multiple = true;
+    input.accept = 'image/*,.pdf,.docx,.xlsx,.csv,.txt';
+    input.addEventListener('change', () => { const list = Array.from(input.files || []); input.remove(); if (list.length) run(list); });
+    document.body.append(input);
+    input.click();
+  }
+
+  /* ================= อัตรากำลัง ================= */
+  const hrKey = t => String(t || '').replace(/[\s.]+/g, '');
+  // วันนี้ใครอยู่สถานะไหน: ลา → ไปราชการ → เข้าเวร → ว่าง (คนหนึ่งนับที่เดียว)
+  function hrToday4() {
+    const today = hrToday();
+    const on = k => new Set([].concat(...Hr.data.missions.filter(m => m.kind === k && m.status !== 'ยกเลิก' && m.start.slice(0, 10) <= today && m.end.slice(0, 10) >= today).map(m => m.people.filter(p => p.r !== 'no').map(p => p.s))));
+    const leave = on('ลา'), away = on('ไปราชการ');
+    const duty = new Set([].concat(...Hr.data.duties.filter(d => d.date === today || hrLive(d)).map(d => d.staffIds)));
+    const out = { free: [], duty: [], away: [], leave: [] };
+    Hr.data.staff.forEach(s => out[leave.has(s.staffId) ? 'leave' : away.has(s.staffId) ? 'away' : duty.has(s.staffId) ? 'duty' : 'free'].push(s.staffId));
+    return out;
+  }
+
+  function hrDrawStrength(page) {
+    if (!page) return;
+    const wrap = hrFrame('strength', 'อัตรากำลัง', '', () => [hrBoss() ? hrBtn('ns-btn yl', 'edit', 'แก้อัตรา', hrStrengthForm) : null]);
+    if (wrap.ready) {
+      const d = Hr.data;
+      const by = {};
+      d.staff.forEach(s => { const k = hrKey(s.position); (by[k] = by[k] || { name: s.position || 'ยังไม่ใส่ตำแหน่ง', ids: [] }).ids.push(s.staffId); });
+      const rows = d.strength.map(r => ({ name: r.name, allowed: r.allowed, ids: (by[hrKey(r.name)] || { ids: [] }).ids }));
+      Object.keys(by).filter(k => !d.strength.some(r => hrKey(r.name) === k)).sort((a, b) => by[b].ids.length - by[a].ids.length).forEach(k => rows.push({ name: by[k].name, allowed: 0, ids: by[k].ids }));
+      const allowed = d.strength.reduce((n, r) => n + r.allowed, 0);
+      const short = rows.reduce((n, r) => n + Math.max(0, r.allowed - r.ids.length), 0);
+      const kp = nsEl('div', 'hr-kp');
+      [[d.staff.length, 'คนจริง'], [allowed || '–', 'ตามอัตรา'], [allowed ? short : '–', 'ขาด']].forEach(([v, t], i) => { const x = nsEl('div', i === 2 && short ? 'bad' : ''); x.append(nsEl('b', '', String(v)), nsEl('span', '', t)); kp.append(x); });
+      const names = (title, ids) => hrSheet(title + ' ' + ids.length + ' คน', ids.length ? ids.map(id => { const p = hrP(id); return hrPersonRow(id, p ? [p.position, p.team].filter(Boolean).join(' · ') : ''); }) : [hrEmpty('ไม่มี')]);
+      const card = nsEl('section', 'ns-card hr-list');
+      rows.forEach(r => {
+        const b = nsBtn('hr-sb', () => names(r.name, r.ids));
+        b.dataset.nk = 'st:' + r.name;
+        const top = nsEl('span', 'hr-row');
+        top.append(nsEl('span', 'ns-g', r.name), nsEl('b', '', r.allowed ? r.ids.length + ' / ' + r.allowed : r.ids.length + ' คน'));
+        if (r.allowed) top.append(r.ids.length < r.allowed ? hrBadge('ขาด ' + (r.allowed - r.ids.length), 'bad') : r.ids.length > r.allowed ? hrBadge('เกิน ' + (r.ids.length - r.allowed), 'warn') : hrBadge('ครบ', 'ok'));
+        b.append(top);
+        if (r.allowed) { const bar = nsEl('span', 'ns-bar'); const i = nsEl('i'); i.style.width = Math.min(100, Math.round(r.ids.length / r.allowed * 100)) + '%'; bar.append(i); b.append(bar); }
+        card.append(b);
+      });
+      if (!rows.length) card.append(hrEmpty('ยังไม่มีรายชื่อ', 'เพิ่มที่ กำลังพล › รายชื่อ', 'users'));
+      const t4 = hrToday4();
+      const ready = nsEl('div', 'hr-mini hr-ready');
+      [['free', 'ว่าง'], ['duty', 'เข้าเวร'], ['away', 'ไปราชการ'], ['leave', 'ลา']].forEach(([k, t]) => { const b = nsBtn('', () => names(t, t4[k])); b.append(nsEl('span', '', t + ' '), nsEl('b', '', String(t4[k].length))); ready.append(b); });
+      wrap.append(hrSplit([kp, card], [hrCard('วันนี้', null, [ready, nsEl('p', 'pp-hint', 'แตะเพื่อดูรายชื่อ')])]));
+    }
+    nsSwap(page, [wrap]);
+  }
+
+  function hrStrengthForm() {
+    const list = nsEl('div', 'hr-tys');
+    const add = (name, allowed) => {
+      const row = nsEl('div', 'hr-sr');
+      const a = nsEl('input', 'form-control');
+      a.value = name; a.maxLength = 80; a.placeholder = 'ตำแหน่ง'; a.setAttribute('aria-label', 'ตำแหน่ง');
+      const n = nsEl('input', 'form-control');
+      n.type = 'number'; n.min = 0; n.value = allowed || ''; n.placeholder = 'อัตรา'; n.setAttribute('aria-label', 'จำนวนตามอัตรา ' + name);
+      const x = nsBtn('pp-ib', () => row.remove(), 'เอาออก');
+      x.append(nsIcon('trash', 'sm'));
+      row.append(a, n, x);
+      row.value = () => ({ name: a.value.trim(), allowed: Math.max(0, Math.floor(Number(n.value) || 0)) });
+      list.append(row);
+      return a;
+    };
+    const have = Hr.data.strength;
+    have.forEach(r => add(r.name, r.allowed));
+    Array.from(new Set(Hr.data.staff.map(s => s.position).filter(Boolean))).filter((p, i, a) => a.findIndex(q => hrKey(q) === hrKey(p)) === i && !have.some(r => hrKey(r.name) === hrKey(p))).forEach(p => add(p, 0));
+    let sheet = null;
+    sheet = hrSheet('แก้อัตรา', [nsEl('p', 'pp-hint', 'ใส่จำนวนตามอัตราที่ได้รับ ชื่อตำแหน่งต้องตรงกับหน้ารายชื่อ'), list, hrBtn('ns-btn sec sm', 'plus', 'เพิ่มตำแหน่ง', () => add('', 0).focus())], [hrMain('บันทึก', async () => {
+      const rows = Array.from(list.children).map(r => r.value()).filter(r => r.name && (r.allowed || have.some(h => h.name === r.name)));
+      await hrDo('apiSaveStrength', [{ unitId: Hr.unitId, rows: rows }], 'บันทึกแล้ว', () => sheet.close());
+    })], true);
+  }
+</script>

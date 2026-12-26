@@ -248,7 +248,7 @@
       if (typeof Swal !== 'undefined' && Swal.isVisible && Swal.isVisible()) return;
       if (e.key === 'Escape') { e.stopPropagation(); return close(); }
       if (e.key !== 'Tab') return;
-      const list = Array.from(card.querySelectorAll('button, input, select, a[href]')).filter(n => !n.disabled);
+      const list = Array.from(card.querySelectorAll('button, input, select, textarea, a[href]')).filter(n => !n.disabled);
       if (!list.length) return;
       const at = list.indexOf(document.activeElement);
       if (e.shiftKey ? at <= 0 : at === list.length - 1 || at === -1) { e.preventDefault(); list[e.shiftKey ? list.length - 1 : 0].focus(); }

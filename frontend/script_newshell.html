@@ -68,7 +68,13 @@
         { k: 'interview', t: 'สอบปากคำ', kw: 'คำให้การ บันทึกเสียง', go: ['showPage', 'interview'] },
         { k: 'files', t: 'ไฟล์ของฉัน', kw: 'ไฟล์ส่วนตัว เอกสารของฉัน อัปโหลด', go: ['showPage', 'myfiles'] }
       ] },
-      { k: 'hr', t: 'กำลังพล', ic: 'users', fa: 'fa-people-group', kw: 'กองของฉัน หน่วย รายชื่อ', go: ['showPage', 'staff'], sub: [
+      { k: 'hr', t: 'กำลังพล', ic: 'users', fa: 'fa-people-group', kw: 'กองของฉัน หน่วย รายชื่อ เวร', go: ['showPage', 'duty'], sub: [
+        { k: 'duty', t: 'เวร', kw: 'ใครเข้าเวร เวรของฉัน แลกเวร จัดเวร ตารางเวร', go: ['showPage', 'duty'] },
+        { k: 'missions', t: 'ภารกิจ', kw: 'อบรม พิธี ลา ไปราชการ ปฏิทิน', go: ['showPage', 'missions'] },
+        { k: 'meetings', t: 'ประชุม', kw: 'นัดประชุม ข้อสั่งการ', go: ['showPage', 'meetings'] },
+        { k: 'dutyreport', t: 'รายงานเวร', kw: 'สรุปก่อนออกเวร ปิดรายงานประจำวัน', go: ['showPage', 'dutyreport'] },
+        { k: 'strength', t: 'อัตรากำลัง', kw: 'ขาด เกิน พร้อมปฏิบัติงาน', go: ['showPage', 'strength'] },
+        { k: 'inbox', t: 'กล่องรับ', kw: 'อัปโหลดไฟล์เวร คำสั่ง พิมพ์สั่ง AI', go: ['showPage', 'inbox'] },
         { k: 'staff', t: 'รายชื่อ', kw: 'เจ้าหน้าที่ เบอร์โทร ตำรวจ กำลังพล', go: ['showPage', 'staff'] },
         { k: 'unit', t: 'กองของฉัน', kw: 'หน่วย', go: ['showPage', 'unit'] }
       ] }
@@ -76,7 +82,26 @@
     ADMIN: [
       { k: 'users', t: 'ผู้ใช้', ic: 'users', go: ['showPage', 'users'], admin: true },
       { k: 'unit', t: 'กอง / หน่วย', ic: 'building', go: ['showPage', 'unit'] }
-    ]
+    ],
+    // หน้าที่วาดโดยไฟล์อื่น: อยู่เมนูไหน · ฟังก์ชันโหลด · คำแนะนำ
+    PAGES: {
+      staff: { main: 'hr', sub: 'staff', load: 'loadStaffPage', guide: { icon: 'fa-address-book', title: 'รายชื่อ', intro: 'เจ้าหน้าที่ของหน่วย แตะโทรได้',
+        items: ['ค้นด้วยชื่อ ตำแหน่ง หรือเบอร์', 'ปุ่ม ⋯ = แก้ข้อมูล เปลี่ยนรูป ย้ายออก', 'ย้ายออกแล้วยังดูได้ที่แท็บ "ย้ายออก" และชื่อจะไม่ขึ้นให้เลือกในเอกสาร'] } },
+      myfiles: { main: 'docs', sub: 'files', load: 'loadMyFilesPage', guide: { icon: 'fa-folder', title: 'ไฟล์ของฉัน', intro: 'ทุกอย่างที่คุณสร้างหรืออัปโหลด รวมไว้ที่เดียว',
+        items: ['กดชื่อไฟล์เพื่อเปิดทำต่อ', '"เพิ่มไฟล์" = ไฟล์ส่วนตัว ในเว็บเปิดได้เฉพาะคุณ', 'ไฟล์ของคดี ให้ใส่ที่หน้าคดี ทีมจะเห็นด้วย'] } },
+      duty: { main: 'hr', sub: 'duty', load: 'loadDutyPage', guide: { icon: 'fa-shield-halved', title: 'เวร', intro: 'ตอนนี้ใครเข้าเวร และคุณเข้าเวรเมื่อไร',
+        items: ['แตะวันที่เพื่อดูวันนั้น · "เดือน" = ทั้งตาราง', '"ขอแลกเวร" → คู่แลกตกลง → ผู้จัดการอนุมัติ ตารางจึงเปลี่ยน', 'ผู้จัดการ: "แก้เวร" หรือแตะช่องในตารางเดือน'] } },
+      missions: { main: 'hr', sub: 'missions', load: 'loadMissionsPage', guide: { icon: 'fa-flag', title: 'ภารกิจ', intro: 'งานที่ต้องไป อบรม พิธี ไปราชการ และลา',
+        items: ['กดรายการเพื่อดูรายละเอียดและตอบรับ', '"ติดเวร" = มีคนในรายการที่เข้าเวรเวลาเดียวกัน', 'แจ้งลา: กด "เพิ่ม" แล้วเลือก ลา · เหตุผลเห็นเฉพาะผู้จัดการ'] } },
+      meetings: { main: 'hr', sub: 'meetings', load: 'loadMeetingsPage', guide: { icon: 'fa-people-roof', title: 'ประชุม', intro: 'นัดประชุม ใครมาได้บ้าง และข้อสั่งการ',
+        items: ['ตอบ "ไปได้" หรือ "ไปไม่ได้" ได้ทันที', 'หลังประชุม: เพิ่มข้อสั่งการ พร้อมผู้รับผิดชอบ', '"คัดลอกข้อความ" = นำไปวางใน LINE'] } },
+      dutyreport: { main: 'hr', sub: 'dutyreport', load: 'loadDutyReportPage', guide: { icon: 'fa-clipboard-list', title: 'รายงานเวร', intro: 'หนึ่งวันหนึ่งหน้า เรียงตามเวลา',
+        items: ['กด "เขียนรายงาน" เลือกช่วง แนบภาพได้', 'ช่อง "ความครบ" บอกว่ายังขาดรายงานไหน', '"คัดลอกข้อความ" = รายงานทั้งวันสำหรับวางใน LINE'] } },
+      strength: { main: 'hr', sub: 'strength', load: 'loadStrengthPage', guide: { icon: 'fa-chart-column', title: 'อัตรากำลัง', intro: 'มีกี่คน ขาดกี่คน วันนี้ใครว่าง',
+        items: ['จำนวนคนนับจากหน้ารายชื่อ ตามตำแหน่ง', 'ผู้จัดการกด "แก้อัตรา" เพื่อใส่จำนวนตามอัตรา'] } },
+      inbox: { main: 'hr', sub: 'inbox', load: 'loadHrInboxPage', guide: { icon: 'fa-inbox', title: 'กล่องรับ', intro: 'โยนไฟล์หรือพิมพ์สั่ง แล้ว AI แยกเข้าเมนูให้',
+        items: ['ไม่มีอะไรเข้าระบบจนกว่าผู้จัดการกดยืนยัน', 'ตอบเฉพาะชื่อที่ AI ไม่แน่ใจ', 'ไฟล์เดียวเพิ่มเข้าหลายเมนูได้'] } }
+    }
   };
 
   /* ================= โหมดหน้าตา ================= */
@@ -99,7 +124,7 @@
 
   // หน้าที่มีเฉพาะในโครงใหม่ (หน้าตาเดิม → รายการคดี)
   function nsNewOnly(page) {
-    return page === 'home' || page === 'settings' || page === 'staff' || page === 'myfiles';
+    return page === 'home' || page === 'settings' || !!NsShell.PAGES[page];
   }
 
   function nsSetMode(mode) {
@@ -198,8 +223,7 @@
     if (p === 'forms' || p === 'formEdit') return { main: 'docs', sub: 'forms' };
     if (p === 'interview') return { main: 'docs', sub: 'interview' };
     if (p === 'unit') return s.hint === 'settings' ? { main: 'settings', sub: 'unit' } : { main: 'hr', sub: 'unit' };
-    if (p === 'staff') return { main: 'hr', sub: 'staff' };
-    if (p === 'myfiles') return { main: 'docs', sub: 'files' };
+    if (NsShell.PAGES[p]) return { main: NsShell.PAGES[p].main, sub: NsShell.PAGES[p].sub };
     if (p === 'users') return { main: 'settings', sub: 'users' };
     if (p === 'settings') return { main: 'settings', sub: '' };
     return { main: '', sub: '' };
@@ -483,7 +507,8 @@
         return b;
       }));
     };
-    draw(document.getElementById('nsSubT'), 'ns-tt', (b, t) => { b.textContent = t.t; });
+    const tabs = document.getElementById('nsSubT');
+    draw(tabs, 'ns-tt', (b, t) => { b.textContent = t.t; });
     const chips = document.getElementById('nsSub');
     draw(chips, 'ns-chip', (b, t) => {
       const face = nsEl('span', '', t.t);
@@ -495,10 +520,11 @@
       b.append(face);
     });
     // เปลี่ยนแท็บ → เลื่อนชิปที่เลือกเข้ามาในสายตา (วาดซ้ำที่เดิมไม่ขยับ)
-    if (chips && chips.clientWidth && chips.dataset.nsAt !== s.on) {
-      chips.dataset.nsAt = s.on;
-      nsCenterIn(chips, chips.querySelector('.is-on'));
-    }
+    [chips, tabs].forEach(box => {
+      if (!box || !box.clientWidth || box.dataset.nsAt === s.on) return;
+      box.dataset.nsAt = s.on;
+      nsCenterIn(box, box.querySelector('.is-on'));
+    });
   }
 
   function nsDrawTop() {
@@ -573,7 +599,7 @@
     const page = AppNav.page;
     const label = w.main === 'settings' ? 'ตั้งค่า' : ((NsShell.NAV.find(m => m.k === w.main) || {}).t || '');
     const first = nav.firstElementChild;
-    if (!first && (page === 'staff' || page === 'myfiles')) {
+    if (!first && NsShell.PAGES[page]) {
       const up = nsEl('button', 'crumb', label);
       up.type = 'button';
       up.addEventListener('click', () => nsGo(w.main));
@@ -843,8 +869,8 @@
     settings.dataset.page = 'settings';
     NsShell.nodes.push(settings);
     center.append(settings);
-    // เฟส 3: รายชื่อเจ้าหน้าที่ · ไฟล์ของฉัน (วาดโดย script_people / script_myfiles)
-    ['staff', 'myfiles'].forEach(k => {
+    // หน้าที่วาดโดยไฟล์อื่น (NsShell.PAGES): รายชื่อ · ไฟล์ของฉัน · กำลังพล
+    Object.keys(NsShell.PAGES).forEach(k => {
       const pg = nsEl('main', 'app-page ns-pg d-none');
       pg.id = k + 'Page';
       pg.dataset.page = k;
@@ -932,6 +958,7 @@
           NsShell.landedFor = '';
           NsShell.hint = '';
           if (typeof nsHomeReset === 'function') nsHomeReset();
+          if (typeof hrReset === 'function') hrReset();
         }
         if (sectionId) {
           nsDrawer(false);
@@ -946,7 +973,7 @@
       const real = p => (nsNewOnly(p) ? 'cases' : p);        // สองหน้านี้มีเฉพาะในโครงใหม่
       if (!nsOn()) return nsOld_showPage(real(page));
       nsSafe('showPage', () => {
-        if ((page === 'home' && !nsHasHome()) || (page === 'staff' && typeof loadStaffPage !== 'function') || (page === 'myfiles' && typeof loadMyFilesPage !== 'function')) page = 'cases';
+        if ((page === 'home' && !nsHasHome()) || (NsShell.PAGES[page] && typeof window[NsShell.PAGES[page].load] !== 'function')) page = 'cases';
         if (NsShell.hint === 'team' && page !== 'dashboard') NsShell.hint = '';
         if (NsShell.hint === 'settings' && page !== 'unit') NsShell.hint = '';
       });
@@ -960,15 +987,10 @@
           const job = loadNsHome();
           if (job && typeof job.catch === 'function') job.catch(error => nsFail('หน้าแรก', error));
         }
-        if (page === 'staff') {
-          setGuide({ icon: 'fa-address-book', title: 'รายชื่อ', intro: 'เจ้าหน้าที่ของหน่วย แตะโทรได้',
-            sections: [{ title: 'ใช้อย่างไร', items: ['ค้นด้วยชื่อ ตำแหน่ง หรือเบอร์', 'ปุ่ม ⋯ = แก้ข้อมูล เปลี่ยนรูป ย้ายออก', 'ย้ายออกแล้วยังดูได้ที่แท็บ "ย้ายออก" และชื่อจะไม่ขึ้นให้เลือกในเอกสาร'] }] });
-          loadStaffPage();
-        }
-        if (page === 'myfiles') {
-          setGuide({ icon: 'fa-folder', title: 'ไฟล์ของฉัน', intro: 'ทุกอย่างที่คุณสร้างหรืออัปโหลด รวมไว้ที่เดียว',
-            sections: [{ title: 'ใช้อย่างไร', items: ['กดชื่อไฟล์เพื่อเปิดทำต่อ', '"เพิ่มไฟล์" = ไฟล์ส่วนตัว ในเว็บเปิดได้เฉพาะคุณ', 'ไฟล์ของคดี ให้ใส่ที่หน้าคดี ทีมจะเห็นด้วย'] }] });
-          loadMyFilesPage();
+        const own = NsShell.PAGES[page];
+        if (own) {
+          setGuide({ icon: own.guide.icon, title: own.guide.title, intro: own.guide.intro, sections: [{ title: 'ใช้อย่างไร', items: own.guide.items }] });
+          window[own.load]();
         }
         if (page === 'settings') {
           setGuide({ icon: 'fa-gear', title: 'ตั้งค่า', intro: 'ปรับหน้าตา ธีม ตัวอักษร และบัญชีของคุณ',

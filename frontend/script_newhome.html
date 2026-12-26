@@ -151,6 +151,7 @@
     }
     renderNsHome();
     if (typeof nsRender === 'function') nsRender();
+    if (typeof hrHome === 'function') hrHome();   // การ์ด "วันของฉัน" ตามมาทีหลัง ไม่ทำให้หน้าแรกช้า
   }
 
   function renderNsHome() {
@@ -279,6 +280,9 @@
         kpi('alert', 'r', 'เกินกำหนด', num(kpis.overdue), () => nsGo('tasks', 'mine')));
       body.append(row);
 
+      const day = typeof hrHomeCard === 'function' ? hrHomeCard() : null;
+      if (day) left.append(day);
+
       const next = nsHomeNext(dash, 5);
       left.append(card('ต้องทำต่อ', next.length ? 'ดูทั้งหมด' : '', () => nsGo('tasks', 'mine'),
         waiting ? skeleton() : !dash ? [] : !next.length ? [empty('check', 'ไม่มีงานค้าง', 'งานที่มอบให้คุณจะขึ้นที่นี่')] : next.map((n, i) => {
@@ -315,7 +319,7 @@
       const stages = nsHomeStages(dash);
       right.append(card('คดีอยู่ขั้นไหน', '', null,
         waiting ? skeleton() : !dash ? [] : !stages.length ? [nsEl('div', 'ns-mut', 'ยังไม่มีคดี')] : bars(stages.map(s => ({ label: s.label, n: s.n })))));
-      if (dash || waiting) body.append(split);
+      if (dash || waiting) body.append(split); else if (day) body.append(day);
     }
 
     if (NsHome.tab === 'unit' && isAdmin) {

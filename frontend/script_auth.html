@@ -224,6 +224,7 @@
     ppReset();
     ntStop();
     myfReset();
+    hrReset();
     if (token) callServer('apiLogout', token).catch(() => { /* ออกจากระบบในเครื่องแล้ว */ }); // รอบ 71: ใช้ได้ทั้งบน GAS และ GitHub Pages
     showLogin();
   }

@@ -1,0 +1,511 @@
+<script>
+  /* รอบ 78 เฟส 1: เปิดโครงหน้าใหม่ก่อนวาดหน้า (กันกระพริบ) — ไฟล์นี้ต้องอยู่ใน <head> ต่อจาก script_ui
+     UiPrefs.shell = 'old' → หน้าตาเดิม · สคริปต์โครงใหม่ (script_newshell) เริ่มไม่สำเร็จ → ถอยกลับหน้าตาเดิมเอง */
+  (function() {
+    var root = document.documentElement;
+    try {
+      if (typeof UiPrefs !== 'undefined' && UiPrefs.shell !== 'old') {
+        root.dataset.shell = 'new';
+        root.dataset.nsSide = UiPrefs.nsSide === 'light' ? 'light' : 'navy';
+        root.dataset.nsFont = UiPrefs.nsFont === 'noto' || UiPrefs.nsFont === 'sarabun' ? UiPrefs.nsFont : 'plex';
+      }
+    } catch (e) { /* ไม่มีค่าที่บันทึกไว้ */ }
+    document.addEventListener('DOMContentLoaded', function() {
+      if (typeof NsShell === 'undefined' || !NsShell.ready) root.removeAttribute('data-shell');
+    });
+  })();
+</script>
+<style>
+  /* =====================================================================
+     รอบ 78 เฟส 1 — โครงหน้าใหม่ (เมนู 5 หมวด · แถบบน · ราง iPad · แถบล่างมือถือ · หน้าแรก · ตั้งค่า · เข้าระบบ)
+     กติกา: ทุกกฎขึ้นต้นด้วย html[data-shell="new"] — สลับเป็นหน้าตาเดิมแล้วไฟล์นี้ไม่มีผลใด ๆ
+            ตัวแปรใหม่ขึ้นต้น --ns- · ชั้นซ้อน 1020–1040 · ไม่ใส่ transform/filter/overflow ให้กล่องที่ครอบเนื้อหา
+     ===================================================================== */
+  html[data-shell="new"] {
+    --ns-bg: #F4F6F9; --ns-surface: #FFFFFF; --ns-tile: #F2F4F8; --ns-line: #E6EAF0; --ns-line2: #D3D9E3;
+    --ns-ink: #0F1B2D; --ns-ink2: #465469; --ns-ink3: #5F6B80;
+    --ns-pri: #00264D; --ns-pri-ink: #FFFFFF; --ns-pri-soft: rgba(0, 38, 77, .07);
+    --ns-acc: #FFD403; --ns-acc-ink: #00264D; --ns-link: #0B57D0;
+    --ns-ok: #147A42; --ns-ok-bg: #E5F5EB; --ns-warn: #8F5600; --ns-warn-bg: #FFF3D6;
+    --ns-bad: #C22B2B; --ns-bad-bg: #FDEBEA; --ns-inf: #0B57D0; --ns-inf-bg: #E7EFFD;
+    --ns-nav: #00264D; --ns-nav2: #001A38;
+    --ns-shadow: 0 1px 2px rgba(15, 27, 45, .04), 0 8px 24px rgba(15, 27, 45, .06);
+    --ns-hero: radial-gradient(90% 130% at 100% 0, rgba(255, 212, 3, .30), transparent 52%), linear-gradient(135deg, #0B3D7A, #00264D 55%, #001730);
+    --ns-font: 'IBM Plex Sans Thai', 'Leelawadee UI', system-ui, sans-serif;
+    --ns-side-w: clamp(248px, 15.5rem, 300px); --ns-rail-w: 86px;
+    --top-h: 64px;
+  }
+  html[data-shell="new"][data-theme="dark"] {
+    --ns-bg: #0A111E; --ns-surface: #111A2C; --ns-tile: #18233A; --ns-line: #22304A; --ns-line2: #31425F;
+    --ns-ink: #E8EEF7; --ns-ink2: #AEBACB; --ns-ink3: #8E9BB1;
+    --ns-pri: #E8EEF7; --ns-pri-ink: #0A111E; --ns-pri-soft: rgba(232, 238, 247, .10);
+    --ns-link: #8AB4FF;
+    --ns-ok: #5BD08C; --ns-ok-bg: rgba(91, 208, 140, .14); --ns-warn: #F2B64C; --ns-warn-bg: rgba(242, 182, 76, .14);
+    --ns-bad: #FF8A80; --ns-bad-bg: rgba(255, 138, 128, .14); --ns-inf: #8AB4FF; --ns-inf-bg: rgba(138, 180, 255, .14);
+    --ns-nav: #0A1730; --ns-nav2: #060E1F;
+    --ns-shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .35);
+  }
+  html[data-shell="new"][data-ns-font="noto"] { --ns-font: 'Noto Sans Thai', 'Leelawadee UI', system-ui, sans-serif; }
+  html[data-shell="new"][data-ns-font="sarabun"] { --ns-font: 'Sarabun', 'Leelawadee UI', system-ui, sans-serif; }
+
+  /* ---------- ซ่อนโครงเดิม (ยังอยู่ใน DOM — โค้ดเดิมยังเขียนค่าลงไป) ---------- */
+  html[data-shell="new"] #sidebar,
+  html[data-shell="new"] .topbar { display: none; }
+  html[data-shell="new"] .sb-backdrop { display: none !important; }
+  html[data-shell="new"] #mDock { display: none; }
+  /* หน้าแรกใหม่มีกล่องทักทายแล้ว — หน้ารายการคดีกลับไปใช้หัวหน้าปกติ */
+  html[data-shell="new"] #casesHero { display: none; }
+  html[data-shell="new"] #casesPage.has-hero > .page-head { display: flex; }
+
+  /* ---------- โครง ---------- */
+  html[data-shell="new"] #appShell { grid-template-columns: var(--ns-side-w) minmax(0, 1fr); }
+  html[data-shell="new"] .shell-center { padding: 8px 28px 56px; }
+
+  /* ---------- ของใช้ร่วมในโครงใหม่ ---------- */
+  html[data-shell="new"] :where(#nsSide, #nsRail, #nsTop, #nsSub, #nsTab, #nsMenu, .ns-pg, .ns-art) :where(button) {
+    font: inherit; color: inherit; border: 0; background: none; padding: 0; margin: 0; cursor: pointer; text-align: inherit;
+  }
+  html[data-shell="new"] :where(#nsSide, #nsRail, #nsTop, #nsSub, #nsTab, #nsMenu, .ns-pg) :where(button):focus-visible { outline: 2px solid var(--ns-link); outline-offset: 2px; }
+  html[data-shell="new"] :where(#nsSide, #nsRail, #nsSub) :where(button):focus-visible { outline-color: var(--ns-acc); }
+  html[data-shell="new"] .ns-ic { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  html[data-shell="new"] .ns-ic.sm { width: 16px; height: 16px; }
+  html[data-shell="new"] .ns-ic.xs { width: 14px; height: 14px; }
+  html[data-shell="new"] .ns-ic.lg { width: 24px; height: 24px; }
+  html[data-shell="new"] .ns-ic .f { fill: currentColor; stroke: none; }
+  html[data-shell="new"] .ns-g { flex: 1; min-width: 0; }
+  html[data-shell="new"] .ns-avc { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--ns-acc); color: var(--ns-acc-ink); font-weight: 600; font-size: 0.78125rem; line-height: 1; flex: none; }
+  html[data-shell="new"] .ns-dot { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: #D93025; color: #FFFFFF; font-size: 0.75rem; font-weight: 600; line-height: 18px; text-align: center; flex: none; }
+  html[data-shell="new"] .ns-dot:empty { display: none; }
+
+  /* ---------- เมนูข้าง (คอม) / ลิ้นชัก (จอเล็กกว่า 1200) ---------- */
+  html[data-shell="new"] #nsSide {
+    position: sticky; top: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column; gap: 4px; padding: 16px 14px 14px; min-width: 0;
+    overflow: hidden; z-index: 1030; -webkit-font-smoothing: antialiased;
+    background: linear-gradient(180deg, var(--ns-nav), var(--ns-nav2)); color: #C6D3E4; font: 400 0.875rem/1.5 var(--ns-font);
+  }
+  html[data-shell="new"] #nsSide .ns-brand { display: flex; align-items: center; gap: 10px; width: 100%; padding: 2px 6px 14px; color: #FFFFFF; }
+  html[data-shell="new"] #nsSide .ns-logo { height: 36px; flex: none; }
+  html[data-shell="new"] #nsSide .ns-brand b { display: block; font-size: 1rem; font-weight: 600; line-height: 1.2; }
+  html[data-shell="new"] #nsSide .ns-brand small { display: block; font-size: 0.75rem; line-height: 1.3; color: rgba(255, 255, 255, .62); }
+  html[data-shell="new"] #nsSide .ns-nav { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: thin; padding: 4px; margin: -4px; }
+  html[data-shell="new"] #nsSide .ns-nav > * { flex: none; }
+  html[data-shell="new"] #nsSide .ns-ni { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 0 12px; border-radius: 12px; font-weight: 500; }
+  html[data-shell="new"] #nsSide .ns-ni:hover { background: rgba(255, 255, 255, .08); color: #FFFFFF; }
+  html[data-shell="new"] #nsSide .ns-ni.is-on { background: var(--ns-acc); color: var(--ns-acc-ink); font-weight: 600; }
+  html[data-shell="new"] #nsSide .ns-ni .ns-cv { margin-left: auto; opacity: .6; }
+  html[data-shell="new"] #nsSide .ns-ni .ns-dot { margin-left: auto; }
+  html[data-shell="new"] #nsSide .ns-sub { display: flex; flex-direction: column; gap: 1px; margin: 4px 0 6px 22px; padding-left: 12px; border-left: 1px solid rgba(255, 255, 255, .16); }
+  html[data-shell="new"] #nsSide .ns-si { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 38px; padding: 0 10px; border-radius: 8px; font-size: 0.8125rem; color: rgba(255, 255, 255, .68); }
+  html[data-shell="new"] #nsSide .ns-si:hover { color: #FFFFFF; background: rgba(255, 255, 255, .06); }
+  html[data-shell="new"] #nsSide .ns-si.is-on { color: #FFFFFF; font-weight: 600; background: rgba(255, 255, 255, .10); }
+  html[data-shell="new"] #nsSide .sb-count { all: unset; margin-left: auto; font-size: 0.75rem; line-height: 18px; padding: 0 8px; border-radius: 999px; background: rgba(255, 255, 255, .14); font-variant-numeric: tabular-nums; }
+  html[data-shell="new"] #nsSide .sb-count:empty { display: none; }
+  html[data-shell="new"] #nsSide .ns-foot { margin-top: auto; display: flex; flex-direction: column; gap: 2px; padding-top: 10px; }
+  html[data-shell="new"] #nsSide .ns-ucard { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px; margin-top: 6px; border-radius: 14px; background: rgba(255, 255, 255, .07); color: #FFFFFF; }
+  html[data-shell="new"] #nsSide .ns-ucard b { display: block; font-size: 0.8125rem; font-weight: 600; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  html[data-shell="new"] #nsSide .ns-ucard small { display: block; font-size: 0.75rem; color: rgba(255, 255, 255, .62); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* เมนูในคดี (สำเนาจากเมนูเดิม — กดแล้วเรียกปุ่มเดิม) */
+  html[data-shell="new"] #nsSide .ns-case { display: flex; flex-direction: column; gap: 1px; margin: 4px 0 6px; }
+  html[data-shell="new"] #nsSide .ns-cback { display: flex; align-items: center; gap: 6px; min-height: 38px; padding: 0 10px; border-radius: 8px; font-size: 0.8125rem; color: rgba(255, 255, 255, .72); }
+  html[data-shell="new"] #nsSide .ns-cback:hover { color: #FFFFFF; background: rgba(255, 255, 255, .06); }
+  html[data-shell="new"] #nsSide .ns-ccard { margin: 4px 0 6px; padding: 10px 12px; border-radius: 14px; background: rgba(255, 255, 255, .08); color: #FFFFFF; }
+  html[data-shell="new"] #nsSide .ns-ccard .i { font-size: 0.75rem; color: rgba(255, 255, 255, .62); }
+  html[data-shell="new"] #nsSide .ns-ccard .n { font-weight: 600; font-size: 0.84375rem; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+  html[data-shell="new"] #nsSide .ns-ccard .p { font-size: 0.75rem; color: rgba(255, 255, 255, .68); }
+  html[data-shell="new"] #nsSide .ns-cbar { height: 5px; border-radius: 999px; background: rgba(255, 255, 255, .16); margin: 8px 0 4px; overflow: hidden; }
+  html[data-shell="new"] #nsSide .ns-cbar > i { display: block; height: 100%; border-radius: inherit; background: var(--ns-acc); }
+  html[data-shell="new"] #nsSide .ns-clab { font-size: 0.75rem; color: rgba(255, 255, 255, .55); padding: 10px 10px 4px; }
+  html[data-shell="new"] #nsSide .ns-ci { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 0 10px; border-radius: 10px; font-size: 0.8125rem; color: rgba(255, 255, 255, .82); }
+  html[data-shell="new"] #nsSide .ns-ci:hover { background: rgba(255, 255, 255, .07); color: #FFFFFF; }
+  html[data-shell="new"] #nsSide .ns-ci > i { width: 18px; text-align: center; font-size: 0.8125rem; opacity: .85; flex: none; }
+  html[data-shell="new"] #nsSide .ns-ci > .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  html[data-shell="new"] #nsSide .ns-ci.is-on { background: rgba(255, 255, 255, .14); color: #FFFFFF; font-weight: 600; box-shadow: inset 3px 0 0 var(--ns-acc); }
+  html[data-shell="new"] #nsSide .ns-ci > .c { font-size: 0.75rem; line-height: 18px; padding: 0 7px; border-radius: 999px; background: rgba(255, 255, 255, .12); font-variant-numeric: tabular-nums; flex: none; }
+  html[data-shell="new"] #nsSide .ns-ci > .c[data-st="done"] { background: rgba(91, 208, 140, .24); color: #A6EBC4; }
+  html[data-shell="new"] #nsSide .ns-ci > .c[data-st="active"] { background: rgba(255, 212, 3, .22); color: #FFE566; }
+  html[data-shell="new"] #nsSide .ns-ci > .d { width: 7px; height: 7px; border-radius: 50%; background: #FF6B60; flex: none; }
+  /* เมนูข้างแบบสว่าง (ตั้งค่า › สีเมนูข้าง) — ใช้เฉพาะธีมสว่าง */
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide { background: #F3F5F8; color: var(--ns-ink2); border-right: 1px solid var(--ns-line); }
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-brand { color: var(--ns-ink); }
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-brand small,
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-ucard small,
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-ccard .i,
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-ccard .p,
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-clab { color: var(--ns-ink3); }
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-ni:hover { background: rgba(0, 38, 77, .06); color: var(--ns-ink); }
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-ni.is-on { background: #00264D; color: #FFFFFF; }
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-sub { border-color: var(--ns-line2); }
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-si,
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-cback { color: var(--ns-ink3); }
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-si:hover,
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-cback:hover { color: var(--ns-ink); background: rgba(0, 38, 77, .05); }
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-si.is-on { color: var(--ns-ink); background: rgba(0, 38, 77, .07); }
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .sb-count,
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-ci > .c { background: rgba(0, 38, 77, .08); }
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-ucard,
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-ccard { background: #FFFFFF; border: 1px solid var(--ns-line); color: var(--ns-ink); }
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-cbar { background: var(--ns-line); }
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-cbar > i { background: #00264D; }
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-ci { color: var(--ns-ink2); }
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-ci:hover { background: rgba(0, 38, 77, .05); color: var(--ns-ink); }
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-ci.is-on { background: rgba(0, 38, 77, .08); color: var(--ns-ink); box-shadow: inset 3px 0 0 #00264D; }
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-ci > .c[data-st="done"] { background: var(--ns-ok-bg); color: var(--ns-ok); }
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide .ns-ci > .c[data-st="active"] { background: var(--ns-warn-bg); color: var(--ns-warn); }
+  html[data-shell="new"][data-ns-side="light"][data-theme="light"] #nsSide :where(button):focus-visible { outline-color: var(--ns-link); }
+
+  /* ---------- ราง (iPad) · แถบล่าง (มือถือ) · ฉากหลังลิ้นชัก — ปิดไว้ก่อน เปิดตามขนาดจอด้านล่าง ---------- */
+  html[data-shell="new"] #nsRail,
+  html[data-shell="new"] #nsTab,
+  html[data-shell="new"] #nsSub,
+  html[data-shell="new"] #nsBackdrop { display: none; }
+
+  /* ---------- แถบบน ---------- */
+  html[data-shell="new"] #nsTop {
+    position: sticky; top: 0; z-index: 1020; height: var(--top-h); display: flex; align-items: center; gap: 10px; padding: 0 28px; min-width: 0;
+    font: 400 0.875rem/1.4 var(--ns-font); color: var(--ns-ink); -webkit-font-smoothing: antialiased;
+    background: color-mix(in srgb, var(--neu-bg) 88%, transparent); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  }
+  html[data-shell="new"] #nsCrumbHost { display: flex; align-items: center; min-width: 0; flex: 0 1 auto; }
+  html[data-shell="new"] #nsTop .crumbs { gap: 4px; }
+  html[data-shell="new"] #nsTop .crumb { color: var(--ns-ink3); font-family: inherit; font-size: 0.8125rem; padding: 4px 6px; border-radius: 8px; }
+  html[data-shell="new"] #nsTop button.crumb:hover { background: var(--ns-pri-soft); color: var(--ns-ink); }
+  html[data-shell="new"] #nsTop .crumb.is-current { color: var(--ns-ink); font-weight: 600; font-size: 0.875rem; }
+  html[data-shell="new"] #nsTop .crumb-sep { color: var(--ns-ink3); opacity: .6; }
+  html[data-shell="new"] #nsTop .ns-grow { flex: 1; min-width: 0; }
+  html[data-shell="new"] #nsTop .ns-ib { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; border: 1px solid var(--ns-line); background: var(--ns-surface); color: var(--ns-ink2); flex: none; }
+  html[data-shell="new"] #nsTop .ns-ib:hover { color: var(--ns-ink); border-color: var(--ns-line2); }
+  html[data-shell="new"] #nsTop .ns-srch { display: flex; align-items: center; gap: 8px; height: 40px; min-width: 230px; padding: 0 8px 0 14px; border-radius: 999px; background: var(--ns-tile); color: var(--ns-ink3); font-size: 0.8125rem; flex: none; }
+  html[data-shell="new"] #nsTop .ns-srch > span { flex: 1; }
+  html[data-shell="new"] #nsTop .ns-srch .ns-ic { width: 16px; height: 16px; }
+  html[data-shell="new"] #nsTop .ns-srch kbd { font: inherit; font-size: 0.75rem; padding: 2px 7px; border-radius: 6px; background: var(--ns-surface); border: 1px solid var(--ns-line); color: var(--ns-ink3); }
+  html[data-shell="new"] #nsTop .ns-back,
+  html[data-shell="new"] #nsTop .ns-cm,
+  html[data-shell="new"] #nsTop .ns-mlogo,
+  html[data-shell="new"] #nsTop .ns-avb,
+  html[data-shell="new"] #nsSubT { display: none; }
+
+  /* ---------- เมนูผู้ใช้ ---------- */
+  html[data-shell="new"] #nsMenu { position: fixed; z-index: 1040; width: 240px; padding: 6px; border-radius: 16px; background: var(--ns-surface); border: 1px solid var(--ns-line); box-shadow: var(--ns-shadow); color: var(--ns-ink); font: 400 0.875rem/1.4 var(--ns-font); }
+  html[data-shell="new"] #nsMenu .ns-mh { padding: 8px 12px 10px; border-bottom: 1px solid var(--ns-line); margin-bottom: 4px; }
+  html[data-shell="new"] #nsMenu .ns-mh b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  html[data-shell="new"] #nsMenu .ns-mh small { display: block; font-size: 0.75rem; color: var(--ns-ink3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  html[data-shell="new"] #nsMenu .ns-mi { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 12px; border-radius: 10px; color: var(--ns-ink); }
+  html[data-shell="new"] #nsMenu .ns-mi.ns-ph { display: none; }
+  html[data-shell="new"] #nsMenu .ns-mi:hover { background: var(--ns-tile); }
+  html[data-shell="new"] #nsMenu .ns-mi .ns-ic { color: var(--ns-ink3); }
+  html[data-shell="new"] #nsMenu .ns-mi.is-bad,
+  html[data-shell="new"] #nsMenu .ns-mi.is-bad .ns-ic { color: var(--ns-bad); }
+  html[data-shell="new"] #nsMenu .ns-ms { height: 1px; background: var(--ns-line); margin: 4px 0; }
+
+  /* ---------- หน้าใหม่: ของใช้ร่วม (หน้าแรก · ตั้งค่า) ---------- */
+  html[data-shell="new"] .ns-pg { font: 400 0.875rem/1.5 var(--ns-font); color: var(--ns-ink); -webkit-font-smoothing: antialiased; }
+  html[data-shell="new"] .ns-pg :where(h1, h2, h3, p) { margin: 0; }
+  html[data-shell="new"] .ns-pg .ns-stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  html[data-shell="new"] .ns-pg .ns-split { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; align-items: start; }
+  html[data-shell="new"] .ns-pg .ns-card { background: var(--ns-surface); border: 1px solid var(--ns-line); border-radius: 18px; padding: 18px; min-width: 0; }
+  html[data-shell="new"] .ns-pg .ns-card-h { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  html[data-shell="new"] .ns-pg .ns-card-h h3 { font-size: 0.9375rem; font-weight: 600; }
+  html[data-shell="new"] .ns-pg .ns-lk { margin-left: auto; min-height: 32px; padding: 0 4px; font-size: 0.8125rem; color: var(--ns-link); font-weight: 500; }
+  html[data-shell="new"] .ns-pg .ns-lk:hover { text-decoration: underline; }
+  html[data-shell="new"] .ns-pg .ns-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 0 18px; border-radius: 999px; font-weight: 600; font-size: 0.875rem; white-space: nowrap; border: 1px solid transparent; flex: none; }
+  html[data-shell="new"] .ns-pg .ns-btn.yl { background: var(--ns-acc); color: var(--ns-acc-ink); }
+  html[data-shell="new"] .ns-pg .ns-btn.pri { background: var(--ns-pri); color: var(--ns-pri-ink); }
+  html[data-shell="new"] .ns-pg .ns-btn.sec { background: var(--ns-surface); border-color: var(--ns-line2); color: var(--ns-ink); }
+  html[data-shell="new"] .ns-pg .ns-btn.gl { background: rgba(255, 255, 255, .12); border-color: rgba(255, 255, 255, .24); color: #FFFFFF; }
+  html[data-shell="new"] .ns-pg .ns-btn.sm { min-height: 34px; padding: 0 14px; font-size: 0.8125rem; }
+  html[data-shell="new"] .ns-pg .ns-seg { display: inline-flex; max-width: 100%; background: var(--ns-tile); border-radius: 999px; padding: 4px; gap: 2px; }
+  html[data-shell="new"] .ns-pg .ns-seg > button { min-height: 36px; padding: 0 16px; border-radius: 999px; font-weight: 500; font-size: 0.875rem; color: var(--ns-ink2); white-space: nowrap; }
+  html[data-shell="new"] .ns-pg .ns-seg > button.is-on { background: var(--ns-surface); color: var(--ns-pri); box-shadow: 0 1px 3px rgba(15, 27, 45, .14); font-weight: 600; }
+  html[data-shell="new"] .ns-pg .ns-li { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 0; border-bottom: 1px solid var(--ns-line); min-width: 0; }
+  html[data-shell="new"] .ns-pg .ns-li:last-child { border-bottom: 0; }
+  html[data-shell="new"] .ns-pg button.ns-li:hover .t { color: var(--ns-link); }
+  html[data-shell="new"] .ns-pg .ns-li .t { display: block; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+  html[data-shell="new"] .ns-pg .ns-li .s { display: block; font-size: 0.78125rem; color: var(--ns-ink3); line-height: 1.35; overflow-wrap: anywhere; }
+  html[data-shell="new"] .ns-pg .ns-li .m { font-size: 0.78125rem; color: var(--ns-ink3); font-variant-numeric: tabular-nums; flex: none; }
+  html[data-shell="new"] .ns-pg .ns-lic { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--ns-pri-soft); color: var(--ns-pri); flex: none; }
+  html[data-shell="new"] .ns-pg .ns-lic.bad { background: var(--ns-bad-bg); color: var(--ns-bad); }
+  html[data-shell="new"] .ns-pg .ns-lic.warn { background: var(--ns-warn-bg); color: var(--ns-warn); }
+  html[data-shell="new"] .ns-pg .ns-lic.inf { background: var(--ns-inf-bg); color: var(--ns-inf); }
+  html[data-shell="new"] .ns-pg .ns-lic.y { background: var(--ns-acc); color: var(--ns-acc-ink); }
+  html[data-shell="new"] .ns-pg .ns-bdg { display: inline-flex; align-items: center; gap: 5px; font-size: 0.75rem; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: var(--ns-tile); color: var(--ns-ink2); white-space: nowrap; flex: none; }
+  html[data-shell="new"] .ns-pg .ns-bdg::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  html[data-shell="new"] .ns-pg .ns-bdg.ok { background: var(--ns-ok-bg); color: var(--ns-ok); }
+  html[data-shell="new"] .ns-pg .ns-bdg.warn { background: var(--ns-warn-bg); color: var(--ns-warn); }
+  html[data-shell="new"] .ns-pg .ns-bdg.bad { background: var(--ns-bad-bg); color: var(--ns-bad); }
+  html[data-shell="new"] .ns-pg .ns-bdg.inf { background: var(--ns-inf-bg); color: var(--ns-inf); }
+  html[data-shell="new"] .ns-pg .ns-bar { height: 6px; border-radius: 999px; background: var(--ns-tile); overflow: hidden; }
+  html[data-shell="new"] .ns-pg .ns-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--ns-pri); }
+  html[data-shell="new"] .ns-pg .ns-bar.y > i { background: var(--ns-acc); }
+  html[data-shell="new"] .ns-pg .ns-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 28px 16px; text-align: center; color: var(--ns-ink3); }
+  html[data-shell="new"] .ns-pg .ns-empty b { color: var(--ns-ink); font-size: 0.9375rem; font-weight: 600; }
+  html[data-shell="new"] .ns-pg .ns-note { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 14px; background: var(--ns-bad-bg); color: var(--ns-ink); font-size: 0.8125rem; }
+  html[data-shell="new"] .ns-pg .ns-note .ns-ic { color: var(--ns-bad); }
+  html[data-shell="new"] .ns-pg .ns-ph { display: flex; align-items: center; gap: 12px; margin: 8px 0 18px; }
+  html[data-shell="new"] .ns-pg .ns-ph h1 { font-size: 1.5rem; font-weight: 600; letter-spacing: -.01em; line-height: 1.3; }
+
+  /* ---------- หน้าแรก ---------- */
+  html[data-shell="new"] #homePage .ns-hero { position: relative; overflow: hidden; border-radius: 22px; padding: 22px 24px; color: #FFFFFF; background: var(--ns-hero); display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
+  html[data-shell="new"] #homePage .ns-hero .dt { font-size: 0.78125rem; color: rgba(255, 255, 255, .66); }
+  html[data-shell="new"] #homePage .ns-hero h1 { font-size: 1.5rem; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+  html[data-shell="new"] #homePage .ns-hero p { color: rgba(255, 255, 255, .78); font-size: 0.875rem; }
+  html[data-shell="new"] #homePage .ns-hero-acts { display: flex; gap: 10px; flex-wrap: wrap; }
+  html[data-shell="new"] #homePage .ns-hbody { display: flex; flex-direction: column; gap: 16px; margin-top: 16px; min-width: 0; }
+  html[data-shell="new"] #homePage .ns-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+  html[data-shell="new"] #homePage .ns-kpi { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 16px; border-radius: 18px; background: var(--ns-surface); border: 1px solid var(--ns-line); }
+  html[data-shell="new"] #homePage button.ns-kpi:hover { border-color: var(--ns-line2); box-shadow: var(--ns-shadow); }
+  html[data-shell="new"] #homePage .ns-ki { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: var(--ns-pri); color: var(--ns-pri-ink); margin-bottom: 6px; }
+  html[data-shell="new"] #homePage .ns-ki.y { background: var(--ns-acc); color: var(--ns-acc-ink); }
+  html[data-shell="new"] #homePage .ns-ki.o { background: var(--ns-warn-bg); color: var(--ns-warn); }
+  html[data-shell="new"] #homePage .ns-ki.r { background: var(--ns-bad-bg); color: var(--ns-bad); }
+  html[data-shell="new"] #homePage .ns-kl { font-size: 0.8125rem; color: var(--ns-ink2); font-weight: 500; }
+  html[data-shell="new"] #homePage .ns-kv { font-size: 1.75rem; font-weight: 600; letter-spacing: -.02em; line-height: 1.15; font-variant-numeric: tabular-nums; }
+  html[data-shell="new"] #homePage .ns-qa { display: none; }
+  html[data-shell="new"] #homePage .ns-crow { display: grid; grid-template-columns: minmax(0, 1fr) 120px auto; gap: 12px; align-items: center; }
+  html[data-shell="new"] #homePage .ns-crow .pc { display: flex; align-items: center; gap: 8px; font-size: 0.78125rem; color: var(--ns-ink3); font-variant-numeric: tabular-nums; }
+  html[data-shell="new"] #homePage .ns-crow .pc .ns-bar { flex: 1; }
+  html[data-shell="new"] #homePage .ns-rb { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; align-items: baseline; width: 100%; padding: 8px 0; font-size: 0.8125rem; }
+  html[data-shell="new"] #homePage .ns-rb .l { grid-column: 1; grid-row: 1; overflow-wrap: anywhere; color: var(--ns-ink2); }
+  html[data-shell="new"] #homePage .ns-rb .n { grid-column: 2; grid-row: 1; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+  html[data-shell="new"] #homePage .ns-rb .ns-bar { grid-column: 1 / -1; grid-row: 2; }
+  html[data-shell="new"] #homePage button.ns-rb:hover .l { color: var(--ns-link); }
+  html[data-shell="new"] #homePage .ns-big { font-size: 2.125rem; font-weight: 600; letter-spacing: -.02em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  html[data-shell="new"] #homePage .ns-mut { color: var(--ns-ink3); font-size: 0.78125rem; }
+  html[data-shell="new"] #homePage .ns-sk { height: 14px; border-radius: 7px; background: var(--ns-tile); margin: 14px 0; }
+
+  /* ---------- ตั้งค่า ---------- */
+  html[data-shell="new"] #settingsPage .ns-set { max-width: 760px; }
+  html[data-shell="new"] #settingsPage .ns-fg-t { font-size: 0.8125rem; font-weight: 600; color: var(--ns-ink2); margin: 20px 4px 8px; }
+  html[data-shell="new"] #settingsPage .ns-fgroup { background: var(--ns-surface); border: 1px solid var(--ns-line); border-radius: 16px; padding: 2px 16px; }
+  html[data-shell="new"] #settingsPage .ns-frow { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; width: 100%; min-height: 56px; padding: 8px 0; border-bottom: 1px solid var(--ns-line); min-width: 0; }
+  html[data-shell="new"] #settingsPage .ns-frow:last-child { border-bottom: 0; }
+  html[data-shell="new"] #settingsPage .ns-frow > .l { flex: 1 1 140px; min-width: 0; font-weight: 500; }
+  html[data-shell="new"] #settingsPage .ns-frow > .l small { display: block; font-size: 0.78125rem; font-weight: 400; color: var(--ns-ink3); overflow-wrap: anywhere; }
+  html[data-shell="new"] #settingsPage .ns-frow > .ns-ic { color: var(--ns-ink3); }
+  html[data-shell="new"] #settingsPage button.ns-frow:hover > .l { color: var(--ns-link); }
+  html[data-shell="new"] #settingsPage .ns-frow.is-bad > .l,
+  html[data-shell="new"] #settingsPage .ns-frow.is-bad > .ns-ic { color: var(--ns-bad); }
+  html[data-shell="new"] #settingsPage .ns-credit { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 14px 0; font-size: 0.8125rem; color: var(--ns-ink3); }
+  html[data-shell="new"] #settingsPage .ns-credit a { color: var(--ns-link); }
+
+  /* ---------- หน้าเข้าระบบ (ฟอร์มเดิมทุกช่อง — เปลี่ยนเฉพาะหน้าตา) ---------- */
+  html[data-shell="new"] .auth-wrap { display: grid; grid-template-columns: 1.1fr 1fr; align-items: stretch; justify-items: stretch; padding: 0; min-height: 100vh; min-height: 100dvh; background: var(--ns-surface); font-family: var(--ns-font); }
+  html[data-shell="new"] .auth-wrap::after { display: none; }
+  html[data-shell="new"] .auth-wrap > .ns-art { grid-column: 1; grid-row: 1; position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; gap: 32px; padding: 56px; color: #FFFFFF; background: var(--ns-hero); }
+  html[data-shell="new"] .ns-art .ns-ring { position: absolute; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .14); pointer-events: none; }
+  html[data-shell="new"] .ns-art .ns-ring.r1 { width: 420px; height: 420px; right: -150px; top: -150px; }
+  html[data-shell="new"] .ns-art .ns-ring.r2 { width: 640px; height: 640px; right: -260px; top: -260px; }
+  html[data-shell="new"] .ns-art .ns-ring.r3 { width: 300px; height: 300px; left: -120px; bottom: -140px; }
+  html[data-shell="new"] .ns-art .ns-ab { position: relative; display: flex; align-items: center; gap: 12px; font-size: 1.0625rem; font-weight: 600; }
+  html[data-shell="new"] .ns-art .ns-ab .brand-logo { height: 46px; }
+  html[data-shell="new"] .ns-art h2 { position: relative; margin: 0; font-size: 2.125rem; font-weight: 600; line-height: 1.25; letter-spacing: -.01em; }
+  html[data-shell="new"] .ns-art p { position: relative; margin: 10px 0 0; color: rgba(255, 255, 255, .76); font-size: 0.9375rem; }
+  html[data-shell="new"] .ns-art .ns-tags { position: relative; display: flex; flex-wrap: wrap; gap: 8px; }
+  html[data-shell="new"] .ns-art .ns-tags span { font-size: 0.78125rem; padding: 4px 12px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, .3); }
+  html[data-shell="new"] .auth-wrap > section { grid-column: 2; grid-row: 1; align-self: center; justify-self: center; }
+  html[data-shell="new"] .auth-wrap .glass-card { position: relative; z-index: 1; width: 100%; max-width: 460px; padding: 40px; background: transparent; border: 0; border-radius: 0; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; color: var(--ns-ink); }
+  html[data-shell="new"] .auth-wrap .ns-auth-h { margin: 0 0 20px; font-size: 1.625rem; font-weight: 600; letter-spacing: -.01em; color: var(--ns-ink); }
+  html[data-shell="new"] .auth-wrap #loginSection .auth-logo,
+  html[data-shell="new"] .auth-wrap #loginSection .brand-title,
+  html[data-shell="new"] .auth-wrap #loginSection [data-brand="loginLine"] { display: none; }
+  html[data-shell="new"] .auth-wrap #loginSection > .text-center { text-align: left !important; margin-bottom: 0 !important; }
+  html[data-shell="new"] .auth-wrap .brand-title,
+  html[data-shell="new"] .auth-wrap h3,
+  html[data-shell="new"] .auth-wrap h4,
+  html[data-shell="new"] .auth-wrap .form-label,
+  html[data-shell="new"] .auth-wrap .form-check-label { color: var(--ns-ink); }
+  html[data-shell="new"] .auth-wrap .text-accent,
+  html[data-shell="new"] .auth-wrap .text-gold,
+  html[data-shell="new"] .auth-wrap .link-accent,
+  html[data-shell="new"] .auth-wrap .btn-link { color: var(--ns-link) !important; }
+  html[data-shell="new"] .auth-wrap .text-secondary,
+  html[data-shell="new"] .auth-wrap .form-text,
+  html[data-shell="new"] .auth-wrap small { color: var(--ns-ink3) !important; }
+  html[data-shell="new"] .auth-wrap .form-control,
+  html[data-shell="new"] .auth-wrap .form-select,
+  html[data-shell="new"] .auth-wrap .input-group-text,
+  html[data-shell="new"] .auth-wrap .btn-toggle-pw { min-height: 46px; background-color: var(--ns-surface); border-color: var(--ns-line2); color: var(--ns-ink); }
+  html[data-shell="new"] .auth-wrap .input-group-text,
+  html[data-shell="new"] .auth-wrap .btn-toggle-pw { color: var(--ns-ink3); }
+  html[data-shell="new"] .auth-wrap .form-control::placeholder { color: var(--ns-ink3); }
+  html[data-shell="new"] .auth-wrap .form-control:focus,
+  html[data-shell="new"] .auth-wrap .form-select:focus { background-color: var(--ns-surface); border-color: var(--ns-pri); box-shadow: 0 0 0 3px var(--ns-pri-soft); color: var(--ns-ink); }
+  html[data-shell="new"] .auth-wrap .form-select option { color: #16202E; }
+  html[data-shell="new"] .auth-wrap .btn-accent { min-height: 48px; border-radius: 999px; color: var(--ns-pri-ink); background: var(--ns-pri); border-color: var(--ns-pri); }
+  html[data-shell="new"] .auth-wrap .btn-accent:hover,
+  html[data-shell="new"] .auth-wrap .btn-accent:focus { color: var(--ns-pri-ink); background: var(--ns-pri); border-color: var(--ns-pri); opacity: .92; }
+  html[data-shell="new"] .auth-wrap .btn-outline-secondary,
+  html[data-shell="new"] .auth-wrap .btn-outline-light { background: var(--ns-surface); color: var(--ns-ink); border-color: var(--ns-line2); border-radius: 999px; }
+  html[data-shell="new"] .auth-wrap .border-top { border-color: var(--ns-line) !important; }
+  html[data-shell="new"] .auth-wrap .dev-credit,
+  html[data-shell="new"] .auth-wrap .dev-credit span { color: var(--ns-ink3); }
+  html[data-shell="new"] .auth-wrap .dev-credit a { color: var(--ns-link); }
+  /* สมัครใช้งาน: ฟอร์มกว้าง ใช้เต็มจอ ไม่มีภาพด้านซ้าย */
+  html[data-shell="new"][data-ns-auth="registerSection"] .auth-wrap { grid-template-columns: minmax(0, 1fr); background: var(--ns-bg); padding: 24px 16px; }
+  html[data-shell="new"][data-ns-auth="registerSection"] .auth-wrap > .ns-art { display: none; }
+  html[data-shell="new"][data-ns-auth="registerSection"] .auth-wrap > section { grid-column: 1; }
+  html[data-shell="new"][data-ns-auth="registerSection"] .auth-wrap .glass-card { max-width: 820px; padding: 28px; background: var(--ns-surface); border: 1px solid var(--ns-line); border-radius: 22px; }
+
+  @media (min-width: 1200px) and (max-width: 1499.98px) {
+    html[data-shell="new"] #appShell:not(.guide-off) .ns-pg .ns-split { grid-template-columns: minmax(0, 1fr); }
+  }
+
+  /* =====================================================================
+     iPad (768–1199.98): กรอบกรมท่า + รางไอคอน + แผ่นเนื้อหา · เมนูข้างเป็นลิ้นชัก
+     ===================================================================== */
+  @media (max-width: 1199.98px) {
+    html[data-shell="new"] #nsSide { position: fixed; left: 0; top: 0; bottom: 0; width: min(300px, 86vw); height: auto; z-index: 1035; transform: translateX(-105%); transition: transform .2s ease; box-shadow: 10px 0 34px rgba(0, 0, 0, .3); }
+    html[data-shell="new"][data-ns-drawer="1"] #nsSide { transform: none; }
+    html[data-shell="new"][data-ns-drawer="1"] #nsBackdrop { display: block; position: fixed; inset: 0; z-index: 1032; background: rgba(6, 12, 24, .48); }
+    html[data-shell="new"] #nsSide .ns-si,
+    html[data-shell="new"] #nsSide .ns-ci,
+    html[data-shell="new"] #nsSide .ns-cback { min-height: 44px; }
+    html[data-shell="new"] body { background: var(--ns-nav); }
+    html[data-shell="new"] .shell-body { background: var(--neu-bg); }
+    html[data-shell="new"] #nsTop { background: var(--ns-nav); color: #FFFFFF; -webkit-backdrop-filter: none; backdrop-filter: none; }
+    html[data-shell="new"] #nsTop .crumb { color: rgba(255, 255, 255, .72); }
+    html[data-shell="new"] #nsTop button.crumb:hover { background: rgba(255, 255, 255, .10); color: #FFFFFF; }
+    html[data-shell="new"] #nsTop .crumb.is-current { color: #FFFFFF; font-size: 1rem; }
+    html[data-shell="new"] #nsTop .crumb-sep { color: rgba(255, 255, 255, .5); }
+    html[data-shell="new"] #nsTop .ns-ib { width: 44px; height: 44px; background: rgba(255, 255, 255, .12); border-color: rgba(255, 255, 255, .20); color: #FFFFFF; }
+    html[data-shell="new"] #nsTop .ns-srch { min-width: 0; width: 44px; height: 44px; padding: 0; justify-content: center; border: 1px solid rgba(255, 255, 255, .20); background: rgba(255, 255, 255, .12); color: #FFFFFF; }
+    html[data-shell="new"] #nsTop .ns-srch > span,
+    html[data-shell="new"] #nsTop .ns-srch kbd { display: none; }
+    html[data-shell="new"] #nsTop .ns-srch .ns-ic { width: 20px; height: 20px; }
+    html[data-shell="new"] #nsTop .ns-avb { display: grid; width: 44px; height: 44px; }
+    html[data-shell="new"] #nsTop :where(button):focus-visible { outline-color: var(--ns-acc); }
+  }
+  @media (min-width: 768px) and (max-width: 1199.98px) {
+    html[data-shell="new"] { --top-h: 70px; }
+    html[data-shell="new"] #appShell { grid-template-columns: var(--ns-rail-w) minmax(0, 1fr); }
+    html[data-shell="new"] .shell-body { margin: 0 14px 14px 0; border-radius: 26px; }
+    html[data-shell="new"] .shell-center { padding: 22px 22px 48px; }
+    html[data-shell="new"] #nsRail { display: flex; flex-direction: column; align-items: center; gap: 10px; position: sticky; top: 0; height: 100vh; height: 100dvh; padding: 13px 0 16px; overflow-y: auto; scrollbar-width: none; z-index: 1030; color: rgba(255, 255, 255, .76); font: 400 0.75rem/1.3 var(--ns-font); -webkit-font-smoothing: antialiased; }
+    html[data-shell="new"] #nsRail .ns-rlogo { width: 52px; height: 44px; display: grid; place-items: center; margin-bottom: 4px; }
+    html[data-shell="new"] #nsRail .ns-rlogo .brand-logo { height: 36px; }
+    html[data-shell="new"] #nsRail .ns-ri { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 100%; padding: 2px 0; }
+    html[data-shell="new"] #nsRail .ns-rc { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; }
+    html[data-shell="new"] #nsRail .ns-ri:hover .ns-rc { background: rgba(255, 255, 255, .10); }
+    html[data-shell="new"] #nsRail .ns-ri.is-on { color: #FFFFFF; font-weight: 600; }
+    html[data-shell="new"] #nsRail .ns-ri.is-on .ns-rc { background: var(--ns-acc); color: var(--ns-acc-ink); }
+    html[data-shell="new"] #nsRail .ns-rgrow { flex: 1; min-height: 8px; }
+    html[data-shell="new"] #nsRail .ns-rc.ol { background: rgba(255, 255, 255, .12); color: #FFFFFF; position: relative; }
+    html[data-shell="new"] #nsRail .ns-rc.ol .ns-dot { position: absolute; top: -3px; right: -5px; }
+    html[data-shell="new"] #nsTop { padding: 0 16px 0 6px; }
+    html[data-shell="new"] #nsTop .ns-grow { display: none; }
+    html[data-shell="new"] #nsCrumbHost { flex: 0 1 auto; max-width: 34%; }
+    html[data-shell="new"] #nsTop .crumbs > :not(:last-child) { display: none; }
+    html[data-shell="new"] #nsSubT { display: flex; flex: 1; gap: 26px; min-width: 0; overflow-x: auto; scrollbar-width: none; white-space: nowrap; font-size: 0.9375rem; }
+    html[data-shell="new"] #nsSubT > :first-child { margin-left: auto; }
+    html[data-shell="new"] #nsSubT > :last-child { margin-right: auto; }
+    html[data-shell="new"] #nsSubT .ns-tt { display: inline-flex; align-items: center; min-height: 44px; padding: 0 2px; color: rgba(255, 255, 255, .72); border-bottom: 2px solid transparent; flex: none; }
+    html[data-shell="new"] #nsSubT .ns-tt:hover { color: #FFFFFF; }
+    html[data-shell="new"] #nsSubT .ns-tt.is-on { color: #FFFFFF; font-weight: 600; border-color: var(--ns-acc); }
+    /* ในคดี: แทนแท็บด้วยเส้นทางเต็ม + ปุ่มเมนูคดี */
+    html[data-shell="new"][data-ns-incase="1"] #nsSubT { visibility: hidden; flex: 1 1 0; }
+    html[data-shell="new"][data-ns-incase="1"] #nsCrumbHost { flex: 0 1 auto; max-width: 62%; }
+    html[data-shell="new"][data-ns-incase="1"] #nsTop .crumbs > :not(:last-child) { display: revert; }
+    html[data-shell="new"][data-ns-incase="1"] #nsTop .crumbs > :nth-child(-n+2) { display: none; }
+    html[data-shell="new"][data-ns-incase="1"] #nsTop .ns-cm { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; margin-left: 4px; border-radius: 999px; background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .20); color: #FFFFFF; font-size: 0.8125rem; font-weight: 600; white-space: nowrap; flex: none; }
+    html[data-shell="new"] .ns-pg .ns-split { grid-template-columns: minmax(0, 1fr) 300px; }
+    html[data-shell="new"] .auth-wrap > .ns-art { padding: 44px; }
+  }
+  @media (min-width: 768px) and (max-width: 1023.98px) {
+    /* iPad แนวตั้ง: แท็บย่อย (สูงสุด 4) ต้องเห็นครบ — ชื่อหน้าซ้ำกับแท็บที่เลือกอยู่และหัวเรื่องของหน้า จึงไม่แสดงซ้ำ */
+    html[data-shell="new"][data-ns-subs="1"] #nsCrumbHost { display: none; }
+  }
+  @media (min-width: 768px) and (max-width: 899.98px) {
+    /* ที่ไม่พอสำหรับ 5 ปุ่ม + แท็บ 4 อัน: สลับธีมอยู่ใน ตั้งค่า › ธีม (เหมือนมือถือ) */
+    html[data-shell="new"] #nsTop .ns-th { display: none; }
+  }
+  @media (min-width: 768px) and (max-width: 991.98px) {
+    html[data-shell="new"] .ns-pg .ns-split { grid-template-columns: minmax(0, 1fr); }
+    html[data-shell="new"] #homePage .ns-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    html[data-shell="new"] .ns-art h2 { font-size: 1.75rem; }
+  }
+
+  /* =====================================================================
+     มือถือ (≤767.98): หัวกรมท่า + แผ่นเนื้อหามุมโค้ง + แถบล่าง 5 เมนู · ในคดีใช้แถบล่างเดิมของคดี
+     ===================================================================== */
+  @media (max-width: 767.98px) {
+    html[data-shell="new"] { --top-h: 56px; }
+    html[data-shell="new"] #appShell { grid-template-columns: minmax(0, 1fr); }
+    html[data-shell="new"] .shell-body { border-radius: 22px 22px 0 0; }
+    html[data-shell="new"] .shell-center { padding: 16px 16px calc(96px + env(safe-area-inset-bottom)); }
+    html[data-shell="new"] #nsTop { padding: 0 8px 0 12px; gap: 6px; }
+    html[data-shell="new"] #nsTop .ns-mlogo { display: block; height: 30px; flex: none; }
+    html[data-shell="new"][data-ns-inner="1"] #nsTop .ns-mlogo { display: none; }
+    html[data-shell="new"][data-ns-inner="1"] #nsTop .ns-back { display: grid; background: transparent; border-color: transparent; }
+    html[data-shell="new"] #nsTop .ns-th,
+    html[data-shell="new"] #nsTop .ns-rl { display: none; }
+    html[data-shell="new"] #nsMenu .ns-mi.ns-ph { display: flex; }
+    html[data-shell="new"] #nsTop .ns-ib,
+    html[data-shell="new"] #nsTop .ns-srch { background: transparent; border-color: transparent; }
+    html[data-shell="new"] #nsCrumbHost { flex: 1 1 auto; }
+    html[data-shell="new"] #nsTop .ns-grow { display: none; }
+    html[data-shell="new"] #nsTop .crumbs > :not(:last-child) { display: none; }
+    html[data-shell="new"] #nsTop .crumb { max-width: 100%; font-size: 1rem; }
+    html[data-shell="new"][data-ns-subs="1"] #nsSub { display: flex; gap: 6px; padding: 0 12px 8px; overflow-x: auto; scrollbar-width: none; font: 500 0.8125rem/1 var(--ns-font); -webkit-font-smoothing: antialiased; }
+    html[data-shell="new"] #nsSub .ns-chip { display: inline-flex; align-items: center; min-height: 44px; flex: none; }
+    html[data-shell="new"] #nsSub .ns-chip > span { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px; border-radius: 999px; background: rgba(255, 255, 255, .12); color: #FFFFFF; white-space: nowrap; }
+    html[data-shell="new"] #nsSub .ns-chip.is-on > span { background: var(--ns-acc); color: var(--ns-acc-ink); font-weight: 600; }
+    html[data-shell="new"] #nsSub .sb-count { all: unset; font-size: 0.75rem; opacity: .8; font-variant-numeric: tabular-nums; }
+    html[data-shell="new"] #nsSub .sb-count:empty { display: none; }
+    html[data-shell="new"] #nsTab { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 1024; padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); background: var(--ns-surface); border-top: 1px solid var(--ns-line); font: 400 0.75rem/1.2 var(--ns-font); -webkit-font-smoothing: antialiased; }
+    html[data-shell="new"] #nsTab .ns-tb { flex: 1; min-width: 0; min-height: 54px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--ns-ink3); }
+    html[data-shell="new"] #nsTab .ns-tbi { width: 54px; height: 30px; border-radius: 999px; display: grid; place-items: center; }
+    html[data-shell="new"] #nsTab .ns-tb.is-on { color: var(--ns-ink); font-weight: 600; }
+    html[data-shell="new"] #nsTab .ns-tb.is-on .ns-tbi { background: var(--ns-pri); color: var(--ns-pri-ink); }
+    html[data-shell="new"][data-ns-incase="1"] #nsTab { display: none; }
+    html[data-shell="new"][data-ns-incase="1"] #mDock { display: flex; }
+    html[data-shell="new"] .ns-pg .ns-split { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+    html[data-shell="new"] .ns-pg .ns-card { padding: 16px; }
+    html[data-shell="new"] .ns-pg .ns-ph h1 { font-size: 1.375rem; }
+    html[data-shell="new"] .ns-pg .ns-seg { display: flex; }
+    html[data-shell="new"] .ns-pg .ns-seg > button { flex: 1; min-height: 44px; padding: 0 10px; }
+    html[data-shell="new"] .ns-pg .ns-lk { min-height: 44px; }
+    html[data-shell="new"] .ns-pg .ns-btn,
+    html[data-shell="new"] .ns-pg .ns-btn.sm { min-height: 44px; }
+    /* หน้าแรก: กล่องทักทายเต็มขอบต่อจากหัวกรมท่า แล้วแผ่นเนื้อหาซ้อนขึ้นมา */
+    html[data-shell="new"] #homePage { margin: -16px -16px 0; }
+    html[data-shell="new"] #homePage .ns-hero { border-radius: 0; padding: 6px 18px 46px; background: radial-gradient(90% 130% at 100% 0, rgba(255, 212, 3, .20), transparent 55%), linear-gradient(180deg, var(--ns-nav), #0B3D7A 170%); }
+    html[data-shell="new"] #homePage .ns-hero h1 { font-size: 1.5rem; }
+    html[data-shell="new"] #homePage .ns-hero-acts { display: none; }
+    html[data-shell="new"] #homePage .ns-hbody { position: relative; margin-top: -26px; padding: 16px 16px 0; gap: 12px; border-radius: 26px 26px 0 0; background: var(--neu-bg); }
+    html[data-shell="new"] #homePage .ns-qa { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+    html[data-shell="new"] #homePage .ns-qa > button { display: flex; flex-direction: column; align-items: center; gap: 6px; min-height: 44px; font-size: 0.75rem; line-height: 1.25; color: var(--ns-ink2); text-align: center; }
+    html[data-shell="new"] #homePage .ns-qa .ns-lic { width: 54px; height: 54px; border-radius: 18px; }
+    html[data-shell="new"] #homePage .ns-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    html[data-shell="new"] #homePage .ns-kpi { padding: 14px; }
+    html[data-shell="new"] #homePage .ns-kv { font-size: 1.5rem; }
+    html[data-shell="new"] #homePage .ns-crow { grid-template-columns: minmax(0, 1fr) auto; }
+    html[data-shell="new"] #homePage .ns-crow .pc { grid-column: 1 / -1; grid-row: 2; }
+    /* เข้าระบบ: ภาพอยู่บน ฟอร์มเป็นแผ่นซ้อน */
+    html[data-shell="new"] .auth-wrap { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; background: var(--ns-nav); }
+    html[data-shell="new"] .auth-wrap > .ns-art { padding: 36px 22px 56px; gap: 20px; }
+    html[data-shell="new"] .ns-art h2 { font-size: 1.625rem; }
+    html[data-shell="new"] .ns-art .ns-tags { display: none; }
+    html[data-shell="new"] .auth-wrap > section { grid-column: 1; grid-row: 2; align-self: stretch; margin-top: -26px; }
+    html[data-shell="new"] .auth-wrap .glass-card { max-width: none; padding: 24px 20px 30px; background: var(--ns-surface); border-radius: 26px 26px 0 0; }
+    html[data-shell="new"][data-ns-auth="registerSection"] .auth-wrap { grid-template-rows: auto; padding: 0; }
+    html[data-shell="new"][data-ns-auth="registerSection"] .auth-wrap > section { grid-row: 1; margin-top: 0; }
+    html[data-shell="new"][data-ns-auth="registerSection"] .auth-wrap .glass-card { border: 0; border-radius: 0; padding: 24px 16px 30px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html[data-shell="new"] #nsSide { transition: none; }
+  }
+
+  /* ---------- พิมพ์: ไม่มีโครงใหม่ติดไปในกระดาษ ---------- */
+  @media print {
+    html[data-shell="new"] #nsSide,
+    html[data-shell="new"] #nsRail,
+    html[data-shell="new"] #nsTop,
+    html[data-shell="new"] #nsSub,
+    html[data-shell="new"] #nsTab,
+    html[data-shell="new"] #nsBackdrop,
+    html[data-shell="new"] #nsMenu { display: none !important; }
+    html[data-shell="new"] #appShell { display: block; }
+    html[data-shell="new"] body { background: #FFFFFF; }
+    html[data-shell="new"] .shell-body { margin: 0; border-radius: 0; background: none; }
+  }
+</style>

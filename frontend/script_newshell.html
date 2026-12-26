@@ -1,0 +1,1022 @@
+<script>
+  /* =====================================================================
+     รอบ 78 เฟส 1 — โครงหน้าใหม่: เมนู 5 หมวด · แถบบน · ราง iPad · แถบล่างมือถือ · หน้าตั้งค่า · ภาพหน้าเข้าระบบ
+     หลักการ: วางทับของเดิม ไม่แก้ไฟล์เดิม — เมนู/แถบเดิมยังอยู่ใน DOM (ซ่อนด้วย CSS ของ newshell_css)
+              ฟังก์ชันเดิมถูก "ห่อ" (เรียกของเดิมก่อนเสมอ) · UiPrefs.shell = 'old' → กลับหน้าตาเดิมทั้งหมด
+              ไฟล์นี้ต้องอยู่ท้าย body ต่อจาก script_cmdk · ชื่อใหม่ทุกตัวขึ้นต้น Ns / ns
+     ===================================================================== */
+  const NsIcons = {
+    home: '<path d="M3.5 10.5 12 3.5l8.5 7V19a1.5 1.5 0 0 1-1.5 1.5h-4.5v-6h-5v6H5A1.5 1.5 0 0 1 3.5 19z"/>',
+    folder: '<path d="M3 6.5a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    tasks: '<path d="m4 6 1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17M11.5 6H20M11.5 12H20M11.5 18H20"/>',
+    filetext: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>',
+    users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c1-3.5 3.5-5 6.5-5s5.5 1.5 6.5 5M16 4.7a3.5 3.5 0 0 1 0 6.6M18 15.3c1.8.7 3 2.2 3.5 4.7"/>',
+    user: '<circle cx="12" cy="8" r="4"/><path d="M4 20.5c1.4-3.6 4.4-5.2 8-5.2s6.6 1.6 8 5.2"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/>',
+    gear: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3 7 7M17 17l1.7 1.7M5.3 18.7 7 17M17 7l1.7-1.7"/>',
+    moon: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4 6.5 6.5 0 0 0 20 14.5z"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    chevr: '<path d="m9 6 6 6-6 6"/>',
+    chevl: '<path d="m15 6-6 6 6 6"/>',
+    back: '<path d="M19 12H5m6-6-6 6 6 6"/>',
+    menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+    help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 16.8v.2"/>',
+    logout: '<path d="M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3M15 8l4 4-4 4M19 12H9"/>',
+    mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>',
+    alert: '<path d="M12 3.5 2.5 20h19zM12 10v4.5M12 17.3v.2"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
+    check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+    building: '<rect x="5" y="3" width="14" height="18" rx="1.5"/><path d="M9 7h2M13 7h2M9 11h2M13 11h2M9 15h2M13 15h2M10 21v-3h4v3"/>',
+    chart: '<path d="M5 20V11M11 20V4M17 20v-7M3 20h18"/>',
+    refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',
+    key: '<circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8.7-8.7M16 7l3 3M13.5 9.5l2 2"/>',
+    layout: '<rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M9 4v16M9 10h11.5"/>'
+  };
+
+  /* เมนูหลัก 5 หมวด (ตรงกับ _plan/round78-plan.md) — go = [ชื่อฟังก์ชันเดิม, ...ค่า] · ส่วนที่ยังไม่ถึงเฟสไม่ใส่
+     kw = คำค้นใน Ctrl K · admin: true = เห็นเฉพาะผู้ดูแล · count = หมวดคดีที่นับ (ใช้ renderSbCaseCounts ของเดิม) */
+  const NsShell = {
+    ready: false,
+    hint: '',          // 'team' = งาน › ทั้งหน่วย · 'settings' = เปิดหน้าจากตั้งค่า
+    lastKey: '',
+    landedFor: '',
+    menuFrom: null,
+    nodes: [],
+    NAV: [
+      { k: 'home', t: 'หน้าแรก', ic: 'home', fa: 'fa-house', kw: 'home เริ่มต้น สรุป', go: ['showPage', 'home'] },
+      { k: 'cases', t: 'คดี', ic: 'folder', fa: 'fa-folder-open', kw: 'case', go: ['showCaseCat', ''], sub: [
+        { k: 'all', t: 'ทั้งหมด', kw: 'คดีทั้งหมด รายการคดี', go: ['showCaseCat', ''], count: '' },
+        { k: 'general', t: 'อาญาทั่วไป', kw: 'คดีอาญาทั่วไป ฉ้อโกง ร้องทุกข์', go: ['showCaseCat', 'general'], count: 'general' },
+        { k: 'gambling', t: 'เว็บพนัน', kw: 'คดีเว็บพนัน พนันออนไลน์', go: ['showCaseCat', 'gambling'], count: 'gambling' },
+        { k: 'nominee', t: 'นอมินี', kw: 'คดีนอมินี นิติบุคคล บริษัท ต่างด้าว', go: ['showPage', 'companies'], count: 'nominee' }
+      ] },
+      { k: 'tasks', t: 'งาน', ic: 'tasks', fa: 'fa-list-check', kw: 'task', go: ['showPage', 'dashboard'], sub: [
+        { k: 'mine', t: 'ของฉัน', kw: 'งานของฉัน งานค้าง', go: ['showPage', 'dashboard'] },
+        { k: 'team', t: 'ทีม', kw: 'งานทั้งหน่วย ติดตามงาน', go: ['nsGoTeam'], admin: true }
+      ] },
+      { k: 'docs', t: 'เอกสาร', ic: 'filetext', fa: 'fa-file-pen', kw: 'document', go: ['showPage', 'convert'], sub: [
+        { k: 'create', t: 'สร้าง / แปลง', kw: 'สร้างเอกสาร แปลงเอกสาร หนังสือ บันทึกข้อความ', go: ['showPage', 'convert'] },
+        { k: 'endorse', t: 'เกษียนหนังสือ', kw: 'เกษียน', go: ['showPage', 'endorse'] },
+        { k: 'forms', t: 'แบบฟอร์ม', kw: 'แบบฟอร์มเอกสาร ส.56', go: ['showPage', 'forms'] },
+        { k: 'interview', t: 'สอบปากคำ', kw: 'คำให้การ บันทึกเสียง', go: ['showPage', 'interview'] }
+      ] },
+      { k: 'hr', t: 'กำลังพล', ic: 'users', fa: 'fa-people-group', kw: 'กองของฉัน หน่วย', go: ['showPage', 'unit'], sub: [
+        { k: 'unit', t: 'กองของฉัน', kw: 'หน่วย', go: ['showPage', 'unit'] }
+      ] }
+    ],
+    ADMIN: [
+      { k: 'users', t: 'ผู้ใช้', ic: 'users', go: ['showPage', 'users'], admin: true },
+      { k: 'unit', t: 'กอง / หน่วย', ic: 'building', go: ['showPage', 'unit'] }
+    ]
+  };
+
+  /* ================= โหมดหน้าตา ================= */
+  function nsMode() {
+    return typeof UiPrefs !== 'undefined' && UiPrefs && UiPrefs.shell === 'old' ? 'old' : 'new';
+  }
+
+  function nsOn() {
+    return NsShell.ready && nsMode() === 'new';
+  }
+
+  function nsAppShown() {
+    const app = document.getElementById('appContainer');
+    return !!app && !app.classList.contains('d-none');
+  }
+
+  function nsHasHome() {
+    return typeof loadNsHome === 'function' && !!document.getElementById('homePage');
+  }
+
+  function nsSetMode(mode) {
+    const was = nsMode();
+    UiPrefs.shell = mode === 'old' ? 'old' : 'new';
+    if (nsMode() !== was && UiPrefs.ns1) nsGuideSwap();
+    // เคยถอยกลับเพราะโครงใหม่มีปัญหา แล้วผู้ใช้เลือกหน้าตาใหม่อีกครั้ง = ลองใหม่
+    if (nsMode() === 'new' && NsShell.failed) { NsShell.failed = false; NsShell.ready = true; }
+    saveUiPrefs();
+    nsApplyMode();
+    if (!nsAppShown()) return;
+    // ไม่โหลดหน้าที่เปิดอยู่ใหม่ (งานที่พิมพ์ค้างไว้ต้องอยู่ครบ) — วาดเฉพาะเมนูและเส้นทาง · หน้าแรก/ตั้งค่ามีเฉพาะในโครงใหม่
+    const page = AppNav.page;
+    if (!nsOn() && (page === 'home' || page === 'settings')) return showPage('cases');
+    renderShellNav();
+  }
+
+  // แถบคำแนะนำ: สองหน้าตาจำแยกกัน — UiPrefs.guide = ของหน้าตาที่ใช้อยู่ (ของเดิมอ่าน/เขียนค่านี้) · UiPrefs.nsGuideAlt = ของอีกหน้าตา
+  function nsGuideSwap() {
+    const mine = UiPrefs.guide;
+    if (UiPrefs.nsGuideAlt === undefined) delete UiPrefs.guide; else UiPrefs.guide = UiPrefs.nsGuideAlt;
+    if (mine === undefined) delete UiPrefs.nsGuideAlt; else UiPrefs.nsGuideAlt = mine;
+    const shell = document.getElementById('appShell');
+    if (shell) shell.classList.toggle('guide-off', UiPrefs.guide === 'off');
+  }
+
+  /* ================= กันพัง: โครงใหม่มีปัญหาระหว่างใช้งาน → กลับหน้าตาเดิมทันที (ไม่บันทึก — เปิดหน้าใหม่แล้วระบบลองอีกครั้งเอง) ================= */
+  function nsFail(where, error) {
+    if (!NsShell.ready) return;
+    NsShell.ready = false;
+    NsShell.failed = true;
+    try { nsApplyMode(); } catch (e) {
+      try { document.documentElement.removeAttribute('data-shell'); NsShell.nodes.forEach(n => { n.hidden = true; }); } catch (e2) { /* ไม่มีหน้า */ }
+    }
+    try { console.warn('newshell: ใช้หน้าตาเดิม (' + where + ')', error); } catch (e) { /* ไม่มี console */ }
+    try {
+      if (!nsAppShown() || typeof AppNav === 'undefined') return;
+      if (AppNav.page === 'home' || AppNav.page === 'settings') showPage('cases');      // สองหน้านี้มีเฉพาะในโครงใหม่
+      else if (typeof renderCrumbs === 'function') renderCrumbs();                      // เส้นทางกลับเป็นแบบเดิม
+    } catch (e) { /* ของเดิมแจ้งเอง */ }
+  }
+
+  function nsSafe(where, fn) {
+    try { return fn(); } catch (error) { nsFail(where, error); }
+  }
+
+  function nsApplyMode() {
+    const root = document.documentElement;
+    const on = nsOn();
+    if (on) {
+      root.dataset.shell = 'new';
+      root.dataset.nsSide = UiPrefs.nsSide === 'light' ? 'light' : 'navy';
+      root.dataset.nsFont = UiPrefs.nsFont === 'noto' || UiPrefs.nsFont === 'sarabun' ? UiPrefs.nsFont : 'plex';
+    } else {
+      nsMenu(false);
+      if (root.dataset.nsDrawer === '1') document.body.classList.remove('sb-lock');
+      ['data-shell', 'data-ns-drawer', 'data-ns-incase', 'data-ns-inner', 'data-ns-subs'].forEach(a => root.removeAttribute(a));
+    }
+    document.querySelectorAll('[data-ns-only]').forEach(n => { n.hidden = !on; });
+    const side = document.getElementById('nsSide');
+    if (side) side.inert = on && window.matchMedia('(max-width: 1199.98px)').matches;
+    // เส้นทาง (crumbs) เป็น node เดิมตัวเดียว: ย้ายไปอยู่แถบบนใหม่ / ย้ายกลับแถบเดิม
+    const crumbs = document.getElementById('crumbs');
+    const host = document.getElementById('nsCrumbHost');
+    const oldSlot = document.querySelector('.topbar .tb-menu');
+    if (crumbs && host && on) host.append(crumbs);
+    else if (crumbs && oldSlot && crumbs.parentNode !== oldSlot.parentNode) oldSlot.after(crumbs);
+    const shell = document.getElementById('appShell');
+    if (on && shell) {
+      if (shell.classList.contains('sb-open')) document.body.classList.remove('sb-lock');
+      shell.classList.remove('sb-open');
+      // หน้าตาใหม่ครั้งแรก: ปิดแถบคำแนะนำไว้ก่อน (กดปุ่ม ? ที่แถบบนเพื่อเปิด) — ทำครั้งเดียว ผู้ใช้เปิดเองได้และระบบจำไว้
+      if (!UiPrefs.ns1) {
+        UiPrefs.ns1 = 1;
+        if (UiPrefs.guide !== undefined) UiPrefs.nsGuideAlt = UiPrefs.guide;       // ค่าของหน้าตาเดิม: เก็บไว้คืนให้ตอนสลับกลับ
+        UiPrefs.guide = 'off';
+        shell.classList.add('guide-off');
+        saveUiPrefs();
+      }
+    }
+  }
+
+  /* ================= เมนู: อยู่ตรงไหน · ไปที่ไหน ================= */
+  // s = { page, caseCat, detailCat, hint } → { main, sub } (main ว่าง = หน้าที่ไม่รู้จัก)
+  function nsWhere(s) {
+    const p = (s && s.page) || '';
+    const cat = k => (k === 'general' || k === 'gambling' || k === 'nominee' ? k : 'all');
+    if (p === 'home') return { main: 'home', sub: '' };
+    if (p === 'cases' || p === 'caseForm' || p === 'intake') return { main: 'cases', sub: cat(s.caseCat) };
+    if (p === 'caseDetail') return { main: 'cases', sub: cat(s.detailCat) };
+    if (p === 'companies' || p === 'company') return { main: 'cases', sub: 'nominee' };
+    if (p === 'dashboard') return { main: 'tasks', sub: s.hint === 'team' && s.admin ? 'team' : 'mine' };
+    if (p === 'convert') return { main: 'docs', sub: 'create' };
+    if (p === 'endorse') return { main: 'docs', sub: 'endorse' };
+    if (p === 'forms' || p === 'formEdit') return { main: 'docs', sub: 'forms' };
+    if (p === 'interview') return { main: 'docs', sub: 'interview' };
+    if (p === 'unit') return s.hint === 'settings' ? { main: 'settings', sub: 'unit' } : { main: 'hr', sub: 'unit' };
+    if (p === 'users') return { main: 'settings', sub: 'users' };
+    if (p === 'settings') return { main: 'settings', sub: '' };
+    return { main: '', sub: '' };
+  }
+
+  function nsWhereNow() {
+    const page = typeof AppNav !== 'undefined' ? AppNav.page : '';
+    let detailCat = '';
+    if (page === 'caseDetail' && typeof Cases !== 'undefined' && typeof caseCat === 'function') {
+      const d = Cases.detail && Cases.detail.caseData && Cases.detail.caseData.caseId === AppNav.caseId
+        ? Cases.detail.caseData : (Cases.list || []).find(c => c.caseId === AppNav.caseId);
+      if (d) detailCat = caseCat(d);
+    }
+    return nsWhere({ page: page, caseCat: (typeof Shell !== 'undefined' && Shell.caseCat) || '', detailCat: detailCat, hint: NsShell.hint, admin: nsUser().admin });
+  }
+
+  // สำเนาเมนูตามสิทธิ์ (ไม่แก้ NsShell.NAV)
+  function nsNavFor(isAdmin) {
+    return JSON.parse(JSON.stringify(NsShell.NAV)).map(m => {
+      if (m.sub) m.sub = m.sub.filter(s => !s.admin || isAdmin);
+      return m;
+    });
+  }
+
+  function nsUser() {
+    const u = typeof currentUser !== 'undefined' && currentUser ? currentUser : null;
+    if (!u) return { name: '', role: '', admin: false, uname: '' };
+    return {
+      name: u.callName || u.displayName || u.username || '',
+      role: u.isAdmin ? 'ผู้ดูแลระบบ' : ((u.departments || []).join(', ') || u.role || ''),
+      admin: !!u.isAdmin,
+      uname: u.username || u.displayName || ''
+    };
+  }
+
+  // อักษรย่อในวงกลม: ตัดยศ/คำนำหน้า แล้วเอา 2 ตัวแรกของชื่อ
+  function nsInitials(name) {
+    const full = String(name || '').trim();
+    let s = full.replace(/^ว่าที่\s*/, '').replace(/^(?:[ก-ฮ]{1,3}\.\s?){2,}/, '').replace(/^หญิง\s*/, '');
+    s = s.replace(/^(?:นางสาว|นาง|นาย|ดร\.)\s*/, '').trim();
+    if (!s) s = full.split(/\s+/).pop() || '';
+    return s.slice(0, 2);
+  }
+
+  function nsRun(go, hint) {
+    nsDrawer(false);
+    nsMenu(false);
+    if (typeof closeAllPanels === 'function' && typeof Panels !== 'undefined' && Panels.stack.length) closeAllPanels();
+    NsShell.hint = hint || '';
+    const fn = go && window[go[0]];
+    if (typeof fn === 'function') fn.apply(null, go.slice(1));
+  }
+
+  function nsGo(main, sub) {
+    if (main === 'settings') return nsRun(['showPage', 'settings']);
+    const m = NsShell.NAV.find(x => x.k === main);
+    if (!m) return;
+    const s = sub ? (m.sub || []).find(x => x.k === sub) : null;
+    nsRun((s || m).go);
+  }
+
+  // งาน › ทีม = หน้างานเดิม เลื่อนไปที่ส่วน "ติดตามทั้งหน่วย" (เฉพาะผู้ดูแล)
+  function nsGoTeam() {
+    if (!nsUser().admin) { NsShell.hint = ''; return showPage('dashboard'); }
+    NsShell.hint = 'team';
+    showPage('dashboard');
+    let tries = 0;
+    const jump = () => {
+      const box = document.getElementById('adminMonitor');
+      if (AppNav.page !== 'dashboard' || NsShell.hint !== 'team') return;
+      if (box && !box.classList.contains('d-none') && box.offsetHeight) {
+        const top = box.getBoundingClientRect().top + window.scrollY - (parseInt(getComputedStyle(document.documentElement).getPropertyValue('--top-h'), 10) || 64) - 12;
+        return window.scrollTo(0, Math.max(0, top));
+      }
+      if (++tries < 40) setTimeout(jump, 150);
+    };
+    setTimeout(jump, 60);
+  }
+
+  function nsPending() {
+    const b = document.getElementById('pendingUserBadge');
+    let n = b && !b.classList.contains('d-none') ? parseInt(b.textContent, 10) || 0 : 0;
+    if (!n && typeof NsHome !== 'undefined' && NsHome.dash && NsHome.dash.admin) n = Number(NsHome.dash.admin.pendingRegistrations) || 0;
+    return n;
+  }
+
+  /* ================= ตัวช่วยสร้าง node ================= */
+  function nsEl(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = text;
+    return n;
+  }
+
+  function nsBtn(cls, onClick, label) {
+    const b = nsEl('button', cls);
+    b.type = 'button';
+    if (label) { b.setAttribute('aria-label', label); b.title = label; }
+    if (onClick) b.addEventListener('click', onClick);
+    return b;
+  }
+
+  function nsIcon(name, cls) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('class', 'ns-ic' + (cls ? ' ' + cls : ''));
+    svg.setAttribute('aria-hidden', 'true');
+    svg.innerHTML = NsIcons[name] || '';
+    return svg;
+  }
+
+  // เปลี่ยนลูกทั้งชุดโดยคงตำแหน่งโฟกัสแป้นพิมพ์ (ปุ่มที่ data-nk เดียวกัน)
+  function nsSwap(box, kids) {
+    const act = document.activeElement;
+    const key = act && act.dataset && box.contains(act) ? act.dataset.nk : '';
+    box.replaceChildren(...kids);
+    if (!key) return;
+    const again = Array.from(box.querySelectorAll('[data-nk]')).find(n => n.dataset.nk === key);
+    if (again) again.focus({ preventScroll: true });
+  }
+
+  /* ================= วาดเมนู ================= */
+  function nsRender() {
+    if (!nsOn() || typeof AppNav === 'undefined') return;
+    nsSafe('เมนู', nsRenderAll);
+  }
+
+  function nsRenderAll() {
+    const root = document.documentElement;
+    const w = nsWhereNow();
+    const u = nsUser();
+    const nav = nsNavFor(u.admin);
+    const sbCase = document.getElementById('sbCase');
+    const inCase = AppNav.page === 'caseDetail' && !!sbCase && !sbCase.classList.contains('d-none') && sbCase.children.length > 0;
+    const main = nav.find(m => m.k === w.main);
+    const subs = main && main.sub && main.sub.length >= 2 && !inCase ? main.sub : [];
+    root.dataset.nsPage = AppNav.page || '';
+    root.dataset.nsMain = w.main;
+    root.dataset.nsIncase = inCase ? '1' : '0';
+    root.dataset.nsSubs = subs.length ? '1' : '0';
+    const key = [AppNav.page, AppNav.caseId, w.main, w.sub, typeof caseView === 'function' ? caseView() : ''].join('|');
+    if (key !== NsShell.lastKey) {
+      NsShell.lastKey = key;
+      nsDrawer(false);
+      nsMenu(false);
+    }
+    nsDrawSide(w, nav, inCase, u);
+    nsDrawRail(w, nav, u);
+    nsDrawTab(w, nav);
+    nsDrawSubs(w, main, subs);
+    nsDrawTop();
+    if (typeof renderSbCaseCounts === 'function') renderSbCaseCounts();
+  }
+
+  function nsDrawSide(w, nav, inCase, u) {
+    const box = document.getElementById('nsNav');
+    const foot = document.getElementById('nsFoot');
+    if (!box || !foot) return;
+    const kids = [];
+    nav.forEach(m => {
+      const on = m.k === w.main;
+      const b = nsBtn('ns-ni' + (on ? ' is-on' : ''), () => nsGo(m.k));
+      b.dataset.nk = 'm:' + m.k;
+      b.append(nsIcon(m.ic), nsEl('span', 'ns-g', m.t));
+      if (on) b.setAttribute('aria-current', 'true');
+      kids.push(b);
+      if (!on) return;
+      if (m.k === 'cases' && inCase) return kids.push(nsCaseMenu(w));
+      const subs = m.sub || [];
+      if (subs.length < 2) return;
+      const list = nsEl('div', 'ns-sub');
+      subs.forEach(s => {
+        const sOn = s.k === w.sub;
+        const sb = nsBtn('ns-si' + (sOn ? ' is-on' : ''), () => nsGo(m.k, s.k));
+        sb.dataset.nk = 's:' + m.k + '/' + s.k;
+        sb.append(nsEl('span', 'ns-g', s.t));
+        if (s.count !== undefined) {
+          const c = nsEl('span', 'sb-count');
+          c.dataset.catCount = s.count;
+          sb.append(c);
+        }
+        if (sOn) sb.setAttribute('aria-current', 'page');
+        list.append(sb);
+      });
+      kids.push(list);
+    });
+    nsSwap(box, kids);
+    nsShowActive();
+
+    const set = nsBtn('ns-ni' + (w.main === 'settings' ? ' is-on' : ''), () => nsGo('settings'));
+    set.dataset.nk = 'm:settings';
+    set.append(nsIcon('gear'), nsEl('span', 'ns-g', 'ตั้งค่า'));
+    const pending = u.admin ? nsPending() : 0;
+    if (pending) {
+      const dot = nsEl('span', 'ns-dot', String(pending));
+      dot.title = 'ผู้สมัครรออนุมัติ ' + pending + ' คน';
+      set.append(dot);
+    }
+    if (w.main === 'settings') set.setAttribute('aria-current', 'true');
+    const card = nsBtn('ns-ucard', event => nsMenu(true, event.currentTarget), 'บัญชีของฉัน');
+    card.dataset.nk = 'ucard';
+    card.setAttribute('aria-haspopup', 'menu');
+    const txt = nsEl('span', 'ns-g');
+    txt.append(nsEl('b', '', u.name || 'ผู้ใช้'), nsEl('small', '', u.role));
+    card.append(nsEl('span', 'ns-avc', nsInitials(u.name)), txt, nsIcon('chevr', 'sm'));
+    nsSwap(foot, [set, card]);
+  }
+
+  // รายการเมนูเลื่อนได้ (โลโก้และบัตรผู้ใช้อยู่กับที่): เลื่อนให้รายการที่เลือกอยู่เข้ามาในสายตา — อยู่ในสายตาแล้วไม่ขยับ
+  function nsShowActive() {
+    const box = document.getElementById('nsNav');
+    const on = box ? (box.querySelector('.ns-ci.is-on') || box.querySelector('.ns-si.is-on')) : null;
+    if (!on) return;
+    const b = box.getBoundingClientRect();
+    const r = on.getBoundingClientRect();
+    if (r.bottom > b.bottom) box.scrollTop += r.bottom - b.bottom + 8;
+    else if (r.top < b.top) box.scrollTop -= b.top - r.top + 8;
+  }
+
+  // เมนูในคดี: สำเนาจากเมนูเดิม (#sbCase) ทีละปุ่ม — กดแล้วเรียกปุ่มเดิม จึงทำงานเหมือนเดิมทุกอย่าง
+  function nsCaseMenu(w) {
+    const wrap = nsEl('div', 'ns-case');
+    const back = nsBtn('ns-cback', () => nsGo('cases', w.sub));
+    back.dataset.nk = 'cback';
+    back.append(nsIcon('chevl', 'sm'), nsEl('span', '', 'กลับรายการคดี'));
+    wrap.append(back);
+    const src = document.getElementById('sbCase');
+    Array.from(src ? src.children : []).forEach((n, i) => {
+      const text = sel => { const x = n.querySelector(sel); return x ? x.textContent : ''; };
+      if (n.classList.contains('sb-case-card')) {
+        const card = nsEl('div', 'ns-ccard');
+        const bar = nsEl('div', 'ns-cbar');
+        const fill = nsEl('i');
+        const from = n.querySelector('.sb-mini-bar > span');
+        fill.style.width = from ? from.style.width : '0%';
+        bar.append(fill);
+        const name = nsEl('div', 'n', text('.sb-case-name'));
+        name.title = name.textContent;
+        card.append(nsEl('div', 'i', text('.sb-case-id')), name, bar, nsEl('div', 'p', text('.sb-case-pct')));
+        return wrap.append(card);
+      }
+      if (n.classList.contains('sb-label-row')) return wrap.append(nsEl('div', 'ns-clab', n.textContent));
+      if (n.tagName !== 'BUTTON') return;
+      const on = n.classList.contains('is-active');
+      const b = nsBtn('ns-ci' + (on ? ' is-on' : ''), () => n.click());
+      b.dataset.nk = 'c:' + i;
+      b.title = n.title || '';
+      const oldIcon = n.querySelector(':scope > i');
+      const icon = nsEl('i', oldIcon ? oldIcon.className : 'fas fa-circle');
+      icon.setAttribute('aria-hidden', 'true');
+      b.append(icon, nsEl('span', 't', text('.sb-label') || n.textContent));
+      const cnt = n.querySelector('.sb-count');
+      if (cnt) {
+        const c = nsEl('span', 'c', cnt.textContent);
+        const st = (cnt.className.match(/qs-([a-z]+)/) || [])[1];
+        if (st) c.dataset.st = st;
+        b.append(c);
+      }
+      if (n.querySelector('.sb-dot-over')) {
+        const d = nsEl('span', 'd');
+        d.title = 'มีงานเกินกำหนด';
+        b.append(d);
+      }
+      if (on) b.setAttribute('aria-current', 'page');
+      wrap.append(b);
+    });
+    return wrap;
+  }
+
+  function nsDrawRail(w, nav, u) {
+    const rail = document.getElementById('nsRail');
+    if (!rail) return;
+    const logo = nsBtn('ns-rlogo', () => nsGo('home'), 'หน้าแรก');
+    logo.dataset.nk = 'logo';
+    logo.append(nsEl('span', 'brand-logo'));
+    const kids = [logo];
+    nav.forEach(m => {
+      const on = m.k === w.main;
+      const b = nsBtn('ns-ri' + (on ? ' is-on' : ''), () => nsGo(m.k));
+      b.dataset.nk = 'm:' + m.k;
+      const c = nsEl('span', 'ns-rc');
+      c.append(nsIcon(m.ic));
+      b.append(c, nsEl('span', '', m.t));
+      if (on) b.setAttribute('aria-current', 'true');
+      kids.push(b);
+    });
+    const set = nsBtn('ns-ri' + (w.main === 'settings' ? ' is-on' : ''), () => nsGo('settings'));
+    set.dataset.nk = 'm:settings';
+    const sc = nsEl('span', 'ns-rc' + (w.main === 'settings' ? '' : ' ol'));
+    sc.append(nsIcon('gear'));
+    const pending = u.admin ? nsPending() : 0;
+    if (pending) sc.append(nsEl('span', 'ns-dot', String(pending)));
+    set.append(sc, nsEl('span', '', 'ตั้งค่า'));
+    kids.push(nsEl('span', 'ns-rgrow'), set);
+    nsSwap(rail, kids);
+  }
+
+  function nsDrawTab(w, nav) {
+    const tab = document.getElementById('nsTab');
+    if (!tab) return;
+    nsSwap(tab, nav.map(m => {
+      const on = m.k === w.main;
+      const b = nsBtn('ns-tb' + (on ? ' is-on' : ''), () => nsGo(m.k));
+      b.dataset.nk = 'm:' + m.k;
+      const pill = nsEl('span', 'ns-tbi');
+      pill.append(nsIcon(m.ic));
+      b.append(pill, nsEl('span', '', m.t));
+      if (on) b.setAttribute('aria-current', 'true');
+      return b;
+    }));
+  }
+
+  // เมนูย่อย: iPad = แท็บกลางแถบบน · มือถือ = แถวชิปใต้แถบบน (คอมอยู่ในเมนูข้างแล้ว)
+  function nsDrawSubs(w, main, subs) {
+    const tabs = document.getElementById('nsSubT');
+    const chips = document.getElementById('nsSub');
+    if (tabs) nsSwap(tabs, subs.map(s => {
+      const b = nsBtn('ns-tt' + (s.k === w.sub ? ' is-on' : ''), () => nsGo(main.k, s.k));
+      b.dataset.nk = 's:' + s.k;
+      b.textContent = s.t;
+      if (s.k === w.sub) b.setAttribute('aria-current', 'page');
+      return b;
+    }));
+    if (chips) nsSwap(chips, subs.map(s => {
+      const b = nsBtn('ns-chip' + (s.k === w.sub ? ' is-on' : ''), () => nsGo(main.k, s.k));
+      b.dataset.nk = 's:' + s.k;
+      const face = nsEl('span', '', s.t);
+      if (s.count !== undefined) {
+        const c = nsEl('span', 'sb-count');
+        c.dataset.catCount = s.count;
+        face.append(c);
+      }
+      b.append(face);
+      if (s.k === w.sub) b.setAttribute('aria-current', 'page');
+      return b;
+    }));
+  }
+
+  function nsDrawTop() {
+    const th = document.getElementById('nsThemeBtn');
+    if (th && typeof uiTheme === 'function') {
+      const dark = uiTheme() === 'dark';
+      const label = dark ? 'เปลี่ยนเป็นธีมสว่าง' : 'เปลี่ยนเป็นธีมมืด';
+      th.replaceChildren(nsIcon(dark ? 'sun' : 'moon'));
+      th.setAttribute('aria-label', label);
+      th.title = label;
+    }
+    const av = document.getElementById('nsAvBtn');
+    if (av) av.textContent = nsInitials(nsUser().name);
+  }
+
+  function nsToggleTheme() {
+    UiPrefs.theme = uiTheme() === 'dark' ? 'light' : 'dark';
+    saveUiPrefs();
+    applyUiPrefs();
+    if (typeof syncThemeButtons === 'function') syncThemeButtons();
+    nsDrawTop();
+    if (AppNav.page === 'settings') renderNsSettings();
+  }
+
+  // ปุ่มย้อนกลับ (มือถือ): ขึ้นไปหนึ่งชั้นตามเส้นทาง = กดเส้นทางตัวสุดท้ายที่กดได้
+  function nsBack() {
+    const b = document.querySelectorAll('#crumbs button.crumb');
+    if (b.length) b[b.length - 1].click();
+  }
+
+  function nsDrawer(open) {
+    const root = document.documentElement;
+    const narrow = window.matchMedia('(max-width: 1199.98px)').matches;
+    const show = !!open && narrow && nsOn();
+    const was = root.dataset.nsDrawer === '1';
+    if (show) root.dataset.nsDrawer = '1'; else root.removeAttribute('data-ns-drawer');
+    const side = document.getElementById('nsSide');
+    if (side) side.inert = nsOn() && narrow && !show;
+    if (show === was) return;
+    document.body.classList.toggle('sb-lock', show);
+    if (show && side) {
+      const first = side.querySelector('.ns-ci.is-on') || side.querySelector('.ns-si.is-on') || side.querySelector('.ns-ni.is-on') || side.querySelector('button');
+      if (first) first.focus({ preventScroll: true });
+      nsShowActive();
+    }
+  }
+
+  /* ================= เส้นทาง (crumbs) ================= */
+  // ของเดิมเริ่มทุกเส้นทางด้วย "หน้าแรก" (= รายการคดี) — โครงใหม่เริ่มด้วยชื่อหมวดเมนูแทน
+  function nsFixCrumbs() {
+    if (!nsOn() || typeof AppNav === 'undefined') return;
+    nsSafe('เส้นทาง', nsFixCrumbsNow);
+  }
+
+  function nsFixCrumbsNow() {
+    const nav = document.getElementById('crumbs');
+    if (!nav) return;
+    const root = document.documentElement;
+    const w = nsWhereNow();
+    const page = AppNav.page;
+    const label = w.main === 'settings' ? 'ตั้งค่า' : ((NsShell.NAV.find(m => m.k === w.main) || {}).t || '');
+    const first = nav.firstElementChild;
+    if (!first) {
+      if (label) nav.append(nsEl('span', 'crumb is-current', label));
+    } else if (label && first.textContent === 'หน้าแรก' && page !== 'home') {
+      let fresh;
+      if (first.tagName === 'BUTTON') {
+        fresh = nsEl('button', 'crumb', label);
+        fresh.type = 'button';
+        fresh.addEventListener('click', () => nsGo(w.main));
+      } else fresh = nsEl('span', 'crumb is-current', label);
+      first.replaceWith(fresh);
+    } else if (label && first.classList.contains('crumb-sep')) {
+      // หน้าใหม่ (หน้าแรก/ตั้งค่า) ที่เปิดหน้ากรอกทับ: ของเดิมใส่มาแต่ชื่อหน้ากรอก — เติมชื่อหน้าไว้ข้างหน้า กดเพื่อปิดหน้ากรอก
+      const up = nsEl('button', 'crumb', label);
+      up.type = 'button';
+      up.addEventListener('click', () => { if (typeof closeAllPanels === 'function') closeAllPanels(); });
+      nav.prepend(up);
+    }
+    if (page === 'dashboard' && w.sub === 'team') {
+      const last = nav.querySelector('.crumb.is-current');
+      if (last && last.textContent === 'งานของฉัน') last.textContent = 'งานทั้งหน่วย';
+    }
+    const count = nav.querySelectorAll('.crumb').length;
+    const hasBtn = !!nav.querySelector('button.crumb');
+    const panel = typeof topPanelTitle === 'function' && !!topPanelTitle();
+    const inner = hasBtn && (count >= 3 || page === 'caseForm' || page === 'intake' || (w.main === 'settings' && page !== 'settings') || panel);
+    root.dataset.nsInner = inner ? '1' : '0';
+  }
+
+  /* ================= ค้นหา Ctrl K ================= */
+  function nsCmdItems() {
+    const u = nsUser();
+    const items = [];
+    const add = (t, s, k, icon, run) => items.push({ g: 'เมนู', t: t, s: s, k: k || '', icon: 'fas ' + icon, run: run });
+    nsNavFor(u.admin).forEach(m => {
+      const subs = m.sub || [];
+      if (subs.length < 2) return add(m.t, '', [m.kw].concat(subs.map(s => s.t + ' ' + (s.kw || ''))).join(' '), m.fa, () => nsGo(m.k));
+      subs.forEach(s => add(m.t + ' · ' + s.t, '', s.kw, m.fa, () => nsGo(m.k, s.k)));
+    });
+    add('ตั้งค่า', 'ธีม · หน้าตา · บัญชี', 'setting การแสดงผล รหัสผ่าน ออกจากระบบ', 'fa-gear', () => nsGo('settings'));
+    NsShell.ADMIN.filter(a => a.admin && u.admin).forEach(a => add('ตั้งค่า · ' + a.t, '', '', 'fa-users', () => nsRun(a.go, 'settings')));
+    return items;
+  }
+
+  /* ================= เมนูผู้ใช้ ================= */
+  function nsMenu(open, anchor) {
+    const menu = document.getElementById('nsMenu');
+    if (!menu) return;
+    if (!open || !nsOn()) {
+      if (menu.hidden) return;
+      const from = NsShell.menuFrom;
+      const hadFocus = menu.contains(document.activeElement);
+      menu.hidden = true;
+      NsShell.menuFrom = null;
+      if (hadFocus && from && document.body.contains(from)) from.focus({ preventScroll: true });
+      return;
+    }
+    if (!menu.hidden && NsShell.menuFrom === anchor) return nsMenu(false);
+    const u = nsUser();
+    const item = (icon, label, run, cls) => {
+      const b = nsBtn('ns-mi' + (cls ? ' ' + cls : ''), () => { nsMenu(false); run(); });
+      b.setAttribute('role', 'menuitem');
+      b.append(nsIcon(icon), nsEl('span', '', label));
+      return b;
+    };
+    const head = nsEl('div', 'ns-mh');
+    head.append(nsEl('b', '', u.name || 'ผู้ใช้'), nsEl('small', '', u.role));
+    // "โหลดข้อมูลใหม่" แสดงเฉพาะมือถือ (แถบบนมือถือไม่มีปุ่มนี้ — จอกว้างกว่ามีปุ่มที่แถบบนแล้ว)
+    const kids = [head, item('gear', 'ตั้งค่า', () => nsGo('settings')), item('refresh', 'โหลดข้อมูลใหม่', () => refreshCurrentPage(), 'ns-ph'),
+      item('key', 'เปลี่ยนรหัสผ่าน', () => showChangePassword(false))];
+    if (typeof Brand !== 'undefined' && (Brand.agencies || []).length >= 2) kids.push(item('building', 'หน่วยงานที่แสดง', () => openAgencyPicker()));
+    kids.push(nsEl('div', 'ns-ms'), item('layout', 'กลับหน้าตาเดิม', () => nsSetMode('old')), item('logout', 'ออกจากระบบ', () => logout(), 'is-bad'));
+    menu.replaceChildren(...kids);
+    menu.hidden = false;
+    NsShell.menuFrom = anchor || null;
+    const r = anchor ? anchor.getBoundingClientRect() : { left: 8, right: 8, top: 8, bottom: 8 };
+    const mw = menu.offsetWidth;
+    const mh = menu.offsetHeight;
+    let top = r.bottom + 8;
+    if (top + mh > window.innerHeight - 8) top = Math.max(8, r.top - mh - 8);
+    menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - mw - 8)) + 'px';
+    menu.style.top = top + 'px';
+    const firstItem = menu.querySelector('.ns-mi');
+    if (firstItem) firstItem.focus({ preventScroll: true });
+  }
+
+  /* ================= หน้าตั้งค่า ================= */
+  function renderNsSettings() {
+    const page = document.getElementById('settingsPage');
+    if (!page || !nsOn()) return;
+    const u = nsUser();
+    const wrap = nsEl('div', 'ns-set');
+    const head = nsEl('div', 'ns-ph');
+    head.append(nsEl('h1', '', 'ตั้งค่า'));
+    wrap.append(head);
+    const group = (title, rows) => {
+      const box = nsEl('div', 'ns-fgroup');
+      box.append(...rows);
+      wrap.append(nsEl('div', 'ns-fg-t', title), box);
+    };
+    const seg = (label, note, options, current, pick) => {
+      const row = nsEl('div', 'ns-frow');
+      const l = nsEl('span', 'l', label);
+      if (note) l.append(nsEl('small', '', note));
+      const s = nsEl('div', 'ns-seg');
+      s.setAttribute('role', 'group');
+      s.setAttribute('aria-label', label);
+      options.forEach(([value, text]) => {
+        const b = nsBtn(value === current ? 'is-on' : '', () => { pick(value); renderNsSettings(); });
+        b.dataset.nk = label + ':' + value;
+        b.textContent = text;
+        b.setAttribute('aria-pressed', String(value === current));
+        s.append(b);
+      });
+      row.append(l, s);
+      return row;
+    };
+    const link = (icon, label, note, run, cls, badge) => {
+      const b = nsBtn('ns-frow' + (cls ? ' ' + cls : ''), run);
+      b.dataset.nk = 'row:' + label;
+      const l = nsEl('span', 'l', label);
+      if (note) l.append(nsEl('small', '', note));
+      b.append(nsIcon(icon), l);
+      if (badge) b.append(nsEl('span', 'ns-dot', String(badge)));
+      b.append(nsIcon('chevr', 'sm'));
+      return b;
+    };
+    const pref = (key, value) => { UiPrefs[key] = value; saveUiPrefs(); nsApplyMode(); };
+    const theme = UiPrefs.theme === 'light' || UiPrefs.theme === 'dark' ? UiPrefs.theme : 'auto';
+
+    group('การแสดงผล', [
+      seg('หน้าตา', '', [['new', 'ใหม่'], ['old', 'เดิม']], 'new', v => { if (v === 'old') nsSetMode('old'); }),
+      seg('ธีม', '', [['light', 'สว่าง'], ['dark', 'มืด'], ['auto', 'อัตโนมัติ']], theme, v => {
+        UiPrefs.theme = v;
+        saveUiPrefs();
+        applyUiPrefs();
+        if (typeof syncThemeButtons === 'function') syncThemeButtons();
+        nsDrawTop();
+      }),
+      seg('สีเมนูข้าง', 'สว่าง ใช้กับธีมสว่าง', [['navy', 'กรมท่า'], ['light', 'สว่าง']], UiPrefs.nsSide === 'light' ? 'light' : 'navy', v => pref('nsSide', v)),
+      seg('ตัวอักษร', '', [['plex', 'IBM Plex'], ['noto', 'Noto'], ['sarabun', 'Sarabun']],
+        UiPrefs.nsFont === 'noto' || UiPrefs.nsFont === 'sarabun' ? UiPrefs.nsFont : 'plex', v => pref('nsFont', v)),
+      link('layout', 'ขนาดตัวอักษร · เสียง · อื่น ๆ', '', () => openDisplaySettings())
+    ]);
+
+    const me = nsEl('div', 'ns-frow');
+    const meText = nsEl('span', 'l', u.name || 'ผู้ใช้');
+    meText.append(nsEl('small', '', u.role));
+    me.append(nsEl('span', 'ns-avc', nsInitials(u.name)), meText);
+    const account = [me, link('key', 'เปลี่ยนรหัสผ่าน', '', () => showChangePassword(false))];
+    if (typeof Brand !== 'undefined' && (Brand.agencies || []).length >= 2) account.push(link('building', 'หน่วยงานที่แสดง', 'ตราและชื่อหน่วย', () => openAgencyPicker()));
+    account.push(link('logout', 'ออกจากระบบ', '', () => logout(), 'is-bad'));
+    group('บัญชี', account);
+
+    if (u.admin) {
+      const pending = nsPending();
+      group('ผู้ดูแล', NsShell.ADMIN.map(a => link(a.ic, a.t, a.k === 'users' && pending ? 'รออนุมัติ ' + pending + ' คน' : '', () => nsRun(a.go, 'settings'), '', a.k === 'users' ? pending : 0)));
+    }
+
+    // เครดิตผู้พัฒนา: คัดลอกจาก node เดิมในหน้า (ไม่พิมพ์ซ้ำในไฟล์นี้)
+    const credit = document.querySelector('.dev-credit');
+    if (credit) {
+      const copy = credit.cloneNode(true);
+      copy.removeAttribute('id');
+      copy.className = 'ns-credit';
+      group('เกี่ยวกับ', [copy]);
+    }
+    nsSwap(page, [wrap]);
+  }
+
+  /* ================= สร้างโครง (ครั้งเดียว) ================= */
+  function nsBuild() {
+    const shell = document.getElementById('appShell');
+    const app = document.getElementById('appContainer');
+    const center = document.getElementById('shellCenter');
+    const mainCol = shell ? shell.querySelector('.shell-main') : null;
+    if (!shell || !app || !center || !mainCol) throw new Error('no-dom');
+    const only = n => { n.setAttribute('data-ns-only', ''); n.hidden = true; NsShell.nodes.push(n); return n; };
+
+    // เมนูข้าง
+    const side = only(nsEl('aside'));
+    side.id = 'nsSide';
+    side.setAttribute('aria-label', 'เมนูหลัก');
+    const brand = nsBtn('ns-brand', () => nsGo('home'), 'หน้าแรก');
+    const logo = nsEl('span', 'brand-logo ns-logo');
+    logo.setAttribute('aria-hidden', 'true');
+    const brandText = nsEl('span', 'ns-g');
+    const brandName = nsEl('b');
+    const brandApp = nsEl('span', '', 'ECD4');
+    brandApp.dataset.brand = 'appName';
+    brandName.append(brandApp, document.createTextNode(' Case'));
+    const brandSub = nsEl('small');
+    brandSub.dataset.brand = 'sub';
+    brandText.append(brandName, brandSub);
+    brand.append(logo, brandText);
+    const navBox = nsEl('nav', 'ns-nav');
+    navBox.id = 'nsNav';
+    navBox.setAttribute('aria-label', 'เมนู 5 หมวด');
+    const foot = nsEl('div', 'ns-foot');
+    foot.id = 'nsFoot';
+    side.append(brand, navBox, foot);
+
+    // ราง (iPad)
+    const rail = only(nsEl('nav'));
+    rail.id = 'nsRail';
+    rail.setAttribute('aria-label', 'เมนูหลัก');
+    shell.prepend(side, rail);
+
+    // แถบบน
+    const top = only(nsEl('header'));
+    top.id = 'nsTop';
+    const back = nsBtn('ns-ib ns-back', nsBack, 'ย้อนกลับ');
+    back.append(nsIcon('back'));
+    const mlogo = nsEl('span', 'brand-logo ns-mlogo');
+    mlogo.setAttribute('aria-hidden', 'true');
+    const host = nsEl('div');
+    host.id = 'nsCrumbHost';
+    const caseMenu = nsBtn('ns-cm', () => nsDrawer(true));
+    caseMenu.append(nsIcon('menu', 'sm'), nsEl('span', '', 'เมนูคดี'));
+    const subT = nsEl('div');
+    subT.id = 'nsSubT';
+    subT.setAttribute('role', 'navigation');
+    subT.setAttribute('aria-label', 'เมนูย่อย');
+    const search = nsBtn('ns-srch', () => openCmdK(), 'ค้นหา (Ctrl K)');
+    search.append(nsIcon('search'), nsEl('span', '', 'ค้นหา'), nsEl('kbd', '', 'Ctrl K'));
+    const theme = nsBtn('ns-ib ns-th', nsToggleTheme);
+    theme.id = 'nsThemeBtn';
+    const reload = nsBtn('ns-ib ns-rl', () => refreshCurrentPage(), 'โหลดใหม่');
+    reload.append(nsIcon('refresh'));
+    const help = nsBtn('ns-ib ns-gd', () => toggleGuide(), 'วิธีใช้หน้านี้');
+    help.append(nsIcon('help'));
+    const avatar = nsBtn('ns-avb ns-avc', event => nsMenu(true, event.currentTarget), 'บัญชีของฉัน');
+    avatar.id = 'nsAvBtn';
+    avatar.setAttribute('aria-haspopup', 'menu');
+    top.append(back, mlogo, host, caseMenu, subT, nsEl('div', 'ns-grow'), search, theme, reload, help, avatar);
+    const chips = only(nsEl('div'));
+    chips.id = 'nsSub';
+    chips.setAttribute('role', 'navigation');
+    chips.setAttribute('aria-label', 'เมนูย่อย');
+    mainCol.prepend(top, chips);
+
+    // แถบล่าง (มือถือ) · ฉากหลังลิ้นชัก · เมนูผู้ใช้
+    const tab = only(nsEl('nav'));
+    tab.id = 'nsTab';
+    tab.setAttribute('aria-label', 'เมนูหลัก');
+    const backdrop = only(nsEl('div'));
+    backdrop.id = 'nsBackdrop';
+    backdrop.addEventListener('click', () => nsDrawer(false));
+    const menu = nsEl('div');
+    menu.id = 'nsMenu';
+    menu.hidden = true;
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', 'บัญชีของฉัน');
+    NsShell.nodes.push(menu);
+    app.append(tab, backdrop, menu);
+
+    // หน้าตั้งค่า (หน้าใหม่ — อยู่ในคอลัมน์กลางเหมือนหน้าเดิมทุกหน้า)
+    const settings = nsEl('main', 'app-page ns-pg d-none');
+    settings.id = 'settingsPage';
+    settings.dataset.page = 'settings';
+    NsShell.nodes.push(settings);
+    center.append(settings);
+
+    // หน้าเข้าระบบ: ภาพด้านซ้าย + หัวฟอร์ม (ฟอร์มเดิมไม่แตะ)
+    const auth = document.getElementById('authContainer');
+    if (auth) {
+      const art = only(nsEl('div', 'ns-art'));
+      art.setAttribute('aria-hidden', 'true');
+      const ab = nsEl('div', 'ns-ab');
+      const abName = nsEl('span');
+      const abApp = nsEl('span', '', 'ECD4');
+      abApp.dataset.brand = 'appName';
+      abName.append(abApp, document.createTextNode(' Case Management'));
+      ab.append(nsEl('span', 'brand-logo'), abName);
+      const say = nsEl('div');
+      const line = nsEl('p');
+      line.dataset.brand = 'loginLine';
+      say.append(nsEl('h2', '', 'ทุกคดี ทุกเอกสาร อยู่ในที่เดียว'), line);
+      const tags = nsEl('div', 'ns-tags');
+      ['คดี', 'เอกสาร', 'งาน', 'กำลังพล'].forEach(t => tags.append(nsEl('span', '', t)));
+      art.append(nsEl('i', 'ns-ring r1'), nsEl('i', 'ns-ring r2'), nsEl('i', 'ns-ring r3'), ab, say, tags);
+      auth.prepend(art);
+      const login = document.getElementById('loginSection');
+      if (login) login.prepend(only(nsEl('h2', 'ns-auth-h', 'เข้าสู่ระบบ')));
+    }
+
+    // หน้าตาเดิม: เพิ่มทางกลับมาหน้าตาใหม่ในเมนูผู้ใช้เดิม
+    const oldMenu = document.querySelector('.topbar .dropdown-menu');
+    if (oldMenu) {
+      const li = nsEl('li');
+      const b = nsBtn('dropdown-item', () => nsSetMode('new'));
+      const icon = nsEl('i', 'fas fa-wand-magic-sparkles me-2 text-accent');
+      icon.setAttribute('aria-hidden', 'true');
+      b.append(icon, document.createTextNode('ลองหน้าตาใหม่'));
+      li.append(b);
+      NsShell.nodes.push(li);
+      const divider = oldMenu.querySelector('.dropdown-divider');
+      if (divider && divider.parentNode && divider.parentNode.parentNode === oldMenu) oldMenu.insertBefore(li, divider.parentNode);
+      else oldMenu.append(li);
+    }
+
+    // ปิดเมนู/ลิ้นชัก: คลิกข้างนอก · Esc · หมุนจอ/ขยายจอข้าม 1200
+    document.addEventListener('click', event => {
+      const m = document.getElementById('nsMenu');
+      if (!m || m.hidden) return;
+      const t = event.target;
+      if (m.contains(t) || (t && t.closest && t.closest('.ns-ucard, .ns-avb'))) return;
+      nsMenu(false);
+    });
+    document.addEventListener('keydown', event => {
+      const m = document.getElementById('nsMenu');
+      if (m && !m.hidden && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+        const list = Array.from(m.querySelectorAll('.ns-mi'));
+        const at = list.indexOf(document.activeElement);
+        const next = list[(at + (event.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length];
+        if (next) { event.preventDefault(); next.focus(); }
+        return;
+      }
+      if (event.key !== 'Escape') return;
+      if (m && !m.hidden) return nsMenu(false);
+      if (document.documentElement.dataset.nsDrawer === '1') nsDrawer(false);
+    });
+    const mq = window.matchMedia('(max-width: 1199.98px)');
+    if (mq.addEventListener) mq.addEventListener('change', () => { nsDrawer(false); nsMenu(false); });
+    document.addEventListener('uithemechange', nsDrawTop);
+    const badge = document.getElementById('pendingUserBadge');
+    if (badge && typeof MutationObserver !== 'undefined') {
+      new MutationObserver(() => { nsRender(); if (nsOn() && AppNav.page === 'settings') renderNsSettings(); })
+        .observe(badge, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+    }
+  }
+
+  /* ================= ห่อฟังก์ชันเดิม (เรียกของเดิมเสมอ แล้วค่อยทำส่วนของโครงใหม่) ================= */
+  function nsInstall() {
+    const nsOld_showSection = showSection;
+    showSection = function(sectionId) {
+      const r = nsOld_showSection.apply(this, arguments);
+      nsSafe('showSection', () => {
+        document.documentElement.dataset.nsAuth = sectionId || '';
+        if (sectionId === 'loginSection') {
+          NsShell.landedFor = '';
+          NsShell.hint = '';
+          if (typeof nsHomeReset === 'function') nsHomeReset();
+        }
+        if (sectionId) {
+          nsDrawer(false);
+          nsMenu(false);
+        }
+      });
+      return r;
+    };
+
+    const nsOld_showPage = showPage;
+    showPage = function(page) {
+      const real = p => (p === 'home' || p === 'settings' ? 'cases' : p);        // สองหน้านี้มีเฉพาะในโครงใหม่
+      if (!nsOn()) return nsOld_showPage(real(page));
+      nsSafe('showPage', () => {
+        if (page === 'home' && !nsHasHome()) page = 'cases';
+        if (NsShell.hint === 'team' && page !== 'dashboard') NsShell.hint = '';
+        if (NsShell.hint === 'settings' && page !== 'unit') NsShell.hint = '';
+      });
+      if (!nsOn()) return nsOld_showPage(real(page));
+      const r = nsOld_showPage(page);
+      if (!nsOn()) return r;                 // โครงใหม่มีปัญหาระหว่างวาด: nsFail พาไปหน้าจริงแล้ว
+      nsSafe('showPage:' + page, () => {
+        if (page === 'home') {
+          setGuide({ icon: 'fa-house', title: 'หน้าแรก', intro: 'สรุปงานและคดีของคุณในหน้าเดียว',
+            sections: [{ title: 'ใช้อย่างไร', items: ['กดการ์ดตัวเลขเพื่อเปิดรายการนั้น', '"ต้องทำต่อ" เรียงงานที่ด่วนที่สุดไว้บน กดแล้วเข้างานนั้นทันที', 'เมนูหลักมี 5 หมวด: หน้าแรก · คดี · งาน · เอกสาร · กำลังพล', 'ค้นหาทุกอย่างด้วย Ctrl K'] }] });
+          const job = loadNsHome();
+          if (job && typeof job.catch === 'function') job.catch(error => nsFail('หน้าแรก', error));
+        }
+        if (page === 'settings') {
+          setGuide({ icon: 'fa-gear', title: 'ตั้งค่า', intro: 'ปรับหน้าตา ธีม ตัวอักษร และบัญชีของคุณ',
+            sections: [{ title: 'หน้าตา', items: ['"เดิม" = กลับไปใช้เมนูและหน้าตาแบบก่อน ข้อมูลและฟังก์ชันเหมือนกันทุกอย่าง', 'กลับมาหน้าตาใหม่ได้จากเมนูผู้ใช้มุมขวาบน › ลองหน้าตาใหม่'] }] });
+          renderNsSettings();
+        }
+      });
+      return r;
+    };
+
+    const nsOld_showApp = showApp;
+    showApp = function() {
+      nsSafe('showApp', () => {
+        const u = nsUser();
+        // เข้าระบบครั้งแรกของรอบนี้: เริ่มที่หน้าแรกใหม่ (แทนรายการคดี)
+        if (nsOn() && nsHasHome() && AppNav.page === 'cases' && NsShell.landedFor !== u.uname) AppNav.page = 'home';
+        NsShell.landedFor = u.uname;
+      });
+      const r = nsOld_showApp.apply(this, arguments);
+      nsRender();
+      return r;
+    };
+
+    const nsOld_renderShellNav = renderShellNav;
+    renderShellNav = function() {
+      const r = nsOld_renderShellNav.apply(this, arguments);
+      nsRender();
+      return r;
+    };
+
+    const nsOld_renderCrumbs = renderCrumbs;
+    renderCrumbs = function() {
+      const r = nsOld_renderCrumbs.apply(this, arguments);
+      nsFixCrumbs();
+      return r;
+    };
+
+    const nsOld_cmdkCollect = cmdkCollect;
+    cmdkCollect = function() {
+      const items = nsOld_cmdkCollect.apply(this, arguments);
+      if (!nsOn()) return items;
+      const mine = nsSafe('ค้นหา', nsCmdItems);
+      return mine ? mine.concat(items.filter(it => it.g !== 'เมนู')) : items;
+    };
+
+    const nsOld_toggleSidebar = toggleSidebar;
+    toggleSidebar = function(open) {
+      let done = false;
+      if (nsOn()) nsSafe('ลิ้นชัก', () => { nsDrawer(open === undefined ? document.documentElement.dataset.nsDrawer !== '1' : !!open); done = true; });
+      if (!done) return nsOld_toggleSidebar.apply(this, arguments);
+    };
+  }
+
+  (function() {
+    try {
+      nsBuild();
+      nsInstall();
+      NsShell.ready = true;
+      nsApplyMode();
+    } catch (error) {
+      // เริ่มโครงใหม่ไม่สำเร็จ: ถอดทุกอย่างที่สร้างไว้ แล้วใช้หน้าตาเดิม
+      NsShell.ready = false;
+      NsShell.nodes.forEach(n => { try { n.remove(); } catch (e) { /* ยังไม่ได้ใส่ในหน้า */ } });
+      NsShell.nodes = [];
+      try { document.documentElement.removeAttribute('data-shell'); } catch (e) { /* ไม่มีหน้า */ }
+      if (!error || error.message !== 'no-dom') { try { console.warn('newshell: ใช้หน้าตาเดิม', error); } catch (e) { /* ไม่มี console */ } }
+    }
+  })();
+</script>

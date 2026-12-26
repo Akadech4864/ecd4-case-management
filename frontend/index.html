@@ -8,6 +8,8 @@
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <!-- รอบ 78: ตัวอักษรของหน้าตาใหม่ (เลือกได้ในตั้งค่า) -->
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600&family=Noto+Sans+Thai:wght@400;500;600&display=swap" rel="stylesheet">
   <!-- แผนที่ด่านบุคคล/สถานที่ (Leaflet + OpenStreetMap) -->
   <link href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" rel="stylesheet">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
@@ -21,6 +23,8 @@
   <?!= include_('theme_cib'); ?>
   <!-- ตั้งธีม/ขนาดตัวอักษรก่อนวาดหน้า (กันจอกระพริบ) + ปุ่มพูดแทนพิมพ์ / ปัดเปลี่ยนแท็บ / สั่นตอบสนอง -->
   <?!= include_('script_ui'); ?>
+  <!-- รอบ 78 เฟส 1: โครงหน้าใหม่ (เปิดก่อนวาดหน้า กันกระพริบ) — ถอดบรรทัดนี้กับ 2 บรรทัดท้าย body = กลับหน้าตาเดิม -->
+  <?!= include_('newshell_css'); ?>
 </head>
 
 <body>
@@ -104,6 +108,9 @@
   <?!= include_('script_register'); ?>
   <?!= include_('script_casesummary'); ?>
   <?!= include_('script_cmdk'); ?>
+  <!-- รอบ 78 เฟส 1: โครงหน้าใหม่ — ต้องอยู่ท้ายสุด (ห่อฟังก์ชันของไฟล์ข้างบน) -->
+  <?!= include_('script_newshell'); ?>
+  <?!= include_('script_newhome'); ?>
 
 </body>
 

@@ -1,0 +1,361 @@
+<script>
+  /* =====================================================================
+     รอบ 78 เฟส 1 — หน้าแรกใหม่ (เฉพาะหน้าตาใหม่): ทักทาย · ตัวเลขของฉัน · ต้องทำต่อ · คดีของฉัน · ทั้งหน่วย (ผู้ดูแล) · สถิติ
+     ข้อมูล: apiGetDashboard (ชุดเดียวกับหน้างาน) + รายการคดีที่โหลดอยู่แล้ว — ไม่มี API ใหม่ ไม่เขียนข้อมูล
+     ต้องอยู่ต่อจาก script_newshell (ใช้ nsEl / nsBtn / nsIcon / nsGo)
+     ===================================================================== */
+  const NsHome = { tab: 'me', dash: null, loading: false, error: '', user: '', casesFor: '', seq: 0 };
+
+  /* ---------- คำนวณล้วน (ทดสอบได้โดยไม่มีหน้าเว็บ) ---------- */
+  function nsHomeKpis(dash) {
+    const cp = (dash && dash.caseProgress) || [];
+    const s = (dash && dash.mySummary) || {};
+    return {
+      myCases: cp.length,
+      active: cp.filter(c => c.status === 'ดำเนินการ').length,
+      pending: Number(s.pending) || 0,
+      overdue: Number(s.overdue) || 0
+    };
+  }
+
+  // งานถัดไป (เรียงตามที่เซิร์ฟเวอร์จัดความด่วนมาแล้ว) → [{ title, sub, tone, task }]
+  function nsHomeNext(dash, limit) {
+    return ((dash && dash.myTasks) || []).slice(0, limit || 5).map(t => {
+      const d = t.daysLeft === undefined ? null : t.daysLeft;
+      const due = d === null ? 'ไม่มีกำหนด' : d < 0 ? 'เกินกำหนด ' + (-d) + ' วัน' : d === 0 ? 'วันนี้' : 'เหลือ ' + d + ' วัน';
+      const tone = d !== null && d < 0 ? 'bad' : d !== null && d <= 3 ? 'warn' : '';
+      return { title: t.taskName || '', sub: [t.caseName, due].filter(Boolean).join(' · '), tone: tone, task: t };
+    });
+  }
+
+  // สถิติคดี: รวมนิติบุคคลที่ยังไม่ผูกคดีไว้ในหมวดนอมินี (ไม่นับซ้ำกับคดี)
+  function nsHomeStats(cases, companies) {
+    const list = cases || [];
+    const loose = (companies || []).filter(co => !co.caseId);
+    const catOf = c => (typeof caseCat === 'function' ? caseCat(c) : (c.category || 'general'));
+    const byCat = [['general', 'อาญาทั่วไป'], ['gambling', 'เว็บพนัน'], ['nominee', 'นอมินี']].map(pair => ({
+      key: pair[0], label: pair[1], n: list.filter(c => catOf(c) === pair[0]).length + (pair[0] === 'nominee' ? loose.length : 0)
+    }));
+    const order = [];
+    const count = {};
+    list.forEach(c => {
+      const s = c.status || 'ไม่ระบุ';
+      if (count[s] === undefined) { count[s] = 0; order.push(s); }
+      count[s]++;
+    });
+    return { byCat: byCat, byStatus: order.map(label => ({ label: label, n: count[label] })), total: list.length + loose.length };
+  }
+
+  function nsHomeGreeting(user, kpis, date) {
+    const name = user ? (user.callName || user.displayName || '') : '';
+    const k = kpis || {};
+    const d = date || new Date();
+    const months = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+    const days = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'];
+    return {
+      hello: name ? 'สวัสดี ' + name : 'สวัสดี',
+      line: !k.pending ? 'ไม่มีงานค้าง' : k.pending + ' งานค้าง' + (k.overdue ? ' · เกินกำหนด ' + k.overdue : ''),
+      dateText: 'วัน' + days[d.getDay()] + ' ' + d.getDate() + ' ' + months[d.getMonth()] + ' ' + (d.getFullYear() + 543)
+    };
+  }
+
+  // คดีอยู่ขั้นไหน: นับตามขั้นปัจจุบัน เรียงตามรหัสขั้น · คดีที่ยังไม่มีขั้นอยู่ท้าย
+  function nsHomeStages(dash) {
+    const map = {};
+    ((dash && dash.caseProgress) || []).forEach(c => {
+      const code = c.stageCode || '';
+      if (!map[code]) map[code] = { code: code, label: c.stageName || code || 'ยังไม่ระบุขั้น', n: 0 };
+      map[code].n++;
+    });
+    return Object.keys(map).sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b))).map(k => map[k]);
+  }
+
+  // ทั้งหน่วย: คนที่มีงานค้างมากสุดก่อน (คนที่ไม่มีงานค้างไม่แสดง)
+  function nsHomePeople(dash, limit) {
+    const list = (dash && dash.admin && dash.admin.byPerson) || [];
+    return list.filter(p => p.pending > 0)
+      .sort((a, b) => b.pending - a.pending || (b.overdue || 0) - (a.overdue || 0))
+      .slice(0, limit || 5)
+      .map(p => ({ key: p.key, label: p.label, pending: p.pending, overdue: p.overdue || 0 }));
+  }
+
+  /* ---------- หน้า ---------- */
+  function nsHomeEnsure() {
+    let page = document.getElementById('homePage');
+    if (page) return page;
+    const center = document.getElementById('shellCenter');
+    if (!center) return null;
+    page = document.createElement('main');
+    page.id = 'homePage';
+    page.className = 'app-page ns-pg d-none';
+    page.dataset.page = 'home';
+    center.append(page);
+    return page;
+  }
+
+  // ออกจากระบบ: ล้างข้อมูลของคนก่อนหน้า (ทั้งในหน่วยความจำและบนหน้า)
+  function nsHomeReset() {
+    Object.assign(NsHome, { tab: 'me', dash: null, loading: false, error: '', user: '', casesFor: '' });
+    NsHome.seq++;
+    const page = document.getElementById('homePage');
+    if (page) page.replaceChildren();
+  }
+
+  // รายการคดีของหน้าแรก: ขอเองเพื่อรู้ผลจริง (loadCases ของเดิมเปิดกล่องเตือนและไม่บอกว่าสำเร็จหรือไม่)
+  // ใช้ชุดที่ได้มาตอนตรวจสถานะเข้าระบบถ้ายังใหม่ (ไม่ลบทิ้ง — หน้ารายการคดีใช้ต่อได้)
+  async function nsHomeCases() {
+    const pre = Cases.prefetched;
+    const result = pre && Date.now() - pre.at < 60000 ? pre.result : await callApi('apiListCases');
+    if (!result || !result.success) throw new Error((result && result.message) || '');
+    return result;
+  }
+
+  async function loadNsHome() {
+    if (!nsHomeEnsure()) return;
+    const me = typeof currentUser !== 'undefined' && currentUser ? currentUser : null;
+    const uname = me ? (me.username || me.displayName || '') : '';
+    if (uname !== NsHome.user) Object.assign(NsHome, { tab: 'me', dash: null, user: uname, casesFor: '' });
+    const seq = ++NsHome.seq;
+    NsHome.loading = true;
+    NsHome.error = '';
+    renderNsHome();
+    const needCases = NsHome.casesFor !== uname || !(Cases.list || []).length;
+    let dash = null;
+    let list = null;
+    let dashFail = '';
+    let caseFail = '';
+    await Promise.all([
+      (async () => {
+        try {
+          const r = await callApi('apiGetDashboard');
+          if (r && r.success) dash = r; else dashFail = (r && r.message) || 'โหลดข้อมูลไม่สำเร็จ';
+        } catch (error) { dashFail = (error && error.message) || 'โหลดข้อมูลไม่สำเร็จ'; }
+      })(),
+      !needCases ? null : (async () => {
+        try { list = await nsHomeCases(); } catch (error) {
+          const why = (error && error.message) || '';
+          caseFail = 'โหลดรายการคดีไม่สำเร็จ' + (why ? ' · ' + why : '');
+        }
+      })()
+    ]);
+    if (seq !== NsHome.seq) return;          // มีการโหลดรอบใหม่ หรือออกจากระบบไปแล้ว — ทิ้งคำตอบนี้ (ไม่เขียนข้อมูลของคนก่อนหน้า)
+    NsHome.loading = false;
+    NsHome.error = dashFail || caseFail;
+    if (dash) NsHome.dash = dash;
+    if (list) {
+      Cases.list = list.cases || [];
+      Cases.companies = list.companies || [];
+      Cases.lookups = list.lookups;
+      Cases.me = list.me;
+      NsHome.casesFor = uname;               // ตั้งเมื่อรายการคดีมาถึงจริงเท่านั้น — สถิติไม่แสดงเลข 0 หรือของคนก่อนหน้า
+    }
+    renderNsHome();
+    if (typeof nsRender === 'function') nsRender();
+  }
+
+  function renderNsHome() {
+    const page = nsHomeEnsure();
+    if (!page) return;
+    const me = typeof currentUser !== 'undefined' && currentUser ? currentUser : null;
+    const dash = NsHome.dash;
+    const isAdmin = !!(dash && dash.isAdmin && dash.admin);
+    if (NsHome.tab === 'unit' && !isAdmin) NsHome.tab = 'me';
+    const kpis = nsHomeKpis(dash);
+    const hi = nsHomeGreeting(me, kpis, new Date());
+    const num = v => (dash ? String(v) : '–');
+
+    const pill = (cls, icon, label, run) => {
+      const b = nsBtn('ns-btn ' + cls, run);
+      b.dataset.nk = 'act:' + label;
+      b.append(nsIcon(icon, 'sm'), nsEl('span', '', label));
+      return b;
+    };
+    const kpi = (icon, tone, label, value, run) => {
+      const b = nsBtn('ns-kpi', run);
+      b.dataset.nk = 'kpi:' + label;
+      const ic = nsEl('span', 'ns-ki' + (tone ? ' ' + tone : ''));
+      ic.append(nsIcon(icon));
+      b.append(ic, nsEl('span', 'ns-kl', label), nsEl('span', 'ns-kv', value));
+      return b;
+    };
+    const card = (title, linkText, run, body) => {
+      const box = nsEl('section', 'ns-card');
+      const head = nsEl('div', 'ns-card-h');
+      head.append(nsEl('h3', '', title));
+      if (linkText) {
+        const l = nsBtn('ns-lk', run);
+        l.dataset.nk = 'more:' + title;
+        l.textContent = linkText;
+        head.append(l);
+      }
+      box.append(head, ...body);
+      return box;
+    };
+    const empty = (icon, title, note, action) => {
+      const box = nsEl('div', 'ns-empty');
+      box.append(nsIcon(icon, 'lg'), nsEl('b', '', title));
+      if (note) box.append(nsEl('span', '', note));
+      if (action) box.append(action);
+      return box;
+    };
+    const skeleton = () => [nsEl('div', 'ns-sk'), nsEl('div', 'ns-sk'), nsEl('div', 'ns-sk')];
+    const bars = (rows, run) => {
+      const max = Math.max.apply(null, rows.map(r => r.n).concat([1]));
+      return rows.map(r => {
+        const row = run ? nsBtn('ns-rb', () => run(r)) : nsEl('div', 'ns-rb');
+        if (run) row.dataset.nk = 'bar:' + r.label;
+        const bar = nsEl('span', 'ns-bar' + (r.tone ? ' ' + r.tone : ''));
+        const fill = nsEl('i');
+        fill.style.width = Math.round(r.n / max * 100) + '%';
+        bar.append(fill);
+        const label = nsEl('span', 'l', r.label);
+        label.title = r.label;
+        row.append(label, bar, nsEl('span', 'n', r.note || String(r.n)));
+        return row;
+      });
+    };
+
+    /* กล่องทักทาย */
+    const hero = nsEl('section', 'ns-hero');
+    const say = nsEl('div', 'ns-g');
+    say.append(nsEl('div', 'dt', hi.dateText), nsEl('h1', '', hi.hello), nsEl('p', '', dash ? hi.line : (NsHome.error ? 'ยังโหลดข้อมูลไม่ได้' : 'กำลังโหลด…')));
+    const acts = nsEl('div', 'ns-hero-acts');
+    acts.append(pill('yl', 'plus', 'เพิ่มคดี', () => openNewCaseMenu()), pill('gl', 'filetext', 'สร้างเอกสาร', () => nsGo('docs', 'create')), pill('gl', 'search', 'ค้นหา', () => openCmdK()));
+    hero.append(say, acts);
+
+    const body = nsEl('div', 'ns-hbody');
+
+    /* มือถือ: ทางลัด 4 ปุ่ม */
+    const quick = nsEl('div', 'ns-qa');
+    [['plus', 'y', 'เพิ่มคดี', () => openNewCaseMenu()], ['filetext', '', 'สร้างเอกสาร', () => nsGo('docs', 'create')],
+      ['mic', '', 'สอบปากคำ', () => nsGo('docs', 'interview')], ['tasks', '', 'งานของฉัน', () => nsGo('tasks', 'mine')]].forEach(q => {
+      const b = nsBtn('', q[3]);
+      b.dataset.nk = 'qa:' + q[2];
+      const ic = nsEl('span', 'ns-lic' + (q[1] ? ' ' + q[1] : ''));
+      ic.append(nsIcon(q[0]));
+      b.append(ic, nsEl('span', '', q[2]));
+      quick.append(b);
+    });
+    body.append(quick);
+
+    if (NsHome.error) {
+      const note = nsEl('div', 'ns-note');
+      note.setAttribute('role', 'alert');
+      const retry = nsBtn('ns-btn sec sm', () => loadNsHome());
+      retry.dataset.nk = 'retry';
+      retry.textContent = 'ลองใหม่';
+      note.append(nsIcon('alert'), nsEl('span', 'ns-g', NsHome.error), retry);
+      body.append(note);
+    }
+
+    /* แท็บ: ของฉัน · ทั้งหน่วย (เฉพาะผู้ดูแล) · สถิติ */
+    const tabs = [['me', 'ของฉัน']].concat(isAdmin ? [['unit', 'ทั้งหน่วย']] : [], [['stats', 'สถิติ']]);
+    const seg = nsEl('div', 'ns-seg');
+    seg.setAttribute('role', 'tablist');
+    tabs.forEach(t => {
+      const b = nsBtn(NsHome.tab === t[0] ? 'is-on' : '', () => { NsHome.tab = t[0]; renderNsHome(); });
+      b.dataset.nk = 'tab:' + t[0];
+      b.textContent = t[1];
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', String(NsHome.tab === t[0]));
+      seg.append(b);
+    });
+    const segRow = nsEl('div');
+    segRow.append(seg);
+    body.append(segRow);
+
+    const waiting = !dash && NsHome.loading;
+    const split = nsEl('div', 'ns-split');
+    const left = nsEl('div', 'ns-stack');
+    const right = nsEl('div', 'ns-stack');
+    split.append(left, right);
+
+    if (NsHome.tab === 'me') {
+      const row = nsEl('div', 'ns-kpis');
+      row.append(
+        kpi('folder', '', me && me.isAdmin ? 'คดีที่เปิดอยู่' : 'คดีของฉัน', num(kpis.myCases), () => nsGo('cases')),
+        kpi('clock', 'y', 'ดำเนินการ', num(kpis.active), () => nsGo('cases')),
+        kpi('tasks', 'o', 'งานค้างของฉัน', num(kpis.pending), () => nsGo('tasks', 'mine')),
+        kpi('alert', 'r', 'เกินกำหนด', num(kpis.overdue), () => nsGo('tasks', 'mine')));
+      body.append(row);
+
+      const next = nsHomeNext(dash, 5);
+      left.append(card('ต้องทำต่อ', next.length ? 'ดูทั้งหมด' : '', () => nsGo('tasks', 'mine'),
+        waiting ? skeleton() : !dash ? [] : !next.length ? [empty('check', 'ไม่มีงานค้าง', 'งานที่มอบให้คุณจะขึ้นที่นี่')] : next.map((n, i) => {
+          const b = nsBtn('ns-li', () => openCaseTask(n.task));
+          b.dataset.nk = 'next:' + i;
+          const ic = nsEl('span', 'ns-lic' + (n.tone ? ' ' + n.tone : ''));
+          ic.append(nsIcon(n.tone === 'bad' ? 'alert' : n.tone === 'warn' ? 'clock' : 'tasks'));
+          const txt = nsEl('span', 'ns-g');
+          txt.append(nsEl('span', 't', n.title), nsEl('span', 's', n.sub));
+          b.append(ic, txt, nsIcon('chevr', 'sm'));
+          return b;
+        })));
+
+      const mine = (dash && dash.caseProgress) || [];
+      const addCase = pill('pri sm', 'plus', 'เพิ่มคดี', () => openNewCaseMenu());
+      left.append(card(me && me.isAdmin ? 'คดีที่เปิดอยู่' : 'คดีของฉัน', mine.length ? 'ดูทั้งหมด' : '', () => nsGo('cases'),
+        waiting ? skeleton() : !dash ? [] : !mine.length ? [empty('folder', 'ยังไม่มีคดี', 'เริ่มจากเพิ่มคดีแรก', addCase)] : mine.slice(0, 5).map((c, i) => {
+          const b = nsBtn('ns-li ns-crow', () => openCase(c.caseId));
+          b.dataset.nk = 'case:' + i;
+          const pct = c.progress ? Number(c.progress.percent) || 0 : 0;
+          const txt = nsEl('span', 'ns-g');
+          txt.append(nsEl('span', 't', c.caseName || c.caseId), nsEl('span', 's', c.stageName || 'ยังไม่ระบุขั้น'));
+          const pc = nsEl('span', 'pc');
+          const bar = nsEl('span', 'ns-bar');
+          const fill = nsEl('i');
+          fill.style.width = pct + '%';
+          bar.append(fill);
+          pc.append(bar, nsEl('span', '', pct + '%'));
+          const tone = c.status === 'ดำเนินการ' ? 'inf' : c.status === 'ปิดคดี' ? 'ok' : 'warn';
+          b.append(txt, pc, nsEl('span', 'ns-bdg ' + tone, c.status || '–'));
+          return b;
+        })));
+
+      const stages = nsHomeStages(dash);
+      right.append(card('คดีอยู่ขั้นไหน', '', null,
+        waiting ? skeleton() : !dash ? [] : !stages.length ? [nsEl('div', 'ns-mut', 'ยังไม่มีคดี')] : bars(stages.map(s => ({ label: s.label, n: s.n })))));
+      if (dash || waiting) body.append(split);
+    }
+
+    if (NsHome.tab === 'unit' && isAdmin) {
+      const a = dash.admin;
+      const s = a.summary || {};
+      const row = nsEl('div', 'ns-kpis');
+      row.append(
+        kpi('tasks', '', 'งานค้างทั้งหน่วย', String(Number(s.pending) || 0), () => nsGo('tasks', 'team')),
+        kpi('alert', 'r', 'เกินกำหนด', String(Number(s.overdue) || 0), () => nsGo('tasks', 'team')),
+        kpi('clock', 'o', 'ใกล้ครบกำหนด', String(Number(s.dueSoon) || 0), () => nsGo('tasks', 'team')),
+        kpi('users', 'y', 'ผู้สมัครรออนุมัติ', String(Number(a.pendingRegistrations) || 0), () => nsRun(['showPage', 'users'], 'settings')));
+      body.append(row);
+      const people = nsHomePeople(dash, 8);
+      left.append(card('งานค้างรายคน', 'ดูทั้งหมด', () => nsGo('tasks', 'team'),
+        !people.length ? [empty('check', 'ไม่มีงานค้าง', '')] : bars(people.map(p => ({ label: p.label, n: p.pending, note: p.pending + (p.overdue ? ' · เกิน ' + p.overdue : ''), tone: '' })))));
+      const byStage = (a.byStage || []).filter(g => g.pending > 0);
+      right.append(card('งานค้างตามขั้นตอน', '', null,
+        !byStage.length ? [nsEl('div', 'ns-mut', 'ไม่มีงานค้าง')] : bars(byStage.map(g => ({ label: g.label, n: g.pending })))));
+      body.append(split);
+    }
+
+    if (NsHome.tab === 'stats') {
+      const ready = NsHome.casesFor === NsHome.user && !!NsHome.user;
+      const st = nsHomeStats(ready ? Cases.list : [], ready ? Cases.companies : []);
+      const total = nsEl('div');
+      total.append(nsEl('div', 'ns-big', ready ? String(st.total) : '–'), nsEl('div', 'ns-mut', 'คดี + นิติบุคคลที่ตรวจสอบ'));
+      left.append(card('คดีตามหมวด', '', null, !ready ? skeleton() : [total].concat(bars(st.byCat, r => nsGo('cases', r.key)))));
+      right.append(card('คดีตามสถานะ', '', null,
+        !ready ? skeleton() : !st.byStatus.length ? [nsEl('div', 'ns-mut', 'ยังไม่มีคดี')] : bars(st.byStatus)));
+      if (ready || NsHome.loading) body.append(split);
+    }
+
+    const act = document.activeElement;
+    const key = act && act.dataset && page.contains(act) ? act.dataset.nk : '';
+    page.replaceChildren(hero, body);
+    if (key) {
+      const again = Array.from(page.querySelectorAll('[data-nk]')).find(n => n.dataset.nk === key);
+      if (again) again.focus({ preventScroll: true });
+    }
+  }
+
+  try { nsHomeEnsure(); } catch (error) { /* ไม่มีหน้า — หน้าแรกใหม่ไม่ถูกใช้ (showPage จะพาไปรายการคดีแทน) */ }
+</script>

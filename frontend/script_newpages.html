@@ -373,6 +373,7 @@
     const kpis = document.getElementById('ovKpis');
     const old = document.getElementById('caseHeader');
     const boxes = {
+      auto: get('nsAuto', 'ns-auto', n => pane.prepend(n)),
       head: get('nsCaseHead', 'ns-chd', n => page.prepend(n)),
       hero: get('nsHero', 'ns-chero', n => pane.insertBefore(n, old)),
       steps: get('nsOvSteps', 'ns-cc', n => pane.insertBefore(n, old)),
@@ -401,6 +402,11 @@
     const nav = nsCaseNav({ view: caseView(), bait: d.canSeeBait !== false });
     const main = nav.on === 'over' || nav.on === 'steps';
     if (nav.on === 'docs') NsPages.docView = caseView();
+    const auto = nav.on === 'over' && nsAutoOn(d);      // รอบ 84: โหมดอัตโนมัติ (script_caseauto)
+    const pane = boxes.auto.parentNode;
+    if (auto) pane.dataset.nsAuto = NsAuto.view; else delete pane.dataset.nsAuto;
+    boxes.auto.hidden = !auto;
+    ['hero', 'steps', 'todo'].forEach(k => { boxes[k].hidden = auto; });
     const next = nsCaseNext(d);
     const stages = caseStages();
     const catKey = caseCat(c);
@@ -416,11 +422,14 @@
       caseStatusBadge(c.status));
     name.append(nsEl('h1', '', c.caseName), sub);
     const acts = nsEl('div', 'ns-acts');
-    if (nav.on === 'over' && c.canEdit) acts.append(nsAct('ns-btn2', 'edit', 'แก้ไข', () => openCaseForm(c)));
-    if (main && c.isMember && next.label !== 'เพิ่มงาน') acts.append(nsAct('ns-btn2', 'plus', 'เพิ่มงาน', () => openTaskForm(nav.on === 'steps' && Cases.stage ? { stageCode: Cases.stage } : undefined)));
-    if (main && next.run) acts.append(nsAct('ns-pri-yl', next.icon, next.label, next.run, 'next'));
+    const busy = auto && NsAuto.view === 'file';       // กำลังตรวจไฟล์: เหลือแค่ ข้าม / ยืนยัน
+    if (nav.on === 'over' && c.canEdit && !busy) acts.append(nsAct('ns-btn2', 'edit', 'แก้ไข', () => openCaseForm(c)));
+    if (main && c.isMember && !busy && next.label !== 'เพิ่มงาน') acts.append(nsAct('ns-btn2', 'plus', 'เพิ่มงาน', () => openTaskForm(nav.on === 'steps' && Cases.stage ? { stageCode: Cases.stage } : undefined)));
+    if (auto) acts.append(...nsAutoActs());
+    else if (main && next.run) acts.append(nsAct('ns-pri-yl', next.icon, next.label, next.run, 'next'));
     top.append(name, acts);
     const kids = [top, nsTabsNode(nav.tabs, nav.on, nsCaseGo)];
+    if (main && c.isMember) kids.push(nsAutoSwitch(auto));
     if (nav.on === 'docs') {
       const seg = nsEl('div', 'ns-seg');
       seg.setAttribute('role', 'group');
@@ -444,7 +453,10 @@
     }
     nsSwap(boxes.head, kids);
 
-    if (nav.on === 'over') {
+    if (auto) {
+      nsAutoDraw(boxes.auto, d);
+      nsCaseInfoDraw(boxes.info, c);
+    } else if (nav.on === 'over') {
       nsCaseHero(boxes.hero, d, next, stages);
       line = nsStepsNode(null);
       nsSwap(boxes.steps, [nsEl('h2', 'ns-ct', 'ขั้นตอน'), line]);

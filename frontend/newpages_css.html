@@ -432,4 +432,95 @@
     html[data-shell="new"] #nsTipBox,
     html[data-shell="new"] [data-ns-only] { display: none !important; }
   }
+  /* =====================================================================
+     รอบ 84 — คดีโหมดอัตโนมัติ (script_caseauto)
+     ===================================================================== */
+  html[data-shell="new"] .ns-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+  html[data-shell="new"] .ns-mode .s { font-size: 0.8125rem; color: var(--ns-ink3); }
+  html[data-shell="new"] .ns-mode .ns-seg > button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
+  html[data-shell="new"] .case-pane[data-pane="overview"][data-ns-auto] { grid-template-columns: minmax(0, 1fr); }
+  html[data-shell="new"] .case-pane[data-ns-auto="file"] > :not(#nsAuto),
+  html[data-shell="new"] .case-pane[data-ns-auto="gaps"] > :not(#nsAuto) { display: none !important; }
+  html[data-shell="new"] .ns-auto { display: flex; flex-direction: column; gap: 16px; }
+  html[data-shell="new"] .ns-auto[hidden] { display: none; }
+  html[data-shell="new"] .ns-agrid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+  html[data-shell="new"] .ns-acol { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  html[data-shell="new"] .ns-drop { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; width: 100%; min-height: 164px; padding: 20px; border: 1.5px dashed var(--ns-line2); border-radius: 22px; background: var(--ns-surface); color: var(--ns-ink); font: 400 0.875rem/1.45 var(--ns-font); cursor: pointer; }
+  html[data-shell="new"] .ns-drop .ns-ic { width: 34px; height: 34px; margin-bottom: 6px; color: var(--ns-link); }
+  html[data-shell="new"] .ns-drop b { font-size: 1.0625rem; font-weight: 600; }
+  html[data-shell="new"] .ns-drop small { font-size: 0.8125rem; color: var(--ns-ink3); }
+  html[data-shell="new"] .ns-drop:hover,
+  html[data-shell="new"] .ns-auto[data-over="1"] .ns-drop { border-color: var(--ns-link); background: var(--ns-pri-soft); }
+  html[data-shell="new"] .ns-auto .ns-ct .ns-fn { display: inline-block; margin-left: 8px; vertical-align: middle; }
+  html[data-shell="new"] .ns-arow { display: flex; align-items: flex-start; gap: 12px; padding: 12px 0; border-top: 1px solid var(--ns-line); }
+  html[data-shell="new"] .ns-ct + .ns-arow,
+  html[data-shell="new"] .ns-cc > .ns-arow:first-child { border-top: 0; padding-top: 0; }
+  html[data-shell="new"] .ns-arow:last-child { padding-bottom: 0; }
+  html[data-shell="new"] .ns-auto .ns-g { flex: 1 1 0; min-width: 0; }
+  html[data-shell="new"] .ns-arow b { display: block; font-size: 0.9375rem; font-weight: 500; overflow-wrap: anywhere; color: var(--ns-ink); }
+  html[data-shell="new"] .ns-auto small { display: block; font-size: 0.8125rem; line-height: 1.5; color: var(--ns-ink3); overflow-wrap: anywhere; }
+  html[data-shell="new"] .ns-auto .ns-lic { width: 38px; height: 38px; display: grid; place-items: center; flex: none; border-radius: 12px; background: var(--ns-inf-bg); color: var(--ns-inf); }
+  html[data-shell="new"] .ns-auto .ns-lic[data-tone="bad"] { background: var(--ns-bad-bg); color: var(--ns-bad); }
+  html[data-shell="new"] .ns-auto .ns-lic[data-tone="warn"] { background: var(--ns-warn-bg); color: var(--ns-warn); }
+  html[data-shell="new"] .ns-auto .ns-lic[data-tone="ok"] { background: var(--ns-ok-bg); color: var(--ns-ok); }
+  html[data-shell="new"] .ns-agrid:not(.ns-afile) > .ns-acol + .ns-acol .ns-arow { flex-wrap: wrap; }
+  html[data-shell="new"] .ns-agrid:not(.ns-afile) > .ns-acol + .ns-acol .ns-arow > .ns-g { flex-basis: calc(100% - 50px); }
+  html[data-shell="new"] .ns-agrid:not(.ns-afile) > .ns-acol + .ns-acol .ns-arow > .ns-btn2 { margin-left: 50px; }
+  html[data-shell="new"] .ns-atags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  html[data-shell="new"] .ns-atags > span { padding: 2px 10px; border-radius: 999px; background: var(--ns-tile); font-size: 0.78125rem; color: var(--ns-ink2); }
+  html[data-shell="new"] .ns-adone { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; font: 400 0.9375rem/1.45 var(--ns-font); cursor: pointer; }
+  html[data-shell="new"] .ns-adone b { display: block; font-weight: 600; }
+  html[data-shell="new"] .ns-adone:hover { background: var(--ns-tile); }
+  html[data-shell="new"] .ns-auto .ns-chero > .ns-btn2 { margin-top: 16px; }
+  html[data-shell="new"] .ns-aback { display: flex; align-items: center; gap: 12px; }
+  html[data-shell="new"] .ns-aback > .ns-btn2 { width: 44px; padding: 0; min-height: 44px; flex: none; }
+  html[data-shell="new"] .ns-aback .ns-ct { margin: 0; font-size: 1.125rem; }
+  html[data-shell="new"] .ns-afil { display: flex; flex-wrap: wrap; gap: 8px; }
+  html[data-shell="new"] .ns-apaper { display: flex; flex-direction: column; align-items: center; }
+  html[data-shell="new"] .ns-apaper > img { max-width: 100%; border-radius: 10px; }
+  html[data-shell="new"] .ns-apaper > audio { width: 100%; }
+  html[data-shell="new"] .ns-apaper > iframe { width: 100%; height: 72vh; border: 0; border-radius: 10px; background: #FFFFFF; }
+  html[data-shell="new"] .ns-atext { width: 100%; max-height: 72vh; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 0.875rem/1.7 var(--ns-font); color: var(--ns-ink); }
+  html[data-shell="new"] .ns-aform .ns-ct { display: block; }
+  html[data-shell="new"] .ns-auto .form-select,
+  html[data-shell="new"] .ns-auto .form-control { min-height: 44px; border-radius: 12px; font-size: 1rem; }
+  html[data-shell="new"] .ns-auto .ns-ahint { margin-top: 8px; }
+  html[data-shell="new"] .ns-asum { margin: 10px 0 0; font-size: 0.875rem; line-height: 1.6; color: var(--ns-ink2); white-space: pre-line; }
+  html[data-shell="new"] .ns-aform .ns-cc > .ns-btn2 { margin-top: 12px; }
+  html[data-shell="new"] .ns-auto .form-check-input { flex: none; width: 22px; height: 22px; margin: 0; }
+  html[data-shell="new"] .ns-atick { display: flex; align-items: center; gap: 12px; min-height: 44px; font-size: 0.9375rem; cursor: pointer; }
+  html[data-shell="new"] .ns-av { padding: 12px 0; border-top: 1px solid var(--ns-line); }
+  html[data-shell="new"] .ns-ct + .ns-av { border-top: 0; padding-top: 0; }
+  html[data-shell="new"] .ns-av[data-off="1"] { opacity: .5; }
+  html[data-shell="new"] .ns-avr { display: flex; align-items: flex-start; gap: 10px; }
+  html[data-shell="new"] .ns-avr > label { display: flex; align-items: flex-start; gap: 12px; cursor: pointer; }
+  html[data-shell="new"] .ns-avv { display: block; font-size: 0.9375rem; overflow-wrap: anywhere; }
+  html[data-shell="new"] .ns-avv b { font-weight: 600; }
+  html[data-shell="new"] .ns-avv del { color: var(--ns-ink3); }
+  html[data-shell="new"] .ns-auto .ns-asrc { color: var(--ns-link); }
+  html[data-shell="new"] .ns-auto .ns-awarn { color: var(--ns-bad); }
+  html[data-shell="new"] .ns-abdg { flex: none; padding: 3px 10px; border-radius: 999px; background: var(--ns-inf-bg); color: var(--ns-inf); font-size: 0.75rem; font-weight: 600; }
+  html[data-shell="new"] .ns-abdg[data-st="conflict"] { background: var(--ns-warn-bg); color: var(--ns-warn); }
+  html[data-shell="new"] .ns-pen { flex: none; width: 40px; padding: 0; }
+  html[data-shell="new"] .ns-av-ed { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin: 12px 0 0 34px; }
+  html[data-shell="new"] .ns-afoot { display: none; gap: 10px; }
+  @media (min-width: 992px) {
+    html[data-shell="new"] .ns-agrid { grid-template-columns: minmax(0, 1fr) 360px; }
+    html[data-shell="new"] .ns-agrid.ns-afile { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  }
+  @media (min-width: 1200px) {
+    html[data-shell="new"] .case-pane[data-pane="overview"] > #nsAuto { grid-column: 1 / -1; }
+  }
+  @media screen and (max-width: 767.98px) {
+    html[data-shell="new"] .ns-mode .s { display: none; }
+    html[data-shell="new"] .ns-mode .ns-seg { flex: 1; }
+    html[data-shell="new"] .ns-drop { min-height: 132px; }
+    html[data-shell="new"] .ns-arow { flex-wrap: wrap; }
+    html[data-shell="new"] .ns-arow > .ns-g { flex-basis: calc(100% - 50px); }
+    html[data-shell="new"] .ns-arow > .ns-btn2 { min-height: 44px; margin-left: 50px; }
+    html[data-shell="new"] .ns-pen { width: 44px; min-height: 44px; }
+    html[data-shell="new"] .ns-av-ed { margin-left: 0; }
+    html[data-shell="new"] .ns-afoot { display: flex; }
+    html[data-shell="new"] .ns-afoot > button { flex: 1; min-height: 48px; }
+  }
 </style>

@@ -1,0 +1,153 @@
+<script>
+  /* ================= ตั้งประเด็นสอบจากหลักฐานในคดี (รอบ 84) =================
+     หน้าเดียวกัน เข้าได้ 2 ทาง: เมนูสอบปากคำ (เลือกคดี) · ในคดี (เลือกคดีไว้ให้แล้ว) — วาดใน #ivBody
+     เลือกคดี → คน → ฐานะ → AI เสนอประเด็นพร้อมที่มา → เลือก/แก้/เพิ่ม → เริ่มสอบ = คำถามอยู่ในแบบคำให้การ */
+  async function ivAskOpen(preset) {
+    const p = preset || {};
+    Iv.ask = { caseId: p.caseId || '', kind: p.kind || 'witness', name: p.name || '', back: p.back || '', list: null, src: null, msg: '', busy: false };
+    if (AppNav.page !== 'interview') showPage('interview'); else loadInterviewPage();
+  }
+
+  async function ivAskRender() {
+    const host = document.getElementById('ivBody');
+    const A = Iv.ask;
+    if (!Iv.casePersons || (A.caseId && !(Iv.cases || []).some(c => c.caseId === A.caseId))) {
+      host.replaceChildren(el('div', 'small text-secondary', 'กำลังโหลด...'));
+      let res;
+      try { res = await callApi('apiListTestimonies', {}); } catch (error) { res = null; }
+      if (Iv.ask !== A) return;
+      if (res && res.success) Object.assign(Iv, { list: res.testimonies, cases: res.cases, companies: res.companies, staff: res.staff || [], casePersons: res.casePersons || {}, me: res.me || null });
+      else A.msg = (res && res.message) || 'โหลดรายชื่อคดีไม่สำเร็จ';
+    }
+    ivAskDraw();
+  }
+
+  function ivAskBack() {
+    const A = Iv.ask;
+    Iv.ask = null;
+    if (A && A.back === 'case') openCase(A.caseId); else loadInterviewPage();
+  }
+
+  function ivAskDraw() {
+    const host = document.getElementById('ivBody');
+    const A = Iv.ask;
+    const wrap = el('div', 'ivq');
+    const head = el('div', 'ivq-hd');
+    const ht = el('div', 'ivq-g');
+    ht.append(el('h2', '', 'ตั้งประเด็นสอบ'), el('small', '', 'คำถามจากหลักฐานจริงในคดี เลือกเฉพาะข้อที่จะถาม'));
+    const picked = () => (A.list || []).filter(q => q.on && q.q.trim());
+    const start = actionButton('btn-accent ivq-start', 'fa-microphone-lines', 'เริ่มสอบ', () => ivAskStart());
+    head.append(actionButton('btn-outline-secondary', 'fa-arrow-left', 'กลับ', ivAskBack), ht, start);
+
+    const side = el('div', 'ivq-side');
+    const field = (label, input) => { const l = el('label', 'ivq-f'); l.append(el('span', '', label), input); side.append(l); return input; };
+    const sel = el('select', 'form-select');
+    const none = el('option', '', 'เลือกคดี');
+    none.value = '';
+    sel.append(none);
+    (Iv.cases || []).forEach(c => { const o = el('option', '', c.caseName + ' (' + c.caseId + ')'); o.value = c.caseId; sel.append(o); });
+    sel.value = A.caseId;
+    sel.disabled = A.busy;                              // คำถามที่กำลังคิดเป็นของคดีนี้เท่านั้น
+    sel.addEventListener('change', () => { Object.assign(A, { caseId: sel.value, list: null, src: null, msg: '' }); ivAskDraw(); });
+    field('คดี', sel);
+    const people = (Iv.casePersons || {})['C:' + A.caseId] || [];
+    const name = el('input', 'form-control ivq-name');
+    name.value = A.name;
+    name.placeholder = people.length ? 'เลือกจากคดี หรือพิมพ์ชื่อ' : 'พิมพ์ชื่อ';
+    name.setAttribute('list', 'ivqPeople');
+    name.addEventListener('input', () => { A.name = name.value; });
+    field('สอบใคร', name);
+    const dl = el('datalist');
+    dl.id = 'ivqPeople';
+    people.forEach(p => { const o = el('option'); o.value = p.name; o.label = p.role || ''; dl.append(o); });
+    const seg = el('div', 'ivq-seg');
+    seg.setAttribute('role', 'group');
+    seg.setAttribute('aria-label', 'ฐานะ');
+    ['witness', 'accuser', 'suspect', 'informant'].forEach(k => {
+      const b = el('button', A.kind === k ? 'is-on' : '', IV_KIND[k]);
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(A.kind === k));
+      b.disabled = A.busy;
+      b.addEventListener('click', () => { A.kind = k; ivAskDraw(); });
+      seg.append(b);
+    });
+    const go = actionButton('btn-primary', 'fa-wand-magic-sparkles', A.busy ? 'กำลังอ่านหลักฐาน…' : A.list ? 'คิดใหม่' : 'เสนอประเด็น', () => ivAskThink());
+    go.disabled = A.busy || !A.caseId;
+    side.append(dl, el('span', 'ivq-l', 'ฐานะ'), seg, go);
+    if (A.src) {
+      const s = el('div', 'ivq-src');
+      s.append(el('b', '', 'ใช้ข้อมูลจาก'), el('span', '', 'ไฟล์ในคดี ' + A.src.files), el('span', '', 'คำให้การเดิม ' + A.src.testimonies));
+      side.append(s);
+    }
+
+    const main = el('div', 'ivq-main');
+    const cnt = el('span', 'ivq-n');
+    const count = () => { const n = picked().length; cnt.textContent = A.list ? 'เลือก ' + n + ' จาก ' + A.list.length : ''; start.disabled = !n; };
+    const mh = el('div', 'ivq-mh');
+    mh.append(el('h3', '', 'ประเด็นที่เสนอ'), cnt);
+    main.append(mh);
+    if (A.msg) main.append(el('p', 'ivq-msg', A.msg));
+    if (!A.list) main.append(el('p', 'ivq-none', !A.caseId ? 'เลือกคดีก่อน' : A.busy ? 'AI กำลังอ่านไฟล์และคำให้การในคดี' : 'กด "เสนอประเด็น" หรือเพิ่มคำถามเอง'));
+    (A.list || []).forEach((q, i) => {
+      const r = el('div', 'ivq-q');
+      const c = el('input', 'form-check-input');
+      c.type = 'checkbox';
+      c.checked = q.on;
+      c.setAttribute('aria-label', 'ถามข้อ ' + (i + 1));
+      c.addEventListener('change', () => { q.on = c.checked; count(); });
+      const g = el('div', 'ivq-g');
+      const t = el('textarea', 'form-control');
+      t.rows = Math.max(1, Math.ceil(q.q.length / 60));
+      t.value = q.q;
+      t.setAttribute('aria-label', 'คำถามข้อ ' + (i + 1));
+      t.placeholder = 'พิมพ์คำถาม';
+      t.addEventListener('input', () => { q.q = t.value; if (q.mine) { q.on = !!t.value.trim(); c.checked = q.on; } count(); });
+      const from = q.src.map(s => s.label + (s.page ? ' · หน้า ' + s.page : '')).join(' / ');
+      g.append(t, el('small', from || q.mine ? '' : 'ivq-warn', q.mine ? 'เพิ่มเอง' : from ? 'ที่มา: ' + from : 'ไม่พบที่มาในคดี ตรวจก่อนใช้'));
+      if (q.why) g.append(el('small', '', 'เพื่อรู้: ' + q.why));
+      if (q.note) g.append(el('small', 'ivq-warn', q.note));
+      r.append(c, g);
+      if (q.conflict) r.append(el('span', 'ivq-bad', 'ขัดกัน'));
+      main.append(r);
+    });
+    const add = actionButton('btn-outline-secondary', 'fa-plus', 'เพิ่มคำถามเอง', () => {
+      A.list = (A.list || []).concat({ q: '', why: '', src: [], conflict: false, note: '', on: false, mine: true });
+      ivAskDraw();
+      const all = document.querySelectorAll('#ivBody .ivq-q textarea');
+      if (all.length) all[all.length - 1].focus();
+    });
+    add.disabled = !A.caseId;
+    main.append(add);
+    count();
+    const grid = el('div', 'ivq-grid');
+    grid.append(side, main);
+    wrap.append(head, grid);
+    host.replaceChildren(wrap);
+  }
+
+  // คิดใหม่: เก็บข้อที่เลือกไว้ แล้วขอข้ออื่นที่ไม่ซ้ำ
+  async function ivAskThink() {
+    const A = Iv.ask;
+    const keep = (A.list || []).filter(q => q.on && q.q.trim());
+    A.busy = true;
+    A.msg = '';
+    ivAskDraw();
+    let res;
+    try { res = await callApi('apiCaseQuestions', { caseId: A.caseId, kind: A.kind, name: A.name, have: keep.map(q => q.q) }); } catch (error) { res = { success: false, message: error && error.message }; }
+    if (Iv.ask !== A) return;
+    A.busy = false;
+    if (res && res.success) {
+      A.list = (A.list || []).filter(q => q.on && q.q.trim()).concat((res.questions || []).map(q => ({ q: q.q, why: q.why, src: q.src || [], conflict: q.conflict, note: q.note, on: q.pick })));
+      A.src = res.sources;
+      A.msg = res.method === 'AI' && (res.questions || []).length ? '' : res.message;
+    } else A.msg = (res && res.message) || 'เสนอประเด็นไม่สำเร็จ';
+    ivAskDraw();
+  }
+
+  function ivAskStart() {
+    const A = Iv.ask;
+    const list = (A.list || []).filter(q => q.on && q.q.trim()).map(q => ({ q: q.q.trim(), why: [q.why, q.src.map(s => s.label + (s.page ? ' หน้า ' + s.page : '')).join(' / ')].filter(Boolean).join(' — ') }));
+    if (!list.length) return;
+    ivNew({ caseId: A.caseId, kind: A.kind, name: A.name, tailored: list, askQa: true });
+  }
+</script>

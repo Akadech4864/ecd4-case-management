@@ -1,0 +1,273 @@
+<script>
+  /* ================= ทนายความในการสอบปากคำ + บทพูดก่อนเริ่มถาม (รอบ 83) =================
+     ก่อนเริ่มสอบ (ivStartFromSetup → ivLawyerGate): ยังไม่มีทนายในรายชื่อ = ถามว่ามีทนายมาด้วยไหม · มี = แผ่นข้อมูลทนาย → หนังสือแจ้ง 1 ฉบับ (backend/lawyernotice.js)
+     แล้วเปิดบทพูดก่อนเริ่มถาม: แนะนำตัว → พูดกับทนายความ → พูดกับผู้ให้ถ้อยคำ (ชุดเดียวกับแท็บสคริปต์ ivScriptItems)
+     ผู้ต้องหา: ทนายเข้าฟังได้ตามกฎหมาย (ป.วิ.อ. ม.134/3) · พยาน/ผู้กล่าวหา/ผู้ให้ถ้อยคำ: พนักงานสอบสวนเลือกอนุญาตหรือไม่ */
+  const ivIsLawyer = a => /ทนาย/.test((a && a.role) || '');
+  const ivLawyerListed = list => (list || []).find(ivIsLawyer);
+  // ทนายนั่งฟังในห้องหรือไม่ (พยาน = ต้องได้รับอนุญาต)
+  const ivLawyerInside = (kind, L) => !!L && L.has === 'yes' && (kind === 'suspect' || L.allow === 'yes');
+
+  // ข้อมูลทนายในรายชื่อผู้ร่วมฟัง ("ชื่อ ใบอนุญาตเลขที่ 1/2560") → ช่องในแผ่น
+  function ivLawyerFromList(list) {
+    const a = ivLawyerListed(list) || {};
+    const all = [a.name, a.note].filter(Boolean).join(' ');
+    return { name: String(a.name || '').split(/\s+(?=ใบอนุญาต|เลขที่)/)[0].trim(), license: (all.match(/[\d๐-๙]+\s*\/\s*[\d๐-๙]{2,4}/) || [''])[0] };
+  }
+  // รายชื่อผู้ร่วมฟัง ↔ ข้อมูลทนาย: อยู่ในห้อง = มี 1 ชื่อ · รอข้างนอก/ไม่มา = ไม่อยู่ในรายชื่อ (ไม่ต้องลงชื่อในคำให้การ)
+  function ivLawyerSync(list, kind, L) {
+    const out = (list || []).slice();
+    const at = out.findIndex(ivIsLawyer);
+    if (!ivLawyerInside(kind, L)) return out.filter(a => !ivIsLawyer(a));
+    if (at === -1) out.push({ role: 'ทนายความ', name: L.name || '', note: '' });
+    else if (L.name && String(out[at].name || '').indexOf(L.name) === -1) out[at] = Object.assign({}, out[at], { name: L.name });
+    return out;
+  }
+
+  // คืน true = เริ่มสอบต่อได้
+  async function ivLawyerGate(S) {
+    const listed = ivLawyerListed(S.attendees);
+    let L = S.lawyer;
+    if (L && L.has === 'yes' && (S.kind === 'suspect' || L.allow)) { S.attendees = ivLawyerSync(S.attendees, S.kind, L); return true; }
+    if (!listed && ((L && L.has === 'no') || (S.edit && !L))) return true;
+    if (!listed && !(L && L.has === 'yes')) {
+      const a = await Swal.fire({ icon: 'question', title: 'มีทนายความมาด้วยไหม', text: 'ถ้ามี ระบบจะออกหนังสือแจ้งข้อปฏิบัติให้ทนายลงชื่อ 1 ฉบับ และเปิดบทพูดก่อนเริ่มถาม',
+        showDenyButton: true, showCancelButton: true, confirmButtonText: 'มีทนาย', denyButtonText: 'ไม่มี', cancelButtonText: 'กลับ' });
+      if (a.isDenied) {
+        if (S.kind === 'suspect') {
+          const b = await Swal.fire({ icon: 'warning', title: 'ถามผู้ต้องหาเรื่องทนายก่อน', text: 'คดีมีโทษประหารชีวิต หรือผู้ต้องหาอายุไม่เกิน 18 ปี รัฐต้องจัดหาทนายให้ · คดีมีโทษจำคุก ต้องถามก่อน ถ้าไม่มีและต้องการ ให้จัดหา (ป.วิ.อ. ม.134/1)',
+            showDenyButton: true, showCancelButton: true, confirmButtonText: 'ถามแล้ว ไม่ต้องการ', denyButtonText: 'ต้องการทนาย', cancelButtonText: 'กลับ' });
+          if (!b.isConfirmed) {
+            if (b.isDenied) Swal.fire({ icon: 'info', title: 'จัดหาทนายความก่อน', text: 'เมื่อทนายมาถึง กด "เริ่มสอบปากคำ" แล้วเลือก "มีทนาย"' });
+            return false;
+          }
+        }
+        S.lawyer = { has: 'no' };
+        return true;
+      }
+      if (!a.isConfirmed) return false;
+    }
+    L = await ivLawyerSheet({ kind: S.kind, lawyer: Object.assign({}, ivLawyerFromList(S.attendees), S.lawyer || {}), rec: () => ivBuildRecFromSetup(S), next: 'ต่อไป' });
+    if (!L) return false;
+    S.lawyer = L;
+    S.attendees = ivLawyerSync(S.attendees, S.kind, L);
+    return true;
+  }
+
+  // เปิดแผ่นจากหน้าเตรียมสอบ
+  async function ivLawyerFromSetup() {
+    const S = Iv.setup;
+    const L = await ivLawyerSheet({ kind: S.kind, lawyer: Object.assign({}, ivLawyerFromList(S.attendees), S.lawyer || {}), rec: () => ivBuildRecFromSetup(S), next: 'บันทึก' });
+    if (!L || Iv.setup !== S) return;
+    S.lawyer = L;
+    S.attendees = ivLawyerSync(S.attendees, S.kind, L);
+    ivRenderSetup();
+  }
+  // เปิดแผ่นจากหน้าสอบ (ทนายมาทีหลัง)
+  async function ivLawyerFromWork() {
+    const R = Iv.rec;
+    const L = await ivLawyerSheet({ kind: R.kind, lawyer: Object.assign({}, ivLawyerFromList(R.data.attendees), R.data.lawyer || {}), rec: () => R, next: 'บันทึก' });
+    if (!L || Iv.rec !== R) return;
+    R.data.lawyer = L;
+    R.data.attendees = ivLawyerSync(R.data.attendees, R.kind, L).map(a => ({ role: a.role, name: a.name }));
+    ivMarkDirty();
+    ivRenderWork();
+    ivPreReadOpen();
+  }
+  function ivLawyerState(kind, L) {
+    if (!L || !L.has) return 'ยังไม่ระบุ';
+    if (L.has === 'no') return 'ไม่มี';
+    return (L.name || 'มี') + (kind === 'suspect' ? '' : L.allow === 'yes' ? ' · เข้าฟังได้' : L.allow === 'no' ? ' · รอข้างนอก' : ' · ยังไม่เลือกว่าอนุญาตหรือไม่');
+  }
+
+  const IV_LAWYER_LEVELS = [
+    ['ระดับ 1 — เตือนอย่างสุภาพ', 'หยุดพิมพ์ แล้วพูดว่า "ขออนุญาต ข้อเท็จจริงส่วนนี้ต้องให้ผู้ให้ถ้อยคำตอบเอง"'],
+    ['ระดับ 2 — บันทึกตามจริง', 'จดในคำให้การว่าทนายกล่าวแทรกว่าอย่างไร แล้วผู้ให้ถ้อยคำตอบอย่างไร · ถ้าขอใช้สิทธิไม่ให้การ ให้จดแล้วถามข้อต่อไป'],
+    ['ระดับ 3 — พัก หรือให้การเป็นหนังสือ', 'ให้เวลาปรึกษา หรือให้ยื่นคำให้การเป็นหนังสือเพิ่มเติม'],
+    ['ระดับ 4 — หยุดสอบไว้ก่อน', 'บันทึกเหตุการณ์ เก็บภาพและเสียง รายงานผู้บังคับบัญชา · ห้ามสอบผู้ต้องหาต่อโดยตัดสิทธิทนาย']
+  ];
+
+  // แผ่นข้อมูลทนายความ → คืนข้อมูลเมื่อกดปุ่มหลัก · null = ปิด
+  function ivLawyerSheet(o) {
+    return new Promise(done => {
+      const L = Object.assign({ record: true }, o.lawyer, { has: 'yes' });
+      const suspect = o.kind === 'suspect';
+      const who = IV_KIND[o.kind] || 'พยาน';
+      const back = document.activeElement;
+      const ov = el('div', 'ivlw-ov');
+      const box = el('div', 'ivlw-box');
+      box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-label', 'ทนายความ');
+      const end = v => { document.removeEventListener('keydown', onKey, true); ov.remove(); if (back && back.isConnected && back.focus) back.focus(); done(v); };
+      const onKey = e => { if (e.key === 'Escape' && !document.querySelector('.ivpv-ov')) { e.stopPropagation(); end(null); } };
+      document.addEventListener('keydown', onKey, true);
+      const x = el('button', 'ivlw-x', '✕'); x.type = 'button'; x.setAttribute('aria-label', 'ปิด');
+      x.addEventListener('click', () => end(null));
+      const hd = el('div', 'ivlw-hd');
+      const ht = el('div'); ht.append(el('h2', '', 'ทนายความของ' + who), el('p', '', suspect ? 'เข้าฟังการสอบปากคำได้ตามกฎหมาย แต่ตอบแทนไม่ได้' : 'เข้าฟังได้เมื่อพนักงานสอบสวนอนุญาต'));
+      hd.append(ht, x);
+      const body = el('div', 'ivlw-body');
+      const err = el('div', 'ivlw-err'); err.setAttribute('role', 'alert');
+      const input = (label, key, attr) => {
+        const lb = el('label', 'ivlw-f' + (attr && attr.wide ? ' is-w' : '')); lb.append(el('span', '', label));
+        const i = el('input', 'form-control'); i.type = (attr && attr.type) || 'text';
+        i.value = i.type === 'time' ? String(L[key] || '').replace('.', ':') : L[key] || '';
+        if (attr && attr.ph) i.placeholder = attr.ph;
+        i.addEventListener('input', () => { L[key] = i.type === 'time' ? i.value.replace(':', '.') : i.value.trim(); });
+        lb.append(i); return lb;
+      };
+      const choose = (label, key, opts) => {
+        const w = el('div', 'ivlw-f is-w'); w.append(el('span', '', label));
+        const g = el('div', 'ivlw-seg'); g.setAttribute('role', 'group'); g.setAttribute('aria-label', label);
+        const bs = opts.map(([v, t]) => { const b = el('button', '', t); b.type = 'button'; b.addEventListener('click', () => { L[key] = v; paint(); }); return [v, b]; });
+        const paint = () => { bs.forEach(([v, b]) => { b.classList.toggle('is-on', L[key] === v); b.setAttribute('aria-pressed', String(L[key] === v)); }); err.textContent = ''; };
+        paint(); g.append(...bs.map(b => b[1])); w.append(g); return w;
+      };
+      const grid = el('div', 'ivlw-grid');
+      grid.append(input('ชื่อทนายความ', 'name', { wide: true, ph: 'คำนำหน้า ชื่อ สกุล' }), input('ใบอนุญาตเลขที่', 'license'), input('วันหมดอายุ', 'expires'), input('โทรศัพท์', 'phone', { type: 'tel' }), input('เลขคดี / เลขรับเรื่อง', 'caseNo'), input('สำนักงาน', 'office', { wide: true }));
+      if (!suspect) grid.append(choose('ให้ทนายเข้าฟังไหม', 'allow', [['yes', 'อนุญาต มีเงื่อนไข'], ['no', 'ไม่อนุญาต รอข้างนอก']]),
+        choose('เกี่ยวข้องกับฝ่ายผู้ถูกกล่าวหาไหม', 'conflict', [['none', 'ไม่เกี่ยวข้อง'], ['related', 'เกี่ยวข้อง']]));
+      grid.append(input('ปรึกษากันก่อนสอบ ตั้งแต่', 'from', { type: 'time' }), input('ถึงเวลา', 'to', { type: 'time' }));
+      if (suspect) grid.append(input('พยานรู้เห็น (ลงชื่อในหนังสือ)', 'eyewitness', { wide: true }));
+      const rc = el('label', 'ivlw-ck'); const ck = el('input'); ck.type = 'checkbox'; ck.checked = L.record !== false;
+      ck.addEventListener('change', () => { L.record = ck.checked; });
+      rc.append(ck, el('span', '', 'บันทึกภาพและเสียงตลอดการสอบ'));
+      const help = el('details', 'ivlw-help'); help.append(el('summary', '', 'ถ้าทนายตอบแทนหรือชี้นำ ทำอย่างไร'));
+      IV_LAWYER_LEVELS.forEach(l => { const d = el('div'); d.append(el('b', '', l[0]), el('p', '', l[1])); help.append(d); });
+      body.append(grid, rc, help);
+      const ft = el('div', 'ivlw-ft');
+      const need = () => { if (!suspect && !L.allow) { err.textContent = 'เลือกก่อนว่าให้ทนายเข้าฟังไหม'; const g = body.querySelector('.ivlw-seg button'); if (g) g.focus(); return false; } return true; };
+      const see = el('button', 'btn btn-outline-secondary', 'ดูหนังสือแจ้ง / พิมพ์'); see.type = 'button';
+      see.addEventListener('click', async () => { if (!need()) return; see.disabled = true; await ivLawyerNotice(o.rec(), L); see.disabled = false; });
+      const go = el('button', 'btn btn-primary fw-bold', o.next || 'ต่อไป'); go.type = 'button';
+      go.addEventListener('click', () => { if (need()) end(L); });
+      ft.append(err, see, go);
+      box.append(hd, body, ft); ov.append(box); document.body.append(ov);
+      (body.querySelector('input') || go).focus();
+    });
+  }
+
+  // หนังสือแจ้งทนายความ: ตัวอย่างบนจอ + พิมพ์ + Word (เนื้อหาจาก server ชุดเดียวกัน)
+  async function ivLawyerNotice(rec, L) {
+    let res;
+    showLoader(true);
+    try {
+      const D = rec.data || {};
+      res = await callApi('apiLawyerNotice', { kind: rec.kind, data: { date: D.date || '', time: D.time || '', station: D.station || '', at: D.at || '', digits: D.digits || '', person: { name: (D.person || {}).name || '' }, investigators: D.investigators || [], lawyer: L } });
+    } catch (e) { showLoader(false); return showError(e); }
+    showLoader(false);
+    if (!res || !res.success) return showApiError(res, 'ทำหนังสือแจ้งทนายความไม่สำเร็จ');
+    const E = s => escapeHtml(String(s == null ? '' : s));
+    const m = res.doc;
+    const html = '<!doctype html><html lang="th"><head><meta charset="utf-8"><title>' + E(res.fileName) + '</title><style>@page{size:A4;margin:0}*{box-sizing:border-box}body{margin:0;background:#e5e9f0;font:400 16pt/1.35 "TH SarabunPSK","TH Sarabun New",Sarabun,sans-serif;color:#000}' +
+      '.s{width:210mm;max-width:100%;min-height:296mm;margin:14px auto;padding:20mm 20mm 15mm 25mm;background:#fff;box-shadow:0 4px 18px rgba(15,23,42,.18)}h1{font-size:20pt;line-height:1.25;margin:0;text-align:center}.c{text-align:center;font-size:14pt;margin:0 0 6pt}.r{text-align:right}p{margin:0}ol{margin:2pt 0;padding-left:8mm}li{margin-bottom:2pt}.l{font-weight:700;text-indent:15mm;margin:6pt 0 2pt}.k{padding-left:8mm;text-indent:-8mm}' +
+      '.g{display:grid;grid-template-columns:1fr 1fr;gap:20pt 0;text-align:center;margin-top:24pt}@media(max-width:700px){.s{padding:18px;min-height:0;font-size:15px}h1{font-size:18px}.c{font-size:13px}.g{grid-template-columns:1fr}}@media print{body{background:#fff}.s{margin:0;box-shadow:none;width:210mm;padding:20mm 20mm 15mm 25mm;font-size:16pt}.g{grid-template-columns:1fr 1fr}}</style></head><body><div class="s">' +
+      '<h1>' + E(m.title) + '<br>' + E(m.sub) + '</h1><p class="c">(' + E(m.law) + ')</p>' + m.head.map((h, i) => '<p' + (i < 2 ? ' class="r"' : '') + '>' + E(h) + '</p>').join('') +
+      (m.checks || []).map(c => '<p class="k">' + (c[0] ? '☑' : '☐') + '&nbsp; ' + E(c[1]) + '</p>').join('') + '<p class="l">' + E(m.lead) + '</p><ol' + (/[๐-๙]/.test(m.head.join('')) ? ' style="list-style-type:thai"' : '') + '>' + m.items.map(t => '<li>' + E(t) + '</li>').join('') + '</ol><p style="text-indent:15mm">' + E(m.close) + '</p>' +
+      '<div class="g">' + m.signers.map(s => '<div>ลงชื่อ.......................................<br>(' + E(s[1] || '.......................................') + ')<br>' + E(s[0]) + '</div>').join('') + '</div></div></body></html>';
+    const ov = el('div', 'ivpv-ov'); const box = el('div', 'ivpv-box'); box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true');
+    const hd = el('div', 'ivpv-hd'); const acts = el('div', 'ivpv-act');
+    const ifr = el('iframe', 'ivpv-ifr'); ifr.title = 'ตัวอย่างหนังสือแจ้งทนายความ'; ifr.setAttribute('srcdoc', html);
+    const close = () => { document.removeEventListener('keydown', onKey, true); ov.remove(); };
+    const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    document.addEventListener('keydown', onKey, true);
+    acts.append(actionButton('btn-sm btn-outline-secondary', 'fa-print', 'พิมพ์', () => { ifr.contentWindow.focus(); ifr.contentWindow.print(); }),
+      actionButton('btn-sm btn-primary fw-bold', 'fa-file-word', 'Word', () => downloadBase64(res.base64, res.mimeType, res.fileName)), actionButton('btn-sm btn-outline-secondary', 'fa-xmark', 'ปิด', close));
+    hd.append(el('b', 'ivpv-t', 'หนังสือแจ้งทนายความ'), acts);
+    const bd = el('div', 'ivpv-body'); bd.append(ifr); box.append(hd, bd); ov.append(box); document.body.append(ov);
+  }
+
+  /* ---------- บทพูดก่อนเริ่มถาม ---------- */
+  // แนะนำตัว → (ทนายความ) → ผู้ให้ถ้อยคำ : ใช้ใน ivScriptItems
+  function ivPrePhases(R, w) {
+    const D = R.data;
+    const L = D.lawyer || {};
+    const p = w.p;
+    const q = p === 'ค่ะ' ? 'คะ' : p;
+    const me = p === 'ค่ะ' ? 'ดิฉัน' : 'ผม';
+    const inv = ivInvestigators(D)[0] || {};
+    const who = IV_KIND[R.kind];
+    const others = (D.attendees || []).filter(a => (a.name || a.role) && !ivIsLawyer(a));
+    const inside = ivLawyerInside(R.kind, L);
+    const topic = ivTopicIds(R).map(ivShort).join(' ');
+    const intro = [{ say: 'สวัสดี' + p + ' ' + me + ' ' + (inv.name || 'เจ้าหน้าที่') + (inv.pos ? ' ' + inv.pos : '') + ' เป็นผู้สอบปากคำในวันนี้' + p + (topic && !w.child ? ' เรื่อง' + topic : '') }];
+    if (L.record !== false) intro.push({ say: 'วันนี้จะบันทึกภาพและเสียงตลอดการสอบปากคำ เพื่อความโปร่งใสของทุกฝ่าย' + p, why: L.has === 'yes' ? '' : 'พูดเมื่อเปิดกล้องหรืออัดเสียง' });
+    if (others.length) intro.push({ say: 'วันนี้มีผู้ร่วมฟัง ' + others.map(a => (a.role || 'ผู้ร่วมฟัง') + (a.name ? ' ' + a.name : '')).join(', ') });
+    if (others.some(a => /ล่าม/.test(a.role || ''))) intro.push({ say: 'ขอให้ล่ามสาบานตนก่อน แล้วแปลให้ครบและถูกต้องตามที่พูด' + p, why: 'ป.วิ.อ. ม.13' });
+    const out = [{ key: 'intro', title: 'แนะนำตัว', pre: true, items: intro }];
+    if (L.has === 'yes') {
+      const to = 'เรียนคุณ' + String(L.name || '').replace(/^(นาย|นางสาว|นาง|น\.ส\.)\s*/, '') + ' ทนายความ' + p + ' ';
+      const items = [];
+      if (R.kind !== 'suspect' && !inside) {
+        items.push({ say: to + 'วันนี้เป็นการสอบปากคำในฐานะ' + who + ' ยังไม่ได้แจ้งข้อหา และต้องรักษาความลับของสำนวน จึงขอเชิญรอที่ห้องรับรอง' + p, why: 'ป.วิ.อ. ม.133' },
+          { say: (L.from && L.to ? 'ได้ให้เวลาปรึกษากันแล้ว ตั้งแต่ ' + L.from + ' ถึง ' + L.to + ' น.' : 'ก่อนเข้าห้อง ขอให้เวลาปรึกษากันตามสมควร') + p },
+          { say: 'ถ้ามีเหตุต้องแจ้งข้อหา จะหยุดสอบทันที แล้วเชิญทนายเข้าฟัง' + p, why: 'ป.วิ.อ. ม.134/3' });
+      } else {
+        items.push({ say: to + (R.kind === 'suspect' ? 'ท่านเข้าฟังการสอบปากคำได้ตามกฎหมาย ในฐานะผู้เข้าฟัง' : 'พนักงานสอบสวนอนุญาตให้นั่งฟังได้ โดยมีเงื่อนไข') + p, why: R.kind === 'suspect' ? 'ป.วิ.อ. ม.134/3' : 'ดุลพินิจพนักงานสอบสวน · ป.วิ.อ. ม.133' });
+        if (R.kind === 'suspect') items.push({ say: (L.from && L.to ? 'ได้ให้เวลาปรึกษากันเป็นการส่วนตัวแล้ว ตั้งแต่ ' + L.from + ' ถึง ' + L.to + ' น.' + p : 'ต้องการเวลาปรึกษากับผู้ต้องหาเป็นการส่วนตัวก่อนไหม' + q) });
+        items.push({ say: 'ขอให้' + who + 'ตอบเอง ขอความร่วมมือไม่ตอบแทน ไม่กระซิบ และไม่บอกคำตอบ' + p },
+          { say: 'ขอไม่บันทึกภาพหรือเสียงเอง และไม่คัดลอกเอกสารในสำนวน' + p });
+        if (R.kind === 'suspect') items.push({ say: 'ถ้าเห็นว่าคำถามไม่ชอบ หรือบันทึกไม่ตรงคำพูด ทักท้วงได้ทันที จะแนะนำให้ใช้สิทธิไม่ให้การ หรือขอพักปรึกษาก็ได้' + p });
+        else items.push({ say: 'ถ้ามีการชี้นำคำตอบ จะขอเชิญรอข้างนอก แล้วสอบต่อ' + p });
+      }
+      items.push({ say: 'ถ้าเข้าใจตรงกัน ขอให้อ่านและลงชื่อในหนังสือแจ้งข้อปฏิบัติ' + p, notice: true });
+      out.push({ key: 'lawyer', title: 'พูดกับทนายความ', pre: true, items });
+    }
+    const last = { say: 'สอบเสร็จจะอ่านให้ฟัง หรือให้อ่านเอง ถ้าไม่ถูกต้องแก้ได้ก่อนลงชื่อ' + p, why: 'ป.วิ.อ. ม.11' };
+    let open;
+    if (w.child) open = w.childOpen.concat([last]);
+    else if (R.kind === 'suspect') open = [
+      { say: w.nick + 'มีสิทธิจะให้การหรือไม่ให้การก็ได้ ถ้าให้การ ถ้อยคำอาจใช้เป็นพยานหลักฐานในการพิจารณาคดีได้' + p, why: 'ป.วิ.อ. ม.134/4' },
+      { say: 'มีสิทธิให้ทนายความหรือผู้ที่ไว้วางใจเข้าฟังได้ ' + (inside ? 'วันนี้มีทนายความมาด้วยแล้ว' + p : 'ถ้าไม่มีทนายและต้องการ รัฐจัดหาให้ ต้องการทนายความไหม' + q), why: 'ป.วิ.อ. ม.134/1 · ม.134/3' },
+      { say: 'แก้ข้อหา นำพยานหลักฐานมาแสดง หรือให้การเป็นหนังสือเพิ่มเติมได้' + p, why: 'ป.วิ.อ. ม.134' },
+      { say: 'ขอให้ตอบด้วยตัวเอง ไม่เข้าใจให้ถามซ้ำ เหนื่อยขอพักได้' + p }, last,
+      { say: 'ต่อไปขอแจ้งข้อเท็จจริงที่กล่าวหาว่า ... และแจ้งข้อหา ... (อ่านจากแบบฟอร์ม)', why: 'ป.วิ.อ. ม.134', binds: ['facts', 'charge'] }];
+    else open = [
+      { say: 'วันนี้เชิญ' + w.nick + 'มาให้ถ้อยคำในฐานะ' + who + p + ' ขอให้สาบานตนว่าจะพูดความจริง', binds: ['relation'] },
+      { say: 'เล่าเฉพาะสิ่งที่รู้เห็นเอง จำไม่ได้ให้บอกว่าจำไม่ได้ ไม่ต้องเดา' + p },
+      { say: 'คำถามใดที่ตอบแล้วอาจทำให้ตัวเองถูกฟ้องคดีอาญา ไม่ตอบก็ได้' + p, why: 'ป.วิ.อ. ม.234' },
+      { say: 'ขอให้ตอบด้วยตัวเอง ไม่เข้าใจให้ถามซ้ำ เหนื่อยขอพักได้' + p }, last];
+    out.push({ key: 'open', title: 'พูดกับ' + who, pre: true, items: open });
+    return out;
+  }
+
+  // หน้าอ่านทีละขั้น ตัวใหญ่ — จบแล้วจดเวลา (เมื่อมีข้อมูลทนาย)
+  function ivPreReadOpen() {
+    const R = Iv.rec;
+    if (!R) return;
+    const steps = ivScriptItems().filter(x => x.pre);
+    let at = 0;
+    const ov = el('div', 'ivpre-ov');
+    const box = el('div', 'ivlw-box ivpre-box'); box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-label', 'บทพูดก่อนเริ่มถาม');
+    const close = () => { document.removeEventListener('keydown', onKey, true); ov.remove(); };
+    const onKey = e => { if (e.key === 'Escape' && !document.querySelector('.ivpv-ov')) { e.stopPropagation(); close(); } };
+    document.addEventListener('keydown', onKey, true);
+    const paint = () => {
+      const s = steps[at];
+      const hd = el('div', 'ivlw-hd'); const ht = el('div');
+      ht.append(el('small', '', 'ก่อนเริ่มถาม · ' + (at + 1) + '/' + steps.length), el('h2', '', s.title.replace(/^\d+\.\s*/, '')));
+      const skip = el('button', 'ivlw-x is-t', 'ข้าม'); skip.type = 'button'; skip.addEventListener('click', close);
+      hd.append(ht, skip);
+      const body = el('div', 'ivlw-body');
+      s.items.forEach(it => {
+        const d = el('div', 'ivpre-say'); d.append(el('p', '', it.natural || it.say));
+        if (it.why) d.append(el('small', '', it.why));
+        if (it.notice) d.append(actionButton('btn-sm btn-outline-primary', 'fa-file-signature', 'เปิดหนังสือแจ้ง', () => ivLawyerNotice(R, R.data.lawyer)));
+        body.append(d);
+      });
+      const ft = el('div', 'ivlw-ft');
+      const prev = el('button', 'btn btn-outline-secondary', 'ก่อนหน้า'); prev.type = 'button'; prev.hidden = !at; prev.addEventListener('click', () => { at--; paint(); });
+      const end = at === steps.length - 1;
+      const go = el('button', 'btn btn-primary fw-bold', end ? 'เริ่มถาม' : 'พูดแล้ว ถัดไป'); go.type = 'button';
+      go.addEventListener('click', () => {
+        if (!end) { at++; return paint(); }
+        close();
+        if (Iv.rec === R && R.data.lawyer && R.data.lawyer.has) { R.data.lawyer.readAt = new Date().toISOString(); ivMarkDirty(); }
+        if (Iv.rec === R && Iv.tab !== 'script') { Iv.tab = 'script'; ivRenderWork(); }
+      });
+      ft.append(prev, go);
+      box.replaceChildren(hd, body, ft);
+      go.focus();
+    };
+    ov.append(box); document.body.append(ov); paint();
+  }
+</script>

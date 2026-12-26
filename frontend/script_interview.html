@@ -44,6 +44,7 @@
   async function loadInterviewPage() {
     const host = document.getElementById('ivBody');
     if (!host) return;
+    if (Iv.ask) return ivAskRender();   // รอบ 84: ตั้งประเด็นสอบจากคดี
     if (Iv.setup) return ivRenderSetup();
     if (Iv.rec) return ivRenderWork();
     host.replaceChildren(el('div', 'small text-secondary', 'กำลังโหลด...'));
@@ -72,7 +73,7 @@
     const dots = el('span', 'iv-mac-dots'); dots.append(el('i', 'is-r'), el('i', 'is-y'), el('i', 'is-g'));
     const htx = el('div', 'iv-mac-htx');
     htx.append(el('b', '', 'ระบบสอบปากคำอัจฉริยะ (ทุกคดี)'), el('small', '', 'บันทึกไว้แก้ไขต่อได้ตลอด · สำรองไฟล์เสียงใน Drive 7 วันแล้วลบอัตโนมัติเพื่อประหยัดพื้นที่'));
-    hd.append(dots, htx, el('span', 'ms-auto'), actionButton('btn-sm btn-primary fw-bold iv-ai-cta', 'fa-microphone-lines', '+ เริ่มสอบปากคำใหม่', () => ivNew()));
+    hd.append(dots, htx, el('span', 'ms-auto'), actionButton('btn-sm btn-outline-primary fw-bold', 'fa-list-check', 'ตั้งประเด็นจากคดี', () => ivAskOpen()), actionButton('btn-sm btn-primary fw-bold iv-ai-cta', 'fa-microphone-lines', '+ เริ่มสอบปากคำใหม่', () => ivNew()));
     wrap.append(hd);
     const bar = el('div', 'iv-list-bar mb-2');
     const q = el('input', 'form-control form-control-sm iv-search');
@@ -134,6 +135,7 @@
       } catch (e) { /* skip */ }
     }
     const p = preset || {};
+    Iv.ask = null;
     const me0 = Iv.me || (typeof currentUser !== 'undefined' && currentUser ? { name: currentUser.displayName || '', position: currentUser.position || '', phone: currentUser.phone || '' } : {});
     const sp = ivSplitPre(p.name || ((p.data || {}).person || {}).name || '');
     const nowD = new Date();
@@ -152,7 +154,7 @@
       attendees: Array.isArray((p.data || {}).attendees) ? p.data.attendees.map(a => ({ role: a.role || '', name: a.name || '', note: '' })) : [],
       pickInv: -1, pickInvQ: '', pickWit: false, pickWitQ: '',
       link: p.caseId ? 'C:' + p.caseId : p.companyId ? 'B:' + p.companyId : '',
-      text: '', prompt: '', files: [], links: [], summary: '', topicIds: p.topicIds || [], tailored: [], why: {}, persons: [], facts: [], q: '', preset: p
+      text: '', prompt: '', files: [], links: [], summary: '', topicIds: p.topicIds || [], tailored: p.tailored || [], why: {}, persons: [], facts: [], q: '', preset: p
     };
     if (AppNav.page !== 'interview') showPage('interview'); else ivRenderSetup();
   }
@@ -170,6 +172,7 @@
       accuser: R.data.accuser || '', suspect: R.data.suspect || '', digits: R.data.digits || 'thai',
       investigators: invs, before: invs[0].name || '',
       attendees: (R.data.attendees || []).map(a => ({ role: a.role || '', name: a.name || '', note: '' })),
+      lawyer: R.data.lawyer ? Object.assign({}, R.data.lawyer) : null,
       pickInv: -1, pickInvQ: '', pickWit: false, pickWitQ: '',
       link: R.caseId ? 'C:' + R.caseId : R.companyId ? 'B:' + R.companyId : '',
       text: '', prompt: ((R.data.prompts || []).find(x => x.src === 'ก่อนสอบ') || {}).text || '', files: [], links: (R.data.links || []).slice(), summary: R.data.brief || '', topicIds: ivTopicIds(R).slice(), tailored: (R.data.tailored || []).slice(), why: {}, persons: [], facts: [], q: ''
@@ -207,6 +210,7 @@
       recorder: leadInv.name,
       investigators: cleanInvs.length ? cleanInvs : [leadInv],
       attendees: cleanAtts,
+      lawyer: S.lawyer || baseData.lawyer || null,
       topicIds: (S.topicIds || []).slice(),
       brief: S.summary || baseData.brief || '',
       tailored: (S.tailored || []).slice(),
@@ -431,6 +435,10 @@
       attBtns.append(b);
     });
     subAh.append(attBtns); subA.append(subAh);
+    const lw = el('button', 'ivlw-state' + (S.lawyer ? ' is-set' : '')); lw.type = 'button';
+    lw.append(el('span', '', 'ทนายความ: ' + ivLawyerState(S.kind, S.lawyer)), el('b', '', S.lawyer && S.lawyer.has === 'yes' ? 'แก้ / หนังสือแจ้ง' : 'มีทนายมาด้วย'));
+    lw.addEventListener('click', ivLawyerFromSetup);
+    subA.append(lw);
     (S.attendees || []).forEach((a, idx) => {
       const aRow = el('div', 'iv-att-row mt-2');
       const rIn = el('input', 'form-control form-control-sm'); rIn.placeholder = 'ฐานะ'; rIn.value = a.role || '';
@@ -931,8 +939,10 @@
 
   async function ivStartFromSetup() {
     const S = Iv.setup;
+    if (!(await ivLawyerGate(S))) return;   // รอบ 83: มีทนายมาด้วยไหม
+    if (Iv.setup !== S) return;
     if (!S.analyzed && ((S.text || '').trim().length >= 15 || (S.prompt || '').trim() || S.files.length || (S.links || []).length)) await ivAnalyze(true);
-    if (!S.topicIds.length) { const ok = await Swal.fire({ icon: 'question', title: 'ยังไม่ได้เลือกฐานความผิด', text: 'สอบต่อโดยไม่มีแนวคำถาม?', showCancelButton: true, confirmButtonText: 'สอบต่อ', cancelButtonText: 'กลับไปเลือก' }); if (!ok.isConfirmed) return; }
+    if (!S.topicIds.length && !(S.tailored || []).length) { const ok = await Swal.fire({ icon: 'question', title: 'ยังไม่ได้เลือกฐานความผิด', text: 'สอบต่อโดยไม่มีแนวคำถาม?', showCancelButton: true, confirmButtonText: 'สอบต่อ', cancelButtonText: 'กลับไปเลือก' }); if (!ok.isConfirmed) return; }
     const initPrompt = String(S.prompt || '').trim();
     const cleanInvs = (S.investigators || []).filter(v => v && (v.name || v.pos)).map(v => ({ name: String(v.name || '').trim(), pos: String(v.pos || '').trim(), phone: String(v.phone || '').trim() }));
     const cleanAtts = (S.attendees || []).filter(a => a && (a.name || a.role)).map(a => ({ role: String(a.role || 'ผู้ร่วมฟัง').trim(), name: [a.name, a.note].filter(Boolean).join(' ').trim() }));
@@ -955,6 +965,7 @@
         ivSyncBefore(R.data);
       }
       R.data.attendees = cleanAtts;
+      if (S.lawyer) R.data.lawyer = S.lawyer;
       const nc = S.link.indexOf('C:') === 0 ? S.link.slice(2) : '';
       const nb = S.link.indexOf('B:') === 0 ? S.link.slice(2) : '';
       if (nb !== R.companyId) R.evId = '';
@@ -989,7 +1000,8 @@
         station: S.station || 'กก.4 บก.ปอศ.', at: S.at || S.station || 'กก.4 บก.ปอศ.', accuser: S.accuser || '', suspect: S.suspect || '',
         before: [leadInv.name, leadInv.pos].filter(Boolean).join('  '), recorder: leadInv.name, investigators: cleanInvs.length ? cleanInvs : [leadInv], attendees: cleanAtts, qa: [], digits: S.digits || 'thai', relation: S.kind === 'suspect' ? '' : 'ไม่เกี่ยวข้อง สาบานตนแล้ว' }, p.data || {}) };
     Iv.rec.data.person = Object.assign({}, (p.data || {}).person || {}, { name: S.name || ((p.data || {}).person || {}).name || '', phone: S.phone || ((p.data || {}).person || {}).phone || '' });
-    Object.assign(Iv.rec.data, { topicIds: S.topicIds.slice(), brief: S.summary, tailored: S.tailored, links: (S.links || []).slice(), prompts: initPrompt ? [{ id: 'p0', at: new Date().toISOString(), t: 0, src: 'ก่อนสอบ', text: initPrompt }] : [] });
+    Object.assign(Iv.rec.data, { topicIds: S.topicIds.slice(), brief: S.summary, tailored: S.tailored, links: (S.links || []).slice(), prompts: initPrompt ? [{ id: 'p0', at: new Date().toISOString(), t: 0, src: 'ก่อนสอบ', text: initPrompt }] : [], lawyer: S.lawyer || null });
+    if (p.askQa) Iv.rec.data.qa = (p.tailored || []).map(q => ({ q: q.q, a: '' }));   // รอบ 84: ข้อที่เลือกจากหน้าตั้งประเด็น อยู่ในแบบทันที
     IvDoc.ai = new Set();
     IvDoc.edit = false;
     ivApplyPrefill(S.form);
@@ -1003,9 +1015,11 @@
     await ivLoadTopics();
     Iv.group = 0;
     ivRenderWork();
+    ivPreReadOpen();
   }
 
   async function ivOpen(id) {
+    Iv.ask = null;
     showLoader(true);
     try {
       await ivEnsureIndex();
@@ -1077,6 +1091,7 @@
     const acts = el('div', 'iv-work-acts');
     acts.append(dirty,
       actionButton('btn-sm btn-outline-secondary', 'fa-sliders', 'ตั้งค่า / ฐานความผิด', ivEditSetup),
+      actionButton('btn-sm btn-outline-secondary', 'fa-scale-balanced', R.data.lawyer && R.data.lawyer.has === 'yes' ? 'ทนาย ✓' : 'ทนาย', ivLawyerFromWork),
       actionButton('btn-sm btn-outline-info fw-bold', 'fa-eye', 'ดูตัวอย่าง / พิมพ์', () => ivOpenDocPreview(R)),
       actionButton('btn-sm btn-primary fw-bold iv-save-btn', 'fa-floppy-disk', 'บันทึกไว้แก้ไขต่อ', () => ivSave()),
       actionButton('btn-sm btn-outline-primary fw-bold', 'fa-file-word', 'Word (' + (R.kind === 'suspect' ? 'ส 56-5' : 'ส 56-4') + ')', ivWord));

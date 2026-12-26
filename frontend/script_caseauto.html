@@ -1,0 +1,593 @@
+<script>
+  /* =====================================================================
+     รอบ 84 — คดีโหมดอัตโนมัติ (หน้าตาใหม่ · แท็บภาพรวมของคดี)
+     วางไฟล์อะไรก็ได้ → AI คัดแยก → รอคุณยืนยัน → เข้าหลายเมนูพร้อมกัน → บอกว่าต้องเก็บอะไรต่อ
+     โหมดทำทีละขั้น = หน้าขั้นตอนเดิม ใช้ข้อมูลชุดเดียวกัน · ไม่มีอะไรเข้าคดีก่อนกดยืนยัน
+     เรียกจาก nsCaseHeadDraw (script_newpages) · ชื่อใหม่ทุกตัวขึ้นต้น Ns / ns
+     ===================================================================== */
+  const NsAuto = { caseId: '', data: null, error: '', loading: false, view: 'home', sel: null, gap: 'miss', jobs: [], running: 0, paper: null, detail: null, busy: false };
+
+  const NsAutoMime = [[/\.jpe?g$/i, 'image/jpeg'], [/\.png$/i, 'image/png'], [/\.webp$/i, 'image/webp'], [/\.gif$/i, 'image/gif'], [/\.hei[cf]$/i, 'image/heic'], [/\.pdf$/i, 'application/pdf'],
+    [/\.docx$/i, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'], [/\.xlsx$/i, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'], [/\.csv$/i, 'text/csv'], [/\.txt$/i, 'text/plain'],
+    [/\.mp3$/i, 'audio/mpeg'], [/\.m4a$/i, 'audio/mp4'], [/\.wav$/i, 'audio/wav'], [/\.ogg$/i, 'audio/ogg'], [/\.aac$/i, 'audio/aac']];
+
+  // เรื่องที่คดีแต่ละประเภทต้องมี: c = รหัสงานในขั้นตอน (สถานะมาจากงานและหลักฐานเดียวกับโหมดทำทีละขั้น) · a = สิ่งที่ควรทำ
+  const NsTopics = {
+    gambling: [
+      { t: 'ข้อมูลเว็บไซต์', c: ['W01'], n: 'ภาพหน้าเว็บ ชื่อโดเมน วันเวลาที่เปิดดู' },
+      { t: 'เจ้าของโดเมนและช่องทางแอดมิน', c: ['W13', 'W12'], n: 'ผลตรวจโดเมน และบัญชีที่ใช้ติดต่อ' },
+      { t: 'ประจำวันก่อนล่อเล่น', c: ['W03'], n: 'เลขข้อและวันเวลา', a: 'attach' },
+      { t: 'หลักฐานการล่อเล่น', c: ['W04', 'W05', 'W06', 'W07'], n: 'สมัคร ฝาก เล่น ถอน พร้อมภาพและเวลา' },
+      { t: 'ผู้ใช้ IP ของแอดมิน', c: ['H01', 'H05', 'H04'], n: 'IP ผู้ให้บริการ และสถานที่' },
+      { t: 'เส้นทางการเงิน', c: ['M01'], n: 'รายการเดินบัญชีของบัญชีที่พบ', a: 'money' },
+      { t: 'ตัวเจ้าของบัญชี', c: ['P01'], n: 'ข้อมูลผู้เปิดบัญชีจากธนาคาร', a: 'letter' },
+      { t: 'ที่อยู่ของผู้เกี่ยวข้อง', c: ['P02'], n: 'ทะเบียนราษฎร หรือที่อยู่ปัจจุบัน', a: 'attach' },
+      { t: 'สถานที่เป้าหมาย', c: ['L01', 'L02'], n: 'ที่ตั้ง ภาพถ่าย และแผนที่', a: 'attach' }
+    ],
+    general: [
+      { t: 'คำให้การผู้กล่าวหา', c: ['G01'], n: 'เหตุเกิดอย่างไร เสียหายเท่าไร', a: 'ask:accuser' },
+      { t: 'ประจำวันรับคำร้องทุกข์', c: ['G02'], n: 'เลขข้อและวันเวลา', a: 'attach' },
+      { t: 'เอกสารจากผู้เสียหาย', c: ['G03'], n: 'หลักฐานที่ผู้เสียหายนำมามอบ', a: 'attach' },
+      { t: 'พยานหลักฐานอื่น', c: ['G04'], n: 'ภาพ แชต สัญญา หรือไฟล์ที่เกี่ยวข้อง', a: 'attach' },
+      { t: 'คำให้การพยาน', c: ['G05'], n: 'ผู้รู้เห็นเหตุการณ์', a: 'ask:witness' },
+      { t: 'เส้นทางการเงิน', c: ['G09'], n: 'รายการเดินบัญชีที่เกี่ยวข้อง', a: 'money' },
+      { t: 'ตัวผู้ต้องหา', c: ['G10'], n: 'ชื่อ เลขประจำตัว ที่อยู่' },
+      { t: 'สถานที่เกี่ยวข้อง', c: ['G14'], n: 'ที่เกิดเหตุ หรือที่อยู่ผู้ต้องหา', a: 'attach' },
+      { t: 'คำให้การผู้ต้องหา', c: ['G11'], n: 'แจ้งข้อหา แจ้งสิทธิ แล้วสอบ', a: 'ask:suspect' }
+    ],
+    nominee: [
+      { t: 'ผังผู้ถือหุ้นและผู้เกี่ยวข้อง', c: ['NM1'], n: 'นิติบุคคล กรรมการ ผู้ถือหุ้น' },
+      { t: 'เอกสารจากหน่วยงาน', c: ['NM2'], n: 'หนังสือตอบกลับของแต่ละหน่วย' },
+      { t: 'คำให้การพยาน', c: ['NM3'], n: 'ผู้ถือหุ้น กรรมการ ผู้ทำบัญชี', a: 'ask:witness' },
+      { t: 'เส้นทางการเงิน', c: ['M01'], n: 'ที่มาของเงินค่าหุ้น', a: 'money' },
+      { t: 'ตัวบุคคลที่เกี่ยวข้อง', c: ['P01'], n: 'ฐานะและความสัมพันธ์' },
+      { t: 'ที่อยู่ของผู้เกี่ยวข้อง', c: ['P02'], n: 'ทะเบียนราษฎร หรือที่อยู่ปัจจุบัน', a: 'attach' },
+      { t: 'สถานที่เป้าหมาย', c: ['L01', 'L02'], n: 'ที่ตั้ง ภาพถ่าย และแผนที่', a: 'attach' }
+    ]
+  };
+
+  Object.assign(NsIcons, {
+    inbox: '<path d="M4 13.5 6.5 5h11L20 13.5V18a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18z"/><path d="M4 13.5h4.5a3.5 3.5 0 0 0 7 0H20"/>',
+    spark: '<path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9zM18.5 16l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>',
+    upload: '<path d="M12 16V4.5m-4.5 4L12 4l4.5 4.5M4.5 15.5V18A1.5 1.5 0 0 0 6 19.5h12a1.5 1.5 0 0 0 1.5-1.5v-2.5"/>',
+    x: '<path d="M6 6l12 12M18 6 6 18"/>',
+    eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>'
+  });
+
+  /* ---------- โหมด ---------- */
+  function nsAutoOn(d) { return !!(d && d.caseData && d.caseData.isMember) && UiPrefs.caseMode !== 'step'; }
+
+  function nsAutoSwitch(autoNow) {
+    const row = nsEl('div', 'ns-mode');
+    const seg = nsEl('div', 'ns-seg');
+    seg.setAttribute('role', 'group');
+    seg.setAttribute('aria-label', 'โหมดทำคดี');
+    [['auto', 'spark', 'อัตโนมัติ'], ['step', 'list', 'ทำทีละขั้น']].forEach(m => {
+      const on = (m[0] === 'auto') === autoNow;
+      const b = nsAct(on ? 'is-on' : '', m[1], m[2], () => nsAutoPick(m[0]), 'mode:' + m[0]);
+      b.setAttribute('aria-pressed', String(on));
+      seg.append(b);
+    });
+    row.append(seg, nsEl('span', 's', 'สลับได้ทุกเมื่อ ข้อมูลชุดเดียวกัน'));
+    return row;
+  }
+
+  function nsAutoPick(mode) {
+    UiPrefs.caseMode = mode;
+    saveUiPrefs();
+    if (mode === 'step') return nsCaseGo('steps');
+    NsAuto.view = 'home';
+    if (caseView() === 'overview') nsCaseHeadDraw(); else goCase('overview');
+  }
+
+  function nsAutoOpen(file) {
+    NsAuto.sel = nsAutoSel(file);
+    const box = document.getElementById('nsAuto');
+    if (box) delete box.dataset.file;                 // ให้วาดฟอร์มใหม่
+  }
+
+  function nsAutoGo(view, file) {
+    NsAuto.view = view;
+    if (view === 'file') nsAutoOpen(file);
+    if (view !== 'file') nsAutoPaperDrop();
+    nsCaseHeadDraw();
+    const center = document.getElementById('shellCenter');
+    if (center) center.scrollTop = 0;
+    window.scrollTo(0, 0);
+  }
+
+  /* ---------- ข้อมูล ---------- */
+  function nsAutoFiles(state) { return ((NsAuto.data && NsAuto.data.files) || []).filter(f => f.state === state); }
+  function nsAutoFile() { return NsAuto.sel ? ((NsAuto.data && NsAuto.data.files) || []).find(f => f.attachmentId === NsAuto.sel.id) : null; }
+
+  async function nsAutoLoad() {
+    const id = AppNav.caseId;
+    NsAuto.loading = true;
+    let res;
+    try { res = await callApi('apiCaseAuto', id); } catch (error) { res = { success: false, message: error && error.message }; }
+    if (id !== AppNav.caseId || NsAuto.caseId !== id) return;
+    NsAuto.loading = false;
+    if (res && res.success) { NsAuto.data = res; NsAuto.error = ''; } else NsAuto.error = (res && res.message) || 'โหลดไม่สำเร็จ';
+    if (NsAuto.view === 'file') {
+      const f = nsAutoFile();
+      if (!f || f.state !== 'wait') NsAuto.view = NsAuto.busy ? 'file' : 'home';              // คนอื่นยืนยันหรือข้ามไปแล้ว
+      else if (!NsAuto.sel.touched && JSON.stringify(f) !== JSON.stringify(NsAuto.sel.file)) nsAutoOpen(f);   // ยังไม่ได้แตะ → แสดงค่าล่าสุด
+    }
+    nsAutoRefresh();
+  }
+
+  function nsAutoRefresh() {
+    if (nsOn() && AppNav.page === 'caseDetail' && nsCaseReady() && caseView() === 'overview') nsSafe('โหมดอัตโนมัติ', () => nsCaseHeadDraw());
+  }
+
+  function nsAutoCaseIs(id) {
+    if (NsAuto.caseId === id) return;
+    nsAutoPaperDrop();
+    Object.assign(NsAuto, { caseId: id, data: null, error: '', loading: false, view: 'home', sel: null, gap: 'miss', jobs: NsAuto.jobs.filter(j => j.st !== 'err') });
+    nsAutoLoad();
+  }
+
+  /* ---------- เพิ่มไฟล์: เก็บเข้าคดี → AI อ่าน (ทำทีละ 2 ไฟล์) ---------- */
+  function nsAutoChoose() {
+    const i = nsEl('input');
+    i.type = 'file';
+    i.multiple = true;
+    i.addEventListener('change', () => nsAutoAdd(Array.from(i.files || [])));
+    i.click();
+  }
+
+  function nsAutoAdd(files) {
+    const id = AppNav.caseId;
+    files.forEach(f => {
+      const hit = NsAutoMime.find(m => m[0].test(f.name));
+      const mime = hit ? hit[1] : f.type;
+      const bad = !hit && !/^(image|audio)\/|pdf$/.test(mime || '') ? 'ยังไม่รองรับไฟล์ชนิดนี้' : f.size > 10 * 1024 * 1024 ? 'ไฟล์ใหญ่เกิน 10 MB' : '';
+      NsAuto.jobs.push({ name: f.name, file: f, mime: mime, caseId: id, st: bad ? 'err' : 'wait', msg: bad });
+    });
+    nsAutoPump();
+    nsAutoRefresh();
+  }
+
+  function nsAutoReadAgain(list) {
+    list.forEach(f => {
+      if (!NsAuto.jobs.some(j => j.id === f.attachmentId && j.st !== 'err')) NsAuto.jobs.push({ name: f.fileName, id: f.attachmentId, caseId: AppNav.caseId, st: 'wait', msg: '' });
+    });
+    nsAutoPump();
+    nsAutoRefresh();
+  }
+
+  function nsAutoPump() {
+    while (NsAuto.running < 2) {
+      const j = NsAuto.jobs.find(x => x.st === 'wait');
+      if (!j) return;
+      j.st = 'run';
+      NsAuto.running++;
+      nsAutoJob(j).finally(() => { NsAuto.running--; nsAutoPump(); });
+    }
+  }
+
+  async function nsAutoJob(j) {
+    try {
+      if (!j.id) {
+        const up = await callApi('apiAutoUpload', { caseId: j.caseId, fileName: j.name, mimeType: j.mime, base64: await readFileBase64(j.file) });
+        if (!up || !up.success) throw new Error((up && up.message) || 'อัปโหลดไม่สำเร็จ');
+        j.id = up.attachmentId;
+        j.file = null;
+      }
+      const rd = await callApi('apiAutoRead', j.id, j.type ? { type: j.type } : {});
+      if (!rd || !rd.success) throw new Error((rd && rd.message) || 'อ่านไฟล์ไม่สำเร็จ');
+      NsAuto.jobs.splice(NsAuto.jobs.indexOf(j), 1);
+    } catch (error) {
+      j.st = 'err';
+      j.msg = error && error.message ? error.message : String(error);
+    }
+    if (j.caseId === NsAuto.caseId) await nsAutoLoad();
+  }
+
+  /* ---------- วาด ---------- */
+  function nsAutoActs() {
+    if (NsAuto.view === 'file' && nsAutoFile()) {
+      return [nsAct('ns-btn2', 'x', 'ข้ามไฟล์นี้', nsAutoSkip), nsAct('ns-pri-yl', 'check', nsAutoFiles('wait').length > 1 ? 'ยืนยัน แล้วไปไฟล์ถัดไป' : 'ยืนยัน', nsAutoConfirm, 'next')];
+    }
+    return [nsAct('ns-pri-yl', 'upload', 'เพิ่มไฟล์', nsAutoChoose, 'next')];
+  }
+
+  function nsAutoDraw(box, d) {
+    const again = NsAuto.caseId === d.caseData.caseId && NsAuto.detail !== d;
+    NsAuto.detail = d;
+    nsAutoCaseIs(d.caseData.caseId);
+    if (again && !NsAuto.loading && !NsAuto.busy) nsAutoLoad();       // เปิดคดีเดิมซ้ำ หรือข้อมูลคดีเพิ่งเปลี่ยน
+    if (!box.dataset.drop) {
+      box.dataset.drop = '1';
+      ['dragenter', 'dragover'].forEach(k => box.addEventListener(k, event => { event.preventDefault(); box.dataset.over = '1'; }));
+      box.addEventListener('dragleave', event => { if (!box.contains(event.relatedTarget)) delete box.dataset.over; });
+      box.addEventListener('drop', event => { event.preventDefault(); delete box.dataset.over; nsAutoAdd(Array.from((event.dataTransfer && event.dataTransfer.files) || [])); });
+    }
+    const view = NsAuto.view;
+    if (view === 'file' && nsAutoFile()) {
+      if (box.dataset.file === NsAuto.sel.id && box.querySelector('.ns-aform')) return;      // กำลังตรวจอยู่: ไม่วาดทับของที่กรอกไว้
+      box.dataset.file = NsAuto.sel.id;
+      return nsSwap(box, nsAutoReview());
+    }
+    delete box.dataset.file;
+    nsSwap(box, view === 'gaps' ? nsAutoGaps(d) : nsAutoHome(d));
+  }
+
+  function nsAutoBack(title, sub) {
+    const row = nsEl('div', 'ns-aback');
+    const b = nsBtn('ns-btn2', () => nsAutoGo('home'), 'กลับ');
+    b.append(nsIcon('chevl', 'sm'));
+    const g = nsEl('div', 'ns-g');
+    g.append(nsEl('h2', 'ns-ct', title), nsEl('small', '', sub));
+    row.append(b, g);
+    return row;
+  }
+
+  // แถวไฟล์/เรื่อง: ไอคอน · ชื่อ · รายละเอียด · ป้าย · ปุ่มเดียว
+  function nsAutoRow(o) {
+    const row = nsEl('div', 'ns-arow');
+    const ic = nsEl('span', 'ns-lic');
+    if (o.tone) ic.dataset.tone = o.tone;
+    ic.append(nsIcon(o.icon));
+    const g = nsEl('div', 'ns-g');
+    g.append(nsEl('b', '', o.title), nsEl('small', '', o.sub));
+    if (o.tags && o.tags.length) {
+      const t = nsEl('div', 'ns-atags');
+      o.tags.forEach(x => t.append(nsEl('span', '', x)));
+      g.append(t);
+    }
+    row.append(ic, g);
+    if (o.act) row.append(nsAct('ns-btn2', '', o.act, o.run, o.key));
+    return row;
+  }
+
+  function nsAutoCard(title, count, kids) {
+    const c = nsEl('section', 'ns-cc');
+    const h = nsEl('h2', 'ns-ct', title);
+    if (count) h.append(nsEl('span', 'ns-fn', count));
+    c.append(h, ...kids);
+    return c;
+  }
+
+  const NsConf = { high: 'มั่นใจสูง', mid: 'มั่นใจปานกลาง', low: 'ไม่ค่อยมั่นใจ' };
+
+  function nsAutoHome(d) {
+    const left = nsEl('div', 'ns-acol');
+    const right = nsEl('div', 'ns-acol');
+    const drop = nsBtn('ns-drop', nsAutoChoose);
+    drop.dataset.nk = 'drop';
+    drop.append(nsIcon('inbox'), nsEl('b', '', 'วางไฟล์อะไรก็ได้ที่นี่'), nsEl('small', '', 'PDF · รูป · Word · Excel · เสียง — ไม่ต้องแยกเอง'));
+    left.append(drop);
+
+    const jobs = NsAuto.jobs.filter(j => j.caseId === NsAuto.caseId);
+    const wait = nsAutoFiles('wait');
+    const stuck = nsAutoFiles('read').filter(f => !jobs.some(j => j.id === f.attachmentId));
+    const rows = jobs.map(j => nsAutoRow({ icon: j.st === 'err' ? 'alert' : 'refresh', tone: j.st === 'err' ? 'bad' : '', title: j.name, sub: j.st === 'err' ? j.msg : j.st === 'wait' ? 'รอคิว' : j.id ? 'AI กำลังอ่าน…' : 'กำลังอัปโหลด…',
+      act: j.st === 'err' ? 'ปิด' : '', run: () => { NsAuto.jobs.splice(NsAuto.jobs.indexOf(j), 1); nsAutoRefresh(); }, key: 'job:' + j.name }));
+    wait.forEach(f => {
+      const names = {};
+      (f.values || []).forEach(v => { if (v.state !== 'same') names[v.t] = (names[v.t] || 0) + 1; });
+      const unsure = !f.type || f.conf === 'none' || f.conf === 'low';
+      rows.push(nsAutoRow({ icon: unsure ? 'help' : 'filetext', tone: unsure ? 'warn' : '', title: f.fileName,
+        sub: [f.typeLabel, NsConf[f.conf] || 'AI อ่านไม่ได้ เลือกประเภทเอง', NsConf[f.conf] ? f.note : ''].filter(Boolean).join(' · '), tags: NsAuto.data.targets.filter(t => names[t.k]).map(t => t.t + ' ' + names[t.k]),
+        act: unsure ? 'เลือกประเภท' : 'ตรวจ', run: () => nsAutoGo('file', f), key: 'file:' + f.attachmentId }));
+    });
+    stuck.forEach(f => rows.push(nsAutoRow({ icon: 'clock', tone: 'warn', title: f.fileName, sub: 'เก็บเข้าคดีแล้ว AI ยังอ่านไม่จบ', act: 'อ่านต่อ', run: () => nsAutoReadAgain([f]), key: 'read:' + f.attachmentId })));
+    if (NsAuto.error) rows.unshift(nsAutoRow({ icon: 'alert', tone: 'bad', title: 'โหลดรายการไฟล์ไม่สำเร็จ', sub: NsAuto.error, act: 'ลองใหม่', run: nsAutoLoad }));
+    else if (!NsAuto.data) rows.push(nsEl('p', 'ns-none', 'กำลังโหลด…'));
+    else if (!rows.length) rows.push(nsEl('p', 'ns-none', 'ไม่มีไฟล์รอยืนยัน'));
+    left.append(nsAutoCard('รอคุณยืนยัน', wait.length || '', rows));
+
+    const raw = nsAutoFiles('none').filter(f => !jobs.some(j => j.id === f.attachmentId));
+    if (raw.length) left.append(nsAutoCard('ไฟล์เดิมที่ AI ยังไม่ได้อ่าน', raw.length, [nsAutoRow({ icon: 'folder', title: raw[0].fileName + (raw.length > 1 ? ' และอีก ' + (raw.length - 1) + ' ไฟล์' : ''), sub: 'อ่านแล้วรอคุณยืนยันเหมือนไฟล์ใหม่', act: 'ให้ AI อ่าน', run: () => nsAutoReadAgain(raw.slice(0, 10)) })]));
+    if (NsAuto.data) {
+      const done = nsAutoFiles('done').concat(nsAutoFiles('old'));
+      const last = nsAutoFiles('done').sort((a, b) => String(b.at).localeCompare(String(a.at)))[0];
+      const b = nsBtn('ns-cc ns-adone', () => goCase('docs'));
+      const ic = nsEl('span', 'ns-lic');
+      ic.dataset.tone = 'ok';
+      ic.append(nsIcon('check'));
+      const g = nsEl('span', 'ns-g');
+      g.append(nsEl('b', '', 'เข้าคดีแล้ว ' + done.length + ' ไฟล์'), nsEl('small', '', last ? 'ล่าสุด: ' + last.fileName + (last.by ? ' · ' + last.by : '') : 'ดูไฟล์ทั้งหมดของคดี'));
+      b.append(ic, g, nsIcon('chevr', 'sm'));
+      left.append(b);
+    }
+
+    const st = nsTopicState(d);
+    const hero = nsEl('section', 'ns-chero');
+    hero.append(nsEl('p', '', 'มีหลักฐานแล้ว'), nsEl('h2', '', st.ok.length + ' จาก ' + (st.ok.length + st.miss.length) + ' เรื่อง'),
+      nsEl('p', '', st.miss.length ? 'ยังขาดอีก ' + st.miss.length + ' เรื่อง' + (st.wait.length ? ' · รอตอบกลับ ' + st.wait.length : '') : 'มีข้อมูลครบทุกเรื่องที่ต้องใช้'), nsAct('ns-btn2', '', st.miss.length ? 'ดูที่ยังขาด' : 'ดูทั้งหมด', () => { NsAuto.gap = st.miss.length ? 'miss' : 'ok'; nsAutoGo('gaps'); }));
+    right.append(hero);
+    if (st.miss.length) right.append(nsAutoCard('เก็บต่อ', '', st.miss.slice(0, 3).map(x => nsGapRow(x))));
+    right.append(nsAutoCard('สอบปากคำ', '', [nsAutoRow({ icon: 'mic', title: 'ให้ AI เสนอคำถามจากหลักฐานในคดี', sub: 'เลือกคน แล้วเลือกข้อที่จะถาม', act: 'ตั้งประเด็นสอบ', run: () => ivAskOpen({ caseId: d.caseData.caseId, back: 'case' }) })]));
+    const grid = nsEl('div', 'ns-agrid');
+    grid.append(left, right);
+    return [grid];
+  }
+
+  /* ---------- หลักฐานที่ต้องเก็บต่อ ---------- */
+  function nsTopicState(d) {
+    const out = { ok: [], miss: [], wait: [] };
+    const ev = d.stepEvidence || {};
+    (NsTopics[caseCat(d.caseData)] || NsTopics.general).forEach(t => {
+      const of = c => (d.tasks || []).filter(x => x.playbookCode === c);
+      const need = t.c.filter(c => { const l = of(c); return !l.length || l.some(x => x.status !== 'ยกเลิก'); });
+      if (!need.length) return;                         // งานถูกยกเลิก = คดีนี้ไม่ต้องใช้เรื่องนี้
+      const now = [];
+      let missing = null;
+      need.forEach(c => {
+        const live = of(c).filter(x => x.status !== 'ยกเลิก');
+        const e = ev[c] || {};
+        const lines = c === 'NM1' && !d.nomCompany ? [] : e.lines || [];
+        const part = lines.map(l => String(l).match(/(\d+)\s*\/\s*(\d+)/)).find(Boolean);
+        const full = lines.length && !(e.pct !== undefined && e.pct < 100) && !(part && Number(part[1]) < Number(part[2]));
+        if (lines.length) now.push(lines[0]);
+        if (!(live.length && live.every(x => x.status === 'เสร็จสิ้น')) && !full && !missing) missing = { code: c, task: live[0] || null };
+      });
+      (missing ? out.miss : out.ok).push({ topic: t, now: now, task: missing ? missing.task : of(need[0])[0] || null });
+    });
+    (d.accounts || []).filter(a => a.requestStatus === 'ขอแล้ว รอผล').forEach(a => out.wait.push({ account: a }));
+    return out;
+  }
+
+  function nsGapAct(x, ok) {
+    const a = x.topic.a || '';
+    if (ok) return ['ดูไฟล์', () => goCase('docs')];
+    if (a.indexOf('ask:') === 0) return ['ตั้งประเด็นสอบ', () => ivAskOpen({ caseId: AppNav.caseId, kind: a.slice(4), back: 'case' })];
+    if (a === 'letter' && Cases.detail.canSeeBait !== false) return ['ทำหนังสือขอข้อมูล', () => goCase('letters')];
+    if (a === 'money') return ['เพิ่มรายการเดินบัญชี', () => goCase('accounts')];
+    if (a === 'attach' || !x.task) return ['แนบไฟล์', nsAutoChoose];
+    return ['ไปทำ', () => openCaseTask(x.task)];
+  }
+
+  function nsGapRow(x, ok) {
+    const act = nsGapAct(x, ok);
+    const r = nsAutoRow({ icon: ok ? 'check' : 'search', tone: ok ? 'ok' : x.now.length ? 'warn' : 'bad', title: x.topic.t, sub: x.now.length ? 'ตอนนี้มี: ' + x.now.join(' · ') : 'ต้องเก็บ: ' + x.topic.n, act: act[0], run: act[1], key: 'gap:' + x.topic.t });
+    r.classList.add('ns-gap');
+    return r;
+  }
+
+  function nsAutoGaps(d) {
+    const st = nsTopicState(d);
+    const seg = nsEl('div', 'ns-afil');
+    seg.setAttribute('role', 'group');
+    seg.setAttribute('aria-label', 'กรองเรื่อง');
+    [['miss', 'ยังขาด'], ['ok', 'มีแล้ว'], ['wait', 'รอตอบกลับ']].forEach(k => {
+      const b = nsAct('ns-fb', '', k[1], () => { NsAuto.gap = k[0]; nsCaseHeadDraw(); }, 'gapf:' + k[0]);
+      b.append(nsEl('span', 'ns-fn', String(st[k[0]].length)));
+      b.setAttribute('aria-pressed', String(NsAuto.gap === k[0]));
+      if (NsAuto.gap === k[0]) b.dataset.on = '1';
+      seg.append(b);
+    });
+    const list = NsAuto.gap === 'wait'
+      ? st.wait.map(x => { const r = nsAutoRow({ icon: 'clock', tone: 'warn', title: [x.account.bank, formatAccountDisplay(x.account.bank, x.account.accountNo)].join(' '), sub: 'ขอข้อมูลธนาคารแล้ว รอผล', act: 'ดูบัญชี', run: () => goCase('accounts') }); r.classList.add('ns-gap'); return r; })
+      : st[NsAuto.gap].map(x => nsGapRow(x, NsAuto.gap === 'ok'));
+    const card = nsEl('section', 'ns-cc');
+    card.append(...(list.length ? list : [nsEl('p', 'ns-none', NsAuto.gap === 'wait' ? 'ไม่มีหนังสือที่รอตอบกลับ' : NsAuto.gap === 'ok' ? 'ยังไม่มีเรื่องที่เก็บได้' : 'ไม่มีเรื่องที่ขาด')]));
+    return [nsAutoBack('หลักฐานของคดี', 'มีแล้ว ' + st.ok.length + ' จาก ' + (st.ok.length + st.miss.length) + ' เรื่อง · รายการมาจากขั้นตอนของคดีประเภทนี้'), seg, card];
+  }
+
+  /* ---------- ตรวจไฟล์ที่ AI แยก ---------- */
+  function nsAutoSel(f) {
+    const s = { id: f.attachmentId, type: f.type, targets: {}, vals: {}, file: f, touched: false };      // file = ชุดที่คนเห็น ใช้ทั้งวาดและส่ง
+    (f.values || []).forEach(v => { if (v.state !== 'same') { s.targets[v.t] = true; s.vals[v.id] = { on: v.pick, edit: false }; } });
+    return s;
+  }
+
+  function nsAutoReview() {
+    const f = nsAutoFile();
+    const wait = nsAutoFiles('wait');
+    const grid = nsEl('div', 'ns-agrid ns-afile');
+    const paper = nsEl('section', 'ns-cc ns-apaper');
+    const narrow = window.matchMedia('(max-width: 767.98px)').matches;
+    const show = nsAct('ns-btn2', 'eye', 'ดูไฟล์ต้นฉบับ', () => { show.hidden = true; nsAutoPaper(paper, f); });
+    paper.append(show);
+    if (!narrow) { show.hidden = true; nsAutoPaper(paper, f); }
+    const form = nsEl('div', 'ns-acol ns-aform');
+    ['input', 'change', 'click'].forEach(k => form.addEventListener(k, () => { if (NsAuto.sel) NsAuto.sel.touched = true; }));
+    grid.append(paper, form);
+    nsAutoForm(form);
+    return [nsAutoBack('ตรวจไฟล์', f.fileName + ' · ' + (wait.indexOf(f) + 1) + ' จาก ' + wait.length), grid];
+  }
+
+  function nsAutoPaperDrop() {
+    if (NsAuto.paper && NsAuto.paper.url) URL.revokeObjectURL(NsAuto.paper.url);
+    NsAuto.paper = null;
+  }
+
+  async function nsAutoPaper(box, f) {
+    nsAutoPaperDrop();
+    const me = NsAuto.paper = { id: f.attachmentId, url: '' };
+    if (f.preview) return box.append(nsEl('pre', 'ns-atext', f.preview));
+    const msg = nsEl('p', 'ns-none', 'กำลังเปิดไฟล์…');
+    box.append(msg);
+    let res;
+    try { res = await callApi('apiGetAttachment', f.attachmentId); } catch (error) { res = { success: false, message: error && error.message }; }
+    if (NsAuto.paper !== me) return;
+    if (!res || !res.success) { msg.textContent = (res && res.message) || 'เปิดไฟล์ไม่สำเร็จ'; return; }
+    const mime = String(res.mimeType || '');
+    const kind = /^image\//.test(mime) ? 'img' : /^audio\//.test(mime) ? 'audio' : /pdf$/.test(mime) ? 'iframe' : '';
+    if (!kind) { msg.textContent = 'ไฟล์ชนิดนี้ดูในหน้านี้ไม่ได้ เปิดได้จากแท็บเอกสาร'; return; }
+    me.url = URL.createObjectURL(new Blob([Uint8Array.from(atob(res.base64), c => c.charCodeAt(0))], { type: mime }));
+    const n = nsEl(kind);
+    n.src = me.url;
+    if (kind === 'img') n.alt = f.fileName;
+    if (kind === 'audio') n.controls = true;
+    if (kind === 'iframe') n.title = f.fileName;
+    msg.replaceWith(n);
+  }
+
+  function nsAutoForm(form) {
+    const s = NsAuto.sel;
+    const f = s.file;
+    const again = () => nsAutoForm(form);
+    const kids = [];
+
+    const type = nsEl('section', 'ns-cc');
+    const lab = nsEl('label', 'ns-ct', 'ประเภทไฟล์');
+    const pick = nsEl('select', 'form-select');
+    pick.id = 'nsAutoType';
+    lab.htmlFor = pick.id;
+    [{ k: '', t: 'เลือกประเภท' }].concat(NsAuto.data.types).forEach(t => { const o = nsEl('option', '', t.t); o.value = t.k; pick.append(o); });
+    pick.value = s.type;
+    pick.addEventListener('change', () => { s.type = pick.value; again(); });
+    type.append(lab, pick, nsEl('small', 'ns-ahint', [NsConf[f.conf] || 'AI ยังไม่ได้แยกประเภท', f.note].filter(Boolean).join(' · ')));
+    if (f.summary) type.append(nsEl('p', 'ns-asum', f.summary));
+    if (s.type && (s.type !== f.type || f.conf === 'none')) type.append(nsAct('ns-btn2', 'refresh', 'ให้ AI อ่านใหม่ตามประเภทนี้', () => {
+      NsAuto.jobs.push({ name: f.fileName, id: f.attachmentId, type: s.type, caseId: NsAuto.caseId, st: 'wait', msg: '' });
+      nsAutoPump();
+      nsAutoGo('home');
+    }));
+    if (s.type === 'statement') type.append(nsAct('ns-btn2', 'chart', 'วิเคราะห์เส้นเงินเต็มรูปแบบ', () => goCase('accounts')));
+    kids.push(type);
+
+    const vals = f.values || [];
+    const live = vals.filter(v => v.state !== 'same');
+    const menus = nsEl('section', 'ns-cc');
+    menus.append(nsEl('h2', 'ns-ct', 'นำเข้าเมนูไหนบ้าง'));
+    const tick = (checked, disabled, change, main, side) => {
+      const l = nsEl('label', 'ns-atick');
+      const c = nsEl('input', 'form-check-input');
+      c.type = 'checkbox';
+      c.checked = checked;
+      c.disabled = disabled;
+      if (change) c.addEventListener('change', () => { change(c.checked); again(); });
+      l.append(c, nsEl('span', 'ns-g', main), nsEl('small', '', side));
+      return l;
+    };
+    const at = nsEl('div', 'ns-at');
+    menus.append(tick(true, true, null, 'เอกสารของคดี', 'เก็บไฟล์เสมอ'), at);
+    NsAuto.data.targets.forEach(t => {
+      const n = live.filter(v => v.t === t.k).length;
+      if (n) at.append(tick(!!s.targets[t.k], false, on => { s.targets[t.k] = on; }, t.t, n + ' ค่า'));
+    });
+    kids.push(menus);
+
+    const card = nsEl('section', 'ns-cc');
+    card.append(nsEl('h2', 'ns-ct', 'ข้อมูลที่จะเติม'));
+    live.forEach(v => card.append(nsAutoVal(v, s, again)));
+    const same = vals.length - live.length;
+    if (!live.length) card.append(nsEl('p', 'ns-none', 'ไม่มีข้อมูลใหม่จากไฟล์นี้ ยืนยันเพื่อเก็บไฟล์เข้าคดี'));
+    if (same) card.append(nsEl('small', 'ns-ahint', 'มีในคดีอยู่แล้ว ' + same + ' ค่า'));
+    kids.push(card);
+    const foot = nsEl('div', 'ns-afoot');
+    foot.append(...nsAutoActs().map(b => { b.dataset.nk = 'foot:' + b.dataset.nk; return b; }));
+    kids.push(foot);
+    nsSwap(form, kids);
+  }
+
+  const NsAutoFields = {
+    persons: [['fullName', 'ชื่อ-นามสกุล'], ['role', 'บทบาท'], ['idCard', 'เลขประจำตัวประชาชน'], ['phone', 'เบอร์โทร'], ['address', 'ที่อยู่'], ['detail', 'รายละเอียด']],
+    accounts: [['bank', 'ธนาคาร (ชื่อย่อ)'], ['accountNo', 'เลขบัญชี'], ['accountName', 'ชื่อบัญชี']],
+    places: [['name', 'ชื่อสถานที่'], ['type', 'ชนิด'], ['address', 'ที่อยู่'], ['detail', 'รายละเอียด']],
+    daily: [['no', 'เลขข้อ'], ['at', 'วันเวลา'], ['detail', 'รายละเอียด']],
+    urls: [['url', 'เว็บไซต์']]
+  };
+
+  function nsAutoVal(v, s, again) {
+    const x = s.vals[v.id];
+    const off = !s.targets[v.t];
+    const box = nsEl('div', 'ns-av');
+    if (off) box.dataset.off = '1';
+    const l = nsEl('label', 'ns-g');
+    const c = nsEl('input', 'form-check-input');
+    c.type = 'checkbox';
+    c.checked = !!x.on;
+    c.disabled = off;
+    c.addEventListener('change', () => { x.on = c.checked; });
+    const g = nsEl('span', 'ns-g');
+    const data = x.data || v.data || {};
+    const shown = v.field ? (x.value === undefined ? v.value : x.value) : x.data ? NsAutoFields[v.t].slice(0, 1).map(k => data[k[0]]).join('') : v.value;
+    g.append(nsEl('small', '', [v.label, v.field && v.title].filter(Boolean).join(' · ')));
+    const val = nsEl('span', 'ns-avv');
+    if (v.state === 'conflict') { const d = nsEl('del', '', v.have); d.title = 'ของเดิมในคดี'; val.append(d, ' '); }
+    val.append(nsEl('b', '', shown));
+    g.append(val);
+    const more = v.field ? '' : NsAutoFields[v.t].slice(1).filter(k => k[0] !== 'role' && data[k[0]] && shown.indexOf(data[k[0]]) === -1).map(k => k[1] + ' ' + String(data[k[0]]).replace('T', ' ')).join(' · ');
+    if (more) g.append(nsEl('small', '', more));
+    if (v.page) g.append(nsEl('small', 'ns-asrc', 'หน้า ' + v.page));
+    if (v.warn) g.append(nsEl('small', 'ns-awarn', v.warn));
+    l.append(c, g);
+    const tag = nsEl('span', 'ns-abdg', { 'new': 'ใหม่', fill: 'เติมช่องว่าง', conflict: 'ไม่ตรงกับเดิม' }[v.state]);
+    tag.dataset.st = v.state;
+    const pen = nsBtn('ns-btn2 ns-pen', () => { x.edit = !x.edit; again(); }, 'แก้ค่านี้');
+    pen.dataset.nk = 'pen:' + v.id;
+    pen.setAttribute('aria-expanded', String(!!x.edit));
+    pen.append(nsIcon('edit', 'sm'));
+    const row = nsEl('div', 'ns-avr');
+    row.append(l, tag, pen);
+    box.append(row);
+    if (x.edit && !off) {
+      const ed = nsEl('div', 'ns-av-ed');
+      const add = (label, now, set, list, kind) => {
+        const w = nsEl('label', '');
+        const i = nsEl(list ? 'select' : 'input', list ? 'form-select' : 'form-control');
+        if (list) list.forEach(o => i.append(nsEl('option', '', o)));
+        else i.type = kind || 'text';
+        i.value = now || '';
+        i.addEventListener(list ? 'change' : 'input', () => { set(i.value); x.on = v.field ? !!i.value.trim() : true; c.checked = x.on; });
+        w.append(nsEl('small', '', label), i);
+        ed.append(w);
+      };
+      if (v.field) add(v.label, x.value === undefined ? v.value : x.value, t => { x.value = t; }, v.field === 'role' ? NsAuto.data.roles : null);
+      else NsAutoFields[v.t].forEach(k => add(k[1], data[k[0]], t => { x.data = Object.assign({}, x.data || v.data); x.data[k[0]] = t; }, k[0] === 'role' ? NsAuto.data.roles : k[0] === 'type' ? NsAuto.data.placeTypes : null, k[0] === 'at' ? 'datetime-local' : ''));
+      box.append(ed);
+    }
+    return box;
+  }
+
+  function nsAutoNext(id) {
+    const next = nsAutoFiles('wait').find(f => f.attachmentId !== id);
+    if (next) nsAutoGo('file', next); else nsAutoGo('home');
+  }
+
+  // ส่งแล้ว: เอาไฟล์นี้ออกจากรายการทันที แล้วดึงข้อมูลคดีใหม่
+  async function nsAutoSend(name, args, bad) {
+    const id = NsAuto.sel.id;
+    const caseId = NsAuto.caseId;
+    if (NsAuto.busy) return null;
+    NsAuto.busy = true;
+    showLoader(true);
+    let res;
+    try { res = await callApi(name, id, ...args); } catch (error) { res = { success: false, message: error && error.message }; }
+    if (caseId === NsAuto.caseId) await nsAutoLoad();                  // ไฟล์ถัดไปต้องเทียบกับข้อมูลที่เพิ่งบันทึก
+    NsAuto.busy = false;
+    showLoader(false);
+    if (!res || !res.success) { showApiError(res, bad); nsAutoSettle(caseId); return null; }
+    if (caseId !== NsAuto.caseId || AppNav.page !== 'caseDetail') return res;
+    const f = NsAuto.data.files.find(x => x.attachmentId === id);
+    if (res.reopened && f && f.state === 'wait') { nsAutoGo('file', f); return res; }
+    if (f) f.state = name === 'apiAutoSkip' ? 'skip' : 'done';
+    nsAutoNext(id);
+    return res;
+  }
+
+  // ส่งไม่ผ่าน: ไฟล์ที่ไม่รอยืนยันแล้ว (คนอื่นทำไป) ปิดหน้าตรวจให้
+  function nsAutoSettle(caseId) {
+    if (caseId !== NsAuto.caseId || NsAuto.view !== 'file') return;
+    const f = nsAutoFile();
+    if (!f || f.state !== 'wait') nsAutoGo('home');
+    else if (f.rid !== NsAuto.sel.file.rid) nsAutoGo('file', f);
+  }
+
+  async function nsAutoSkip() { await nsAutoSend('apiAutoSkip', [], 'ข้ามไฟล์ไม่สำเร็จ'); }
+
+  async function nsAutoConfirm() {
+    const s = NsAuto.sel;
+    if (!s || !nsAutoFile()) return;
+    if (!s.type) return Swal.fire({ icon: 'info', title: 'เลือกประเภทไฟล์ก่อน' });
+    const values = (s.file.values || []).filter(v => v.state !== 'same' && s.vals[v.id].on && s.targets[v.t]).map(v => {
+      const x = s.vals[v.id];
+      const o = { id: v.id, state: v.state, have: v.have || '' };
+      if (x.data) o.data = x.data;
+      if (x.value !== undefined) o.value = x.value;
+      return o;
+    });
+    const res = await nsAutoSend('apiAutoConfirm', [{ rid: s.file.rid || '', type: s.type, targets: Object.keys(s.targets).filter(k => s.targets[k]), values: values }], 'ยืนยันไม่สำเร็จ');
+    if (!res) return;
+    if (values.length) loadCaseDetail();
+    const left = (res.errors || []).concat((res.skipped || []).map(x => x + ' — ข้อมูลในคดีเปลี่ยนไปแล้ว จึงไม่เขียนทับ'));
+    if (left.length) Swal.fire({ icon: 'warning', title: res.message, text: left.join(' · ') });
+    else Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: res.message });
+  }
+</script>

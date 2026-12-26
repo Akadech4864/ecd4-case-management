@@ -1,7 +1,7 @@
 <script>
   /* ================= สคริปต์การสนทนาระหว่างสอบปากคำ (รอบ 60) =================
      แท็บ "สคริปต์การสนทนา" ในแผงซ้าย: ลำดับการคุยกับผู้ให้ถ้อยคำให้เป็นธรรมชาติ ต่อเนื่องกับคดี และไม่ลืมช่องใดในแบบฟอร์ม
-     1) เปิดการสนทนา (เด็ก = ภาษาเป็นมิตร + ผู้ร่วมฟัง · ผู้ต้องหา = แจ้งข้อกล่าวหา/สิทธิ) 2) ข้อมูลส่วนตัว (ผูกช่องในแบบฟอร์ม ✓ เมื่อกรอก)
+     1) ก่อนเริ่มถาม: แนะนำตัว → ทนายความ (ถ้ามา) → ผู้ให้ถ้อยคำ (สิทธิและข้อปฏิบัติ) — script_ivlawyer 2) ข้อมูลส่วนตัว (ผูกช่องในแบบฟอร์ม ✓ เมื่อกรอก)
      3) ให้เล่าเหตุการณ์ 4) ประเด็นที่ต้องถาม (ข้อที่ใส่ไว้ · คำถามจากพฤติการณ์ · แนวคำถามที่ยังไม่ได้ถาม) 5) ปิดท้าย
      กดบรรทัดใด = ไปที่ช่องนั้นในแบบฟอร์ม · "ให้ AI เรียบเรียงบทพูด" ใช้ข้อมูลคดีปรับคำพูดให้เป็นธรรมชาติ (ไม่บันทึกลงคำให้การ) */
   const IvScript = { ai: null, aiFor: '' };
@@ -32,7 +32,6 @@
     const kind = R.kind;
     const child = ivIsChild();
     const nick = child ? 'หนู' : 'คุณ';
-    const officer = (ivInvestigators(D)[0] || {}).name || 'เจ้าหน้าที่';
     const att = (D.attendees || []).filter(a => a.name || a.role);
     const phases = [];
     // 0) ตรวจหัวแบบฟอร์ม (ผู้สอบกรอกเอง)
@@ -42,21 +41,14 @@
       { label: 'คดีระหว่าง ผู้กล่าวหา / ผู้ต้องหา', binds: ['accuser', 'suspect'] },
       { label: 'ต่อหน้า (ผู้สอบ ชื่อ + ตำแหน่ง)', binds: ['inv.0.name', 'inv.0.pos'] },
       { label: 'สอบสวนที่', binds: ['at'] }] });
-    // 1) เปิดการสนทนา
-    const open = [];
-    if (child) {
-      open.push({ say: 'สวัสดี' + p + ' ' + nick + 'ชื่ออะไร' + p + ' วันนี้' + (att.length ? 'มี' + att.map(a => a.role || 'ผู้ใหญ่').join(' ') + 'อยู่ด้วยนะ' : 'จะมีผู้ใหญ่ที่หนูไว้ใจอยู่ด้วยนะ') + ' หนูไม่ต้องกลัว ถ้าไม่เข้าใจคำถามบอกได้เลย ถ้าเหนื่อยขอพักได้ทุกเมื่อ' });
-      open.push({ say: 'ก่อนเริ่ม ขอแจ้งสิทธิตามกฎหมาย และถามเรื่องผู้ที่' + nick + 'อยากให้อยู่ด้วย (ข้อแรก ๆ ในคำให้การ)', binds: D.qa.map((r, i) => /^child/.test(r.sys || '') ? 'qa.' + i + '.a' : '').filter(Boolean) });
-    } else {
-      open.push({ say: 'สวัสดี' + p + ' ผม/ดิฉัน ' + officer + ' ขอบคุณที่มาให้ข้อมูลวันนี้' + p + ' จะขอสอบถามเรื่อง' + (ivTopicIds(R).map(ivShort).join(' ') || 'ในคดีนี้') + ' ใช้เวลาไม่นาน ถ้าจำไม่ได้ตอบว่าจำไม่ได้ได้เลย' + p });
-    }
-    if (kind === 'suspect') {
-      open.push({ say: 'ขอแจ้งให้ทราบก่อนว่า ' + nick + 'ถูกกล่าวหาว่า ... (อ่านข้อเท็จจริงที่กล่าวหา) และขอแจ้งข้อหา ...', binds: ['facts', 'charge'] });
-      open.push({ say: nick + 'มีสิทธิจะให้การหรือไม่ก็ได้ ถ้าให้การ ถ้อยคำอาจใช้เป็นพยานหลักฐานในการพิจารณาคดีได้ และมีสิทธิให้ทนายความหรือผู้ที่ไว้วางใจเข้าฟังได้' + p + ' ต้องการทนายความหรือผู้ที่ไว้วางใจไหม' + p });
-    } else {
-      open.push({ say: 'ก่อนให้ถ้อยคำ ขอให้สาบานตนว่าจะให้ถ้อยคำตามความสัตย์จริง (พยาน/ผู้กล่าวหา)', binds: ['relation'] });
-    }
-    phases.push({ key: 'open', title: '1. เปิดการสนทนา', items: open });
+    // 1) ก่อนเริ่มถาม: แนะนำตัว → ทนายความ (ถ้ามา) → ผู้ให้ถ้อยคำ (script_ivlawyer)
+    const childOpen = !child ? [] : [
+      { say: 'สวัสดี' + p + ' ' + nick + 'ชื่ออะไร' + p + ' วันนี้' + (att.length ? 'มี' + att.map(a => a.role || 'ผู้ใหญ่').join(' ') + 'อยู่ด้วยนะ' : 'จะมีผู้ใหญ่ที่หนูไว้ใจอยู่ด้วยนะ') + ' หนูไม่ต้องกลัว ถ้าไม่เข้าใจคำถามบอกได้เลย ถ้าเหนื่อยขอพักได้ทุกเมื่อ' },
+      { say: 'ก่อนเริ่ม ขอแจ้งสิทธิตามกฎหมาย และถามเรื่องผู้ที่' + nick + 'อยากให้อยู่ด้วย (ข้อแรก ๆ ในคำให้การ)', binds: D.qa.map((r, i) => /^child/.test(r.sys || '') ? 'qa.' + i + '.a' : '').filter(Boolean) }].concat(kind === 'suspect' ? [
+        { say: 'ขอแจ้งให้ทราบก่อนว่า ' + nick + 'ถูกกล่าวหาว่า ... (อ่านข้อเท็จจริงที่กล่าวหา) และขอแจ้งข้อหา ...', binds: ['facts', 'charge'] },
+        { say: nick + 'มีสิทธิจะให้การหรือไม่ก็ได้ ถ้าให้การ ถ้อยคำอาจใช้เป็นพยานหลักฐานในการพิจารณาคดีได้ และมีสิทธิให้ทนายความหรือผู้ที่ไว้วางใจเข้าฟังได้' + p, why: 'อายุไม่เกิน 18 ปี รัฐต้องจัดหาทนายให้ถ้าไม่มี (ป.วิ.อ. ม.134/1)' }] : [
+        { say: 'ก่อนให้ถ้อยคำ ขอให้พูดตามความจริง' + p, binds: ['relation'] }]);
+    ivPrePhases(R, { p, nick, child, childOpen }).forEach(x => phases.push(x));
     // 2) ข้อมูลส่วนตัว (ช่องในแบบฟอร์ม)
     const me = [
       { say: 'ขอทราบชื่อและนามสกุลเต็ม' + p, binds: ['person.name'] },
@@ -68,9 +60,9 @@
       { say: (child ? 'คุณพ่อคุณแม่ของหนู' : 'บิดามารดา') + 'ชื่ออะไร' + p, binds: ['person.father', 'person.mother'] }];
     if (kind === 'suspect') me.push({ say: 'ขอเบอร์โทรศัพท์และเลขบัตรประชาชนด้วย' + p, binds: ['person.phone', 'person.idNo'] }, { say: 'เกิดที่ไหน' + p + ' ตำบล อำเภอ จังหวัด', binds: ['person.birthTambon', 'person.birthAmphoe', 'person.birthChangwat'], optional: true });
     else me.push({ say: 'เกี่ยวข้องเป็นอะไรกับ' + (D.accuser || 'ผู้กล่าวหา') + ' หรือ ' + (D.suspect || 'ผู้ต้องหา') + ' ไหม' + p, binds: ['relation'] });
-    phases.push({ key: 'me', title: '2. ข้อมูลผู้ให้ถ้อยคำ (ช่องในแบบฟอร์ม)', items: me });
+    phases.push({ key: 'me', title: 'ข้อมูลผู้ให้ถ้อยคำ (ช่องในแบบฟอร์ม)', items: me });
     // 3) ให้เล่าเหตุการณ์
-    phases.push({ key: 'story', title: '3. ให้เล่าเรื่องด้วยคำพูดของตัวเอง', items: [
+    phases.push({ key: 'story', title: 'ให้เล่าเรื่องด้วยคำพูดของตัวเอง', items: [
       { say: (child ? 'ช่วยเล่าให้ฟังหน่อยได้ไหม' + p + ' ว่าเกิดอะไรขึ้น ค่อย ๆ เล่าตั้งแต่ต้นนะ' : 'ช่วยเล่าเหตุการณ์ที่เกิดขึ้นตั้งแต่ต้นให้ฟังหน่อย' + p + ' เริ่มจากรู้จักเรื่องนี้ได้อย่างไร') + (D.brief ? ' (เรื่องเดิม: ' + String(D.brief).slice(0, 120) + (String(D.brief).length > 120 ? '…' : '') + ')' : ''), binds: ['intro'] }] });
     // 4) ประเด็นที่ต้องถาม
     const qs = [];
@@ -78,9 +70,9 @@
     (D.tailored || []).forEach(t => { if (!ivInQa(t.q)) qs.push({ say: t.q, add: t, why: t.why }); });
     const g = ivGroups().find(x => x.role === ivRoleOf(kind) && x.label.indexOf('★') !== 0);
     if (g) g.qs.slice(0, 12).forEach(q => { if (!ivInQa(q.q) && !qs.some(x => ivSimilarQ(x.say, q.q))) qs.push({ say: ivCleanQ(q.q), add: { q: q.q, a: q.a || '' }, why: q.hint ? String(q.hint).slice(0, 80) : '' }); });
-    phases.push({ key: 'qs', title: '4. ประเด็นที่ต้องถาม (เรียงตามลำดับ)', items: qs });
+    phases.push({ key: 'qs', title: 'ประเด็นที่ต้องถาม (เรียงตามลำดับ)', items: qs });
     // 5) ปิดท้าย
-    phases.push({ key: 'close', title: '5. ปิดท้าย', items: [
+    phases.push({ key: 'close', title: 'ปิดท้าย', items: [
       { say: ivTx('@lastQ') + ' (คำถามสุดท้ายของทุกคน)' },
       { say: 'มีอะไรจะเล่าเพิ่มเติม หรือมีเอกสาร หลักฐาน พยานคนอื่นที่ทราบเรื่องนี้ไหม' + p },
       { say: 'ขออ่านบันทึกให้ฟังทั้งหมด ถ้าถูกต้องให้ลงชื่อทุกแผ่น' + (att.length ? ' — ผู้ร่วมฟังทุกคนลงชื่อด้วย' : '') },
@@ -88,10 +80,12 @@
     // บทพูดที่ AI เรียบเรียง (ถ้ามี)
     const ai = IvScript.ai && IvScript.aiFor === (R.id || 'new') + ':' + kind ? IvScript.ai : null;
     if (ai) {
-      if (ai.opening) phases[1].items.unshift({ say: ai.opening, ai: true });
-      phases[4].items.forEach(it => { const m = (ai.lines || []).find(x => ivSimilarQ(x.q, it.say)); if (m && m.say) it.natural = m.say; });
-      if (ai.closing) phases[5].items.push({ say: ai.closing, ai: true });
+      const of = k => phases.find(x => x.key === k).items;
+      if (ai.opening) of('intro').unshift({ say: ai.opening, ai: true });
+      of('qs').forEach(it => { const m = (ai.lines || []).find(x => ivSimilarQ(x.q, it.say)); if (m && m.say) it.natural = m.say; });
+      if (ai.closing) of('close').push({ say: ai.closing, ai: true });
     }
+    phases.slice(1).forEach((x, i) => { x.title = (i + 1) + '. ' + x.title; });
     return phases;
   }
 
@@ -104,6 +98,7 @@
     pt.value = ivParticle();
     pt.addEventListener('change', () => { try { localStorage.setItem('iv_particle', pt.value); } catch (e) { /* ไม่มี storage */ } ivRenderWork(); });
     head.append(el('span', 'small text-secondary', 'บทพูดตามลำดับ · ✓ = กรอกแล้ว · กดบรรทัดเพื่อไปที่ช่อง'), pt,
+      actionButton('btn-sm btn-outline-primary', 'fa-person-chalkboard', 'บทพูดก่อนเริ่มถาม', ivPreReadOpen),
       actionButton('btn-sm btn-outline-warning', 'fa-wand-magic-sparkles', 'ให้ AI เรียบเรียงบทพูด', ivScriptAi));
     box.append(head);
     // ความต่อเนื่องของคดี: คำให้การอื่นในคดี/บริษัทเดียวกัน

@@ -1,6 +1,6 @@
 <script>
   /* ================= ผู้ใช้ (Admin): อนุมัติผู้สมัคร / ระงับ / เปิดใช้งาน ================= */
-  const UserAdmin = { users: [], units: [] };
+  const UserAdmin = { users: [], units: [], staffOptions: [] };
 
   async function loadUserAdmin() {
     const page = document.getElementById('usersPage');
@@ -14,6 +14,7 @@
       if (!result || !result.success) return showApiError(result, 'โหลดรายชื่อผู้ใช้ไม่สำเร็จ');
       UserAdmin.users = result.users;
       UserAdmin.units = result.units || [];
+      UserAdmin.staffOptions = result.staffOptions || [];
       const sheetLink = document.getElementById('dbSheetLink');
       sheetLink.href = result.sheetUrl;
       sheetLink.classList.toggle('d-none', !result.sheetUrl);
@@ -48,13 +49,15 @@
   function renderUserCard(u) {
     const card = el('div', 'user-card' + (u.status === 'ระงับ' ? ' is-muted' : ''));
 
-    const top = el('div', 'd-flex justify-content-between align-items-start gap-2');
+    const top = el('div', 'd-flex flex-wrap justify-content-between align-items-start gap-2');
     const names = el('div');
     names.append(el('div', 'fw-bold', u.callName), el('div', 'small text-secondary', [u.displayName, u.position].filter(Boolean).join(' · ')));
     const badges = el('div', 'd-flex flex-wrap gap-1 justify-content-end flex-shrink-0');
     badges.append(userStatusBadge(u.status));
     if (u.role === 'Admin') badges.append(countPill('fa-user-shield', 'Admin', ''));
-    top.append(names, badges);
+    const who = el('div', 'pp-uh');
+    who.append(ppAv(u.displayName, u.photoKey), names);
+    top.append(who, badges);
     card.append(top);
 
     if (u.departments.length || u.team) {
@@ -107,6 +110,7 @@
     if (u.createdAt) meta.push('สมัคร ' + formatThaiStamp(u.createdAt));
     if (u.lastLoginAt) meta.push('เข้าระบบล่าสุด ' + formatThaiStamp(u.lastLoginAt));
     card.append(el('div', 'task-meta', meta.join(' · ')));
+    card.append(ppUserExtras(u));
 
     if (!u.isSelf) {
       const actions = el('div', 'd-flex gap-2 mt-3');

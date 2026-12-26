@@ -1019,6 +1019,10 @@
   }
 
   async function ivOpen(id) {
+    if (Iv.dirty && Iv.rec) {   // เปิดจากหน้าอื่น (ไฟล์ของฉัน · หน้าบริษัท) ต้องไม่ทิ้งคำให้การที่พิมพ์ค้าง
+      const r = await Swal.fire({ icon: 'question', title: 'ยังไม่ได้บันทึก', text: 'มีคำให้การที่พิมพ์ค้างอยู่ เปิดฉบับนี้โดยไม่บันทึกฉบับเดิม?', showCancelButton: true, confirmButtonText: 'เปิดโดยไม่บันทึก', cancelButtonText: 'กลับไปฉบับเดิม' });
+      if (!r.isConfirmed) { if (AppNav.page !== 'interview') showPage('interview'); return; }
+    }
     Iv.ask = null;
     showLoader(true);
     try {
@@ -1063,7 +1067,7 @@
 
   function ivBack() {
     if (typeof IvLive !== 'undefined' && IvLive.on) return Swal.fire({ icon: 'warning', title: 'กำลังสอบปากคำแบบสดอยู่', text: 'กดหยุดก่อน' });
-    const go = () => { Iv.rec = null; Iv.topics = []; loadInterviewPage(); };
+    const go = () => { Iv.rec = null; Iv.dirty = false; Iv.topics = []; loadInterviewPage(); };
     if (!Iv.dirty) return go();
     Swal.fire({ icon: 'question', title: 'ยังไม่ได้บันทึก', text: 'กลับไปรายการโดยไม่บันทึก?', showCancelButton: true, confirmButtonText: 'กลับโดยไม่บันทึก', cancelButtonText: 'อยู่ต่อ' })
       .then(r => { if (r.isConfirmed) go(); });

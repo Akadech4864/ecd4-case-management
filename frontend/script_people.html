@@ -1,0 +1,660 @@
+<script>
+  /* =====================================================================
+     รอบ 78 เฟส 3 — เจ้าหน้าที่กับบัญชี
+     rg… = ลงทะเบียน 3 ขั้น (ใช้ได้ทั้งสองหน้าตา) · pp… = รูป · รายชื่อ · ข้อมูลของฉัน · บัตรผู้ใช้ (ผู้ดูแล)
+     ===================================================================== */
+
+  /* ================= ลงทะเบียน 3 ขั้น: พิมพ์ชื่อ → ตรวจข้อมูล → รออนุมัติ ================= */
+  const Rg = { photo: '', known: [] };
+  const RG_KNOWN = [['regRank', 'rank'], ['regFirstName', 'first'], ['regLastName', 'last'], ['regPosition', 'position'], ['regTeam', 'team']];
+
+  function rgStep(n) {
+    document.getElementById('regStep1').classList.toggle('d-none', n !== 1);
+    document.getElementById('registerForm').classList.toggle('d-none', n !== 2);
+    document.getElementById('regStep3').classList.toggle('d-none', n !== 3);
+    document.querySelectorAll('.rg-steps li').forEach((li, i) => {
+      li.classList.toggle('is-done', i + 1 < n);
+      if (i + 1 === n) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
+    });
+    window.scrollTo(0, 0);
+  }
+
+  function rgStart() {
+    rgForget();
+    rgStep(1);
+  }
+
+  function rgForget() {
+    document.getElementById('registerForm').reset();
+    document.getElementById('regKnown').replaceChildren();
+    document.getElementById('regKnown').classList.add('d-none');
+    rgShowKnown();
+    rgPhotoDraw('');
+  }
+
+  // ช่องที่ระบบเติมให้ครบแล้ว: ซ่อนไว้ก่อน (กด "แก้ข้อมูล" เพื่อเปิด)
+  function rgShowKnown(ids) {
+    Rg.known = ids || [];
+    RG_KNOWN.concat([['regPhone']]).forEach(k => {
+      const box = document.getElementById(k[0]).closest('[class*="col-"]');
+      if (box) box.classList.toggle('d-none', Rg.known.indexOf(k[0]) !== -1);
+    });
+  }
+
+  async function rgFind() {
+    const name = document.getElementById('regFindName').value.trim();
+    const phone = document.getElementById('regFindPhone').value.trim();
+    if (!name || phone.replace(/\D/g, '').length < 9) {
+      return Swal.fire({ icon: 'warning', title: !name ? 'พิมพ์ชื่อจริงก่อน' : 'พิมพ์เบอร์โทรให้ครบ', text: 'ใช้ชื่อกับเบอร์ที่ให้ไว้กับหน่วย ระบบจึงหาคุณเจอ' });
+    }
+    showLoader(true);
+    try {
+      const res = await callServer('apiRegisterFind', { firstName: name, phone: phone });
+      showLoader(false);
+      if (!res || !res.success) return Swal.fire({ icon: 'info', title: 'ค้นหาไม่ได้', text: (res && res.message) || 'กด "กรอกเอง" เพื่อสมัครต่อ' });
+      if (res.found && res.hasAccount) {
+        const go = await Swal.fire({ icon: 'info', title: 'คุณมีบัญชีแล้ว', text: 'เข้าสู่ระบบด้วยเบอร์โทรได้เลย · ลืมรหัสผ่าน ให้ผู้ดูแลตั้งรหัสชั่วคราวให้', showCancelButton: true, confirmButtonText: 'ไปเข้าสู่ระบบ', cancelButtonText: 'ปิด' });
+        if (!go.isConfirmed) return;
+        showLogin();
+        document.getElementById('loginUsername').value = phone.replace(/\D/g, '');
+        return;
+      }
+      rgFill(res.found ? res.person : { first: name }, phone, res.found);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function rgManual() {
+    rgFill({ first: document.getElementById('regFindName').value.trim() }, document.getElementById('regFindPhone').value.trim(), false);
+  }
+
+  // กลับไปแก้ชื่อแล้วกดถัดไปใหม่: ช่องที่พิมพ์ไว้แล้ว (อีเมล รหัส รูป ฝ่าย) ต้องอยู่ครบ
+  function rgFill(p, phone, found) {
+    const same = document.getElementById('regFirstName').value === (p.first || '');
+    if (found || !same) RG_KNOWN.forEach(([id, key]) => { document.getElementById(id).value = p[key] || ''; });
+    rgShowKnown();
+    document.getElementById('regKnown').replaceChildren();
+    document.getElementById('regKnown').classList.add('d-none');
+    document.getElementById('regPhone').value = String(phone || '').replace(/\D/g, '').replace(/^66(?=\d{8,9}$)/, '0');
+    const box = document.getElementById('regKnown');
+    if (found) {
+      rgShowKnown(RG_KNOWN.map(k => k[0]).concat('regPhone').filter(id => document.getElementById(id).value));
+      const text = el('div', 'rg-known-t');
+      text.append(el('b', '', (p.rank || '') + [p.first, p.last].filter(Boolean).join(' ')), el('small', '', [p.position, p.team].filter(Boolean).join(' · ') || 'พบชื่อของคุณแล้ว'));
+      const edit = el('button', 'btn btn-sm btn-outline-secondary', 'แก้ข้อมูล');
+      edit.type = 'button';
+      edit.addEventListener('click', () => { rgShowKnown(); edit.remove(); });
+      const no = el('button', 'btn btn-sm btn-link', 'ไม่ใช่ฉัน');
+      no.type = 'button';
+      no.addEventListener('click', rgStart);
+      box.replaceChildren(text, edit, no);
+      box.classList.remove('d-none');
+    }
+    rgStep(2);
+    const first = document.getElementById(found ? 'regNickname' : (p.first ? 'regRank' : 'regFirstName'));
+    first.focus({ preventScroll: true });
+  }
+
+  async function rgPickPhoto(input) {
+    const file = input.files && input.files[0];
+    input.value = '';
+    if (!file) return;
+    try { rgPhotoDraw(await ppShrink(file)); } catch (e) { Swal.fire({ icon: 'warning', title: 'เปิดรูปนี้ไม่ได้', text: 'ลองใช้ไฟล์ JPG หรือ PNG' }); }
+  }
+
+  function rgPhotoDraw(data) {
+    Rg.photo = data || '';
+    const box = document.getElementById('regPhotoView');
+    const icon = el('i', 'fas fa-camera');
+    icon.setAttribute('aria-hidden', 'true');
+    box.replaceChildren(Rg.photo ? ppImg(Rg.photo) : icon);
+  }
+
+  function rgDone(mailFailed) {
+    rgForget();
+    document.getElementById('regMailOk').classList.toggle('d-none', !!mailFailed);
+    document.getElementById('regMailFail').classList.toggle('d-none', !mailFailed);
+    document.getElementById('regFindName').value = '';
+    document.getElementById('regFindPhone').value = '';
+    rgStep(3);
+  }
+
+  /* ================= รูปเจ้าหน้าที่ ================= */
+  const Pp = { photos: {}, queue: {}, timer: 0, me: '', dir: null, q: '', team: '', tab: 'now', busy: false, error: '' };
+
+  function ppReset() {
+    clearTimeout(Pp.timer);
+    Object.assign(Pp, { photos: {}, queue: {}, timer: 0, dir: null, q: '', team: '', tab: 'now', busy: false, error: '' });
+  }
+
+  function ppImg(data) {
+    const img = el('img', 'pp-img');
+    img.src = data;
+    img.alt = '';
+    return img;
+  }
+
+  // ใส่รูปแทนอักษรย่อใน node (ถ้ามีรูป) — โหลดรวมครั้งละหลายคน
+  function ppFace(node, key) {
+    if (!node || !key) return;
+    if (Pp.photos[key]) return node.replaceChildren(ppImg(Pp.photos[key]));
+    if (Pp.photos[key] === '') return;
+    (Pp.queue[key] = Pp.queue[key] || []).push(node);
+    if (!Pp.timer) Pp.timer = setTimeout(ppLoadFaces, 20);
+  }
+
+  async function ppLoadFaces() {
+    const queue = Pp.queue;
+    const store = Pp.photos;
+    const keys = Object.keys(queue).slice(0, 60);
+    if (!keys.length) { Pp.timer = 0; return; }
+    let res = null;
+    try { res = await callServer('apiStaffPhotos', AppSession.token(), keys); } catch (e) { res = null; }
+    if (store !== Pp.photos) return;                         // เปลี่ยนผู้ใช้ระหว่างโหลด
+    const ok = !!(res && res.success);
+    keys.forEach(k => {
+      const nodes = queue[k] || [];                          // รวมคนที่มาขอเพิ่มระหว่างรอ
+      delete queue[k];
+      if (!ok) return;                                       // ไม่สำเร็จ: เปิดหน้าใหม่แล้วลองอีกครั้ง
+      if (store[k] === undefined) store[k] = (res.photos || {})[k] || '';
+      if (store[k]) nodes.forEach(n => n.replaceChildren(ppImg(store[k])));
+    });
+    Pp.timer = Object.keys(queue).length ? setTimeout(ppLoadFaces, 20) : 0;
+  }
+
+  // ย่อเป็นสี่เหลี่ยมจัตุรัส 160px (ตัดจากส่วนบนของภาพ = ใบหน้า) JPEG ไม่เกิน 45,000 ตัวอักษร
+  async function ppShrink(file) {
+    const r = await phLoadImage(file);
+    try {
+      const w = r.img.naturalWidth, h = r.img.naturalHeight;
+      if (!w || !h) throw new Error('decode');
+      const s = Math.min(w, h);
+      const cv = document.createElement('canvas');
+      cv.width = cv.height = 160;
+      const g = cv.getContext('2d');
+      g.fillStyle = '#ffffff';
+      g.fillRect(0, 0, 160, 160);
+      g.drawImage(r.img, (w - s) / 2, (h - s) * 0.15, s, s, 0, 0, 160, 160);
+      for (const q of [0.85, 0.7, 0.5]) {
+        const out = cv.toDataURL('image/jpeg', q);
+        if (out.length <= 45000) return out;
+      }
+      throw new Error('big');
+    } finally {
+      URL.revokeObjectURL(r.url);
+    }
+  }
+
+  function ppPickFile(multiple, onFiles) {
+    const input = el('input', 'd-none');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.multiple = !!multiple;
+    input.addEventListener('change', () => { const files = Array.from(input.files || []); input.remove(); if (files.length) onFiles(files); });
+    document.body.append(input);
+    input.click();
+  }
+
+  async function ppCall(name, args, okText) {
+    showLoader(true);
+    try {
+      const res = await callApi(name, ...args);
+      showLoader(false);
+      if (!res || !res.success) { showApiError(res, 'ทำรายการไม่สำเร็จ'); return null; }
+      if (okText !== false) Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: res.message || okText });
+      return res;
+    } catch (error) {
+      showError(error);
+      return null;
+    }
+  }
+
+  // เปลี่ยนรูป 1 คน (key = 'me' หรือรหัสรายชื่อ) → true เมื่อบันทึกแล้ว
+  function ppChangePhoto(key, realKey, after) {
+    ppPickFile(false, async files => {
+      let data = '';
+      try { data = await ppShrink(files[0]); } catch (e) { return Swal.fire({ icon: 'warning', title: 'เปิดรูปนี้ไม่ได้', text: 'ลองใช้ไฟล์ JPG หรือ PNG' }); }
+      if (!(await ppCall('apiSavePhotos', [[{ key: key, data: data }]]))) return;
+      Pp.photos[realKey] = data;
+      nsFaces();
+      if (after) after();
+    });
+  }
+
+  /* ================= แผ่นเล็ก (dialog) ================= */
+  function ppSheet(title, kids, wide) {
+    const from = document.activeElement;
+    const ov = el('div', 'pp-ov');
+    ov.setAttribute('role', 'dialog');
+    ov.setAttribute('aria-modal', 'true');
+    ov.setAttribute('aria-label', title);
+    const card = el('div', 'pp-sheet' + (wide ? ' is-wide' : ''));
+    const head = el('div', 'pp-sh');
+    const x = el('button', 'pp-x', '×');
+    x.type = 'button';
+    x.setAttribute('aria-label', 'ปิด');
+    head.append(el('h2', '', title), x);
+    card.append(head, ...kids);
+    ov.append(card);
+    let typed = false;
+    ov.addEventListener('input', () => { typed = true; });
+    const close = () => {
+      document.removeEventListener('keydown', onKey, true);
+      ov.remove();
+      if (from && document.body.contains(from)) from.focus({ preventScroll: true });
+    };
+    const onKey = e => {
+      if (typeof Swal !== 'undefined' && Swal.isVisible && Swal.isVisible()) return;
+      if (e.key === 'Escape') { e.stopPropagation(); return close(); }
+      if (e.key !== 'Tab') return;
+      const list = Array.from(card.querySelectorAll('button, input, select, a[href]')).filter(n => !n.disabled);
+      if (!list.length) return;
+      const at = list.indexOf(document.activeElement);
+      if (e.shiftKey ? at <= 0 : at === list.length - 1 || at === -1) { e.preventDefault(); list[e.shiftKey ? list.length - 1 : 0].focus(); }
+    };
+    x.addEventListener('click', close);
+    ov.addEventListener('mousedown', e => { if (e.target === ov && !typed) close(); });   // พิมพ์แล้ว: ปิดด้วย × หรือ Esc เท่านั้น
+    ov.ppClose = close;
+    document.addEventListener('keydown', onKey, true);
+    document.body.append(ov);
+    const first = card.querySelector('.pp-body input, .pp-body button') || x;
+    first.focus({ preventScroll: true });
+    return { close: close, card: card };
+  }
+
+  function ppCloseAll() {
+    document.querySelectorAll('.pp-ov').forEach(o => o.ppClose());
+  }
+
+  function ppField(label, value, attrs) {
+    const wrap = el('label', 'pp-f');
+    const input = el('input', 'form-control');
+    input.value = value || '';
+    Object.keys(attrs || {}).forEach(k => input.setAttribute(k, attrs[k]));
+    wrap.append(el('span', '', label), input);
+    wrap.input = input;
+    return wrap;
+  }
+
+  function ppAv(name, key, cls) {
+    const av = el('span', 'ns-avc pp-av' + (cls ? ' ' + cls : ''), nsInitials(name));
+    av.setAttribute('aria-hidden', 'true');
+    ppFace(av, key);
+    return av;
+  }
+
+  /* ================= หน้ารายชื่อ (กำลังพล › รายชื่อ) ================= */
+  const ppFull = s => (s.rank || '') + [s.first, s.last].filter(Boolean).join(' ');
+
+  async function loadStaffPage() {
+    Pp.busy = true;
+    Pp.error = '';
+    ppDrawStaff();
+    try {
+      const res = await callApi('apiStaffDirectory');
+      if (!res || !res.success) Pp.error = (res && res.message) || 'โหลดรายชื่อไม่สำเร็จ';
+      else Pp.dir = res;
+    } catch (error) {
+      Pp.error = (error && error.message) || String(error);
+    }
+    Pp.busy = false;
+    ppDrawStaff();
+  }
+
+  function ppDrawStaff() {
+    const page = document.getElementById('staffPage');
+    if (!page) return;
+    const d = Pp.dir;
+    const wrap = nsEl('div', 'pp-page');
+    const head = nsEl('div', 'ns-ph');
+    head.append(nsEl('h1', '', 'รายชื่อ'), nsEl('span', 'ns-grow'));
+    if (d && d.me.canManage) {
+      const imp = nsBtn('ns-btn sec', ppImportPhotos);
+      imp.append(nsIcon('camera', 'sm'), nsEl('span', '', 'นำเข้ารูป'));
+      head.append(imp);
+    }
+    if (d) {
+      const add = nsBtn('ns-btn yl', () => ppEditStaff(null));
+      add.append(nsIcon('plus', 'sm'), nsEl('span', '', 'เพิ่มคน'));
+      head.append(add);
+    }
+    wrap.append(head);
+    if (Pp.error) {
+      const note = nsEl('div', 'ns-note');
+      const again = nsBtn('ns-btn sec sm', loadStaffPage);
+      again.textContent = 'ลองใหม่';
+      note.append(nsEl('span', 'ns-g', Pp.error), again);
+      wrap.append(note);
+    }
+    if (!d) {
+      if (!Pp.error) wrap.append(nsEl('div', 'ns-empty', 'กำลังโหลดรายชื่อ...'));
+      return page.replaceChildren(wrap);
+    }
+    const tools = nsEl('div', 'pp-tools');
+    const search = nsEl('input', 'form-control');
+    search.type = 'search';
+    search.placeholder = 'ค้นหาชื่อ ตำแหน่ง เบอร์';
+    search.setAttribute('aria-label', 'ค้นหารายชื่อ');
+    search.value = Pp.q;
+    const chips = nsEl('div', 'pp-chips');
+    const list = nsEl('div', 'pp-grid');
+    const seg = nsEl('div', 'ns-seg');
+    const redraw = () => {
+      seg.replaceChildren(...[['now', 'อยู่ ' + d.staff.length], ['moved', 'ย้ายออก ' + d.moved.length]].map(([k, t]) => {
+        const b = nsBtn(Pp.tab === k ? 'is-on' : '', () => { Pp.tab = k; Pp.team = ''; redraw(); });
+        b.textContent = t;
+        b.setAttribute('aria-pressed', String(Pp.tab === k));
+        return b;
+      }));
+      const src = Pp.tab === 'moved' ? d.moved : d.staff;
+      const teams = Array.from(new Set(src.map(s => s.team).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'th'));
+      chips.hidden = !teams.length;
+      chips.replaceChildren(...[''].concat(teams).map(t => {
+        const b = nsBtn('pp-chip' + (Pp.team === t ? ' is-on' : ''), () => { Pp.team = t; redraw(); });
+        b.textContent = t || 'ทุกชุด';
+        b.setAttribute('aria-pressed', String(Pp.team === t));
+        return b;
+      }));
+      const q = Pp.q.replace(/\s+/g, '').toLowerCase();
+      const rows = src.filter(s => (!Pp.team || s.team === Pp.team) && (!q || [s.rank, s.first, s.last, s.position, s.team, s.phone, s.phone.replace(/\D/g, ''), s.unit].join('').replace(/\s+/g, '').toLowerCase().indexOf(q) !== -1));
+      if (rows.length) return list.replaceChildren(...rows.map(ppCard));
+      const none = nsEl('div', 'ns-empty');
+      none.append(nsEl('b', '', src.length ? 'ไม่พบชื่อนี้' : (Pp.tab === 'moved' ? 'ยังไม่มีคนย้ายออก' : 'ยังไม่มีรายชื่อ')));
+      list.replaceChildren(none);
+    };
+    search.addEventListener('input', () => { Pp.q = search.value; redraw(); });
+    tools.append(search, seg);
+    wrap.append(tools, chips, list);
+    redraw();
+    page.replaceChildren(wrap);
+  }
+
+  function ppCard(s) {
+    const card = nsEl('div', 'pp-card');
+    const text = nsEl('div', 'ns-g');
+    const name = nsEl('div', 'pp-n', ppFull(s));
+    if (s.isMe) name.append(nsEl('span', 'pp-tag y', 'คุณ'));
+    else if (s.hasAccount) name.append(nsEl('span', 'pp-tag', 'มีบัญชี'));
+    const where = Pp.dir.units.length > 1 ? s.unit : '';
+    text.append(name, nsEl('div', 'pp-s', [s.position, s.team, where].filter(Boolean).join(' · ')));
+    if (s.movedAt) text.append(nsEl('div', 'pp-s', 'ย้ายออก ' + formatThaiStamp(s.movedAt).replace(/ \d.*น\.$/, '') + (s.movedNote ? ' · ' + s.movedNote : '')));
+    card.append(ppAv([s.first, s.last].join(' '), s.staffId, 'lg'), text);
+    const phone = String(s.phone || '').split(/[,;\/]/)[0].replace(/\D/g, '');
+    if (phone.length >= 9 && !s.movedAt) {
+      const a = nsEl('a', 'pp-ib');
+      a.href = 'tel:' + phone;
+      a.title = 'โทร ' + formatPhone(phone);
+      a.setAttribute('aria-label', 'โทรหา ' + ppFull(s));
+      a.append(nsIcon('call', 'sm'));
+      card.append(a);
+    }
+    const more = nsBtn('pp-ib', () => ppPerson(s), 'จัดการ ' + ppFull(s));
+    more.append(nsIcon('more', 'sm'));
+    card.append(more);
+    return card;
+  }
+
+  function ppPerson(s) {
+    let sheet = null;
+    const body = el('div', 'pp-body pp-acts');
+    const add = (label, run, bad) => {
+      const b = el('button', 'pp-act' + (bad ? ' is-bad' : ''), label);
+      b.type = 'button';
+      b.addEventListener('click', () => { sheet.close(); run(); });
+      body.append(b);
+    };
+    if (!s.movedAt) {
+      add('แก้ข้อมูล', () => ppEditStaff(s));
+      if (s.canPhoto) add('เปลี่ยนรูป', () => ppChangePhoto(s.isMe ? 'me' : s.staffId, s.staffId, ppDrawStaff));
+      if (s.canPhoto && Pp.photos[s.staffId]) add('เอารูปออก', async () => { if (await ppCall('apiSavePhotos', [[{ key: s.isMe ? 'me' : s.staffId, data: '' }]])) { Pp.photos[s.staffId] = ''; ppDrawStaff(); nsFaces(); } });
+    }
+    if (s.canMove) add(s.movedAt ? 'นำกลับเข้ารายชื่อ' : 'ย้ายออก', () => ppMove(s), !s.movedAt);
+    if (s.canDelete) add('ลบรายชื่อ', async () => {
+      const ok = await Swal.fire({ icon: 'warning', title: 'ลบ ' + ppFull(s) + '?', text: 'ถ้าย้ายหน่วย ให้ใช้ "ย้ายออก" แทน จะยังเก็บประวัติไว้', showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#c22b2b' });
+      if (ok.isConfirmed && await ppCall('apiDeleteUnitStaff', [s.staffId])) loadStaffPage();
+    }, true);
+    if (!body.childNodes.length) body.append(el('p', 'pp-hint', 'ให้ผู้ดูแลหรือผู้มีสิทธิ์จัดการกำลังพลแก้ให้'));
+    sheet = ppSheet(ppFull(s), [body]);
+  }
+
+  async function ppMove(s) {
+    const out = !s.movedAt;
+    const ask = await Swal.fire(Object.assign({ icon: 'question', title: (out ? 'ย้าย ' : 'นำ ') + ppFull(s) + (out ? ' ออก?' : ' กลับเข้ารายชื่อ?'), showCancelButton: true, confirmButtonText: out ? 'ย้ายออก' : 'นำกลับ', cancelButtonText: 'ยกเลิก' },
+      out ? { text: 'ชื่อจะไม่ขึ้นให้เลือกในเอกสาร แต่เก็บไว้ในประวัติ', input: 'text', inputPlaceholder: 'ย้ายไปไหน (ไม่บังคับ)', inputAttributes: { maxlength: '200' } } : {}));
+    if (!ask.isConfirmed) return;
+    const res = await ppCall('apiSetStaffMoved', [s.staffId, { moved: out, note: typeof ask.value === 'string' ? ask.value : '' }]);
+    if (!res) return;
+    if (out && res.hasAccount) await Swal.fire({ icon: 'info', title: 'บัญชีของคนนี้ยังเข้าระบบได้', text: 'ถ้าไม่ให้ใช้แล้ว ผู้ดูแลระงับได้ที่ ตั้งค่า › ผู้ใช้' });
+    loadStaffPage();
+  }
+
+  function ppEditStaff(s) {
+    const cur = s || {};
+    const f = { rank: ppField('ยศ', cur.rank, { maxlength: 30 }), first: ppField('ชื่อ', cur.first, { maxlength: 60 }), last: ppField('สกุล', cur.last, { maxlength: 60 }), position: ppField('ตำแหน่ง', cur.position, { maxlength: 100 }),
+      team: ppField('ชุด', cur.team, { maxlength: 80 }), phone: ppField('เบอร์โทร', cur.phone, { inputmode: 'tel', maxlength: 60 }), note: ppField('หมายเหตุ', cur.note, { maxlength: 200 }) };
+    const body = el('div', 'pp-body pp-form');
+    let unit = null;
+    if (!s && Pp.dir.units.length > 1) {
+      const w = el('label', 'pp-f');
+      unit = el('select', 'form-select');
+      Pp.dir.units.forEach(u => { const o = el('option', '', u.name); o.value = u.unitId; unit.append(o); });
+      if (Pp.dir.units.some(u => u.unitId === Pp.dir.me.unitId)) unit.value = Pp.dir.me.unitId;
+      w.append(el('span', '', 'กอง'), unit);
+      body.append(w);
+    }
+    body.append(...Object.keys(f).map(k => f[k]));
+    const save = el('button', 'btn btn-primary', 'บันทึก');
+    save.type = 'button';
+    const foot = el('div', 'pp-foot');
+    foot.append(save);
+    const sheet = ppSheet(s ? 'แก้ข้อมูล' : 'เพิ่มคน', [body, foot]);
+    save.addEventListener('click', async () => {
+      const v = { unitId: s ? s.unitId : (unit ? unit.value : (Pp.dir.units[0] || {}).unitId || '') };
+      if (s) v.staffId = s.staffId;
+      Object.keys(f).forEach(k => { v[k] = f[k].input.value.trim(); });
+      if (!v.unitId) return Swal.fire({ icon: 'info', title: 'สร้างกองก่อน', text: 'ที่ กำลังพล › กองของฉัน' });
+      if (await ppCall('apiSaveUnitStaff', [v])) { sheet.close(); loadStaffPage(); }
+    });
+  }
+
+  /* ---------- นำเข้ารูปหลายไฟล์: จับคู่จากชื่อไฟล์ → ตรวจ → บันทึก ---------- */
+  // ชื่อ+สกุลอยู่ในชื่อไฟล์ → คนนั้น · มีแค่ชื่อหรือสกุล ต้องไม่ซ้ำใคร · ไม่แน่ใจ = '' ให้เลือกเอง
+  function ppMatchFiles(names, staff) {
+    const flat = t => String(t || '').normalize('NFC').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[\s._\-()\[\]\u200B]+/g, '').toLowerCase();
+    return names.map(n => {
+      const f = flat(n);
+      const both = staff.filter(s => s.first && s.last && f.indexOf(flat(s.first + ' ')) !== -1 && f.indexOf(flat(s.last + ' ')) !== -1);
+      if (both.length === 1) return both[0].staffId;
+      if (both.length) return '';
+      const one = staff.filter(s => flat(s.first + ' ').length >= 3 && f.indexOf(flat(s.first + ' ')) !== -1);
+      return one.length === 1 ? one[0].staffId : '';
+    });
+  }
+
+  function ppImportPhotos() {
+    ppPickFile(true, async files => {
+      const list = files.slice(0, 120);
+      showLoader(true);
+      const items = [];
+      let bad = 0;
+      for (const file of list) {
+        try { items.push({ name: file.name, data: await ppShrink(file) }); } catch (e) { bad++; }
+      }
+      showLoader(false);
+      if (!items.length) return Swal.fire({ icon: 'warning', title: 'เปิดรูปไม่ได้เลย', text: 'ใช้ไฟล์ JPG หรือ PNG' });
+      const guess = ppMatchFiles(items.map(i => i.name), Pp.dir.staff);
+      const body = el('div', 'pp-body pp-imp');
+      const picks = items.map((it, i) => {
+        const row = el('div', 'pp-imp-r');
+        const sel = el('select', 'form-select form-select-sm');
+        sel.setAttribute('aria-label', 'เจ้าของรูป ' + it.name);
+        sel.append(el('option', '', '— ไม่ใช้รูปนี้ —'));
+        sel.firstChild.value = '';
+        Pp.dir.staff.forEach(s => { const o = el('option', '', ppFull(s)); o.value = s.staffId; sel.append(o); });
+        sel.value = guess[i];
+        const av = el('span', 'ns-avc pp-av lg');
+        av.append(ppImg(it.data));
+        const t = el('div', 'ns-g');
+        t.append(el('small', '', it.name), sel);
+        row.append(av, t);
+        row.classList.toggle('is-open', !guess[i]);
+        body.append(row);
+        return sel;
+      });
+      const save = el('button', 'btn btn-primary', 'บันทึกรูป');
+      save.type = 'button';
+      const foot = el('div', 'pp-foot');
+      const known = guess.filter(Boolean).length;
+      foot.append(el('small', '', 'จับคู่ได้ ' + known + ' จาก ' + items.length + (bad ? ' · เปิดไม่ได้ ' + bad : '') + (files.length > list.length ? ' · รับครั้งละ 120 รูป' : '')), save);
+      const sheet = ppSheet('ตรวจก่อนบันทึก', [body, foot], true);
+      save.addEventListener('click', async () => {
+        const rows = [];
+        const seen = {};
+        for (let i = 0; i < items.length; i++) {
+          const key = picks[i].value;
+          if (!key) continue;
+          if (seen[key]) return Swal.fire({ icon: 'warning', title: 'คนเดียวกันมี 2 รูป', text: picks[i].selectedOptions[0].textContent });
+          seen[key] = true;
+          rows.push({ key: key, data: items[i].data });
+        }
+        if (!rows.length) return Swal.fire({ icon: 'info', title: 'ยังไม่ได้เลือกเจ้าของรูป' });
+        for (let i = 0; i < rows.length; i += 20) {
+          const part = rows.slice(i, i + 20);
+          if (!(await ppCall('apiSavePhotos', [part], false))) return;
+          part.forEach(p => { Pp.photos[p.key] = p.data; });
+        }
+        sheet.close();
+        Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: 'บันทึก ' + rows.length + ' รูปแล้ว' });
+        ppDrawStaff();
+        nsFaces();
+      });
+    });
+  }
+
+  /* ================= ข้อมูลของฉัน (ตั้งค่า) ================= */
+  async function ppOpenProfile() {
+    const res = await ppCall('apiGetMyProfile', [], false);
+    if (!res) return;
+    const p = res.profile;
+    const key = (currentUser && currentUser.photoKey) || '';
+    const top = el('div', 'pp-me');
+    const av = ppAv([p.first, p.last].join(' '), key, 'xl');
+    const names = el('div', 'ns-g');
+    names.append(el('b', '', (p.rank || '') + [p.first, p.last].filter(Boolean).join(' ')), el('small', '', 'เข้าระบบด้วย ' + [p.username, p.phone !== p.username ? formatPhone(p.phone || '') : '', p.email].filter(Boolean).join(' หรือ ')));
+    const pic = el('button', 'btn btn-sm btn-outline-secondary', 'เปลี่ยนรูป');
+    pic.type = 'button';
+    pic.addEventListener('click', () => ppChangePhoto('me', key, () => ppFace(av, key)));
+    top.append(av, names, pic);
+    const f = { rank: ppField('ยศ', p.rank, { maxlength: 30 }), nickname: ppField('ชื่อเล่น', p.nickname, { maxlength: 30 }), position: ppField('ตำแหน่ง', p.position, { maxlength: 100 }), team: ppField('ชุด', p.team, { maxlength: 80 }),
+      phone: ppField('เบอร์โทร', p.phone, { inputmode: 'numeric', maxlength: 12 }) };
+    const body = el('div', 'pp-body pp-form');
+    body.append(...Object.keys(f).map(k => f[k]));
+    const save = el('button', 'btn btn-primary', 'บันทึก');
+    save.type = 'button';
+    const foot = el('div', 'pp-foot');
+    foot.append(el('small', '', p.staffId ? 'รายชื่อกำลังพลเปลี่ยนตามให้ · ชื่อ-สกุล ให้ผู้ดูแลแก้' : 'บัญชีนี้ยังไม่ผูกกับรายชื่อกำลังพล ให้ผู้ดูแลผูกให้'), save);
+    const sheet = ppSheet('ข้อมูลของฉัน', [top, body, foot]);
+    save.addEventListener('click', async () => {
+      const v = {};
+      Object.keys(f).forEach(k => { v[k] = f[k].input.value.trim(); });
+      const r = await ppCall('apiSaveMyProfile', [v]);
+      if (!r) return;
+      currentUser = Object.assign({}, currentUser, r.user);
+      Pp.dir = null;
+      sheet.close();
+      document.getElementById('currentUserName').textContent = currentUser.callName || currentUser.displayName;
+      if (typeof nsRender === 'function') nsRender();
+      if (AppNav.page === 'settings') renderNsSettings();
+    });
+  }
+
+  /* ================= บัตรผู้ใช้ (ผู้ดูแล): รายชื่อที่ตรง · สิทธิ์ · รหัสชั่วคราว ================= */
+  function ppUserExtras(u) {
+    const box = el('div', 'pp-ux');
+    const reload = () => loadUserAdmin();
+    const link = async id => { if (await ppCall('apiLinkUserStaff', [u.userId, id])) reload(); };
+    const row = el('div', 'pp-uxr');
+    if (u.staff) {
+      row.append(el('span', '', 'รายชื่อ: '), el('b', '', u.staff.name), el('span', 'pp-tag' + (u.staff.phoneMatch ? ' ok' : ' warn'), u.staff.phoneMatch ? 'เบอร์ตรง' : 'เบอร์ไม่ตรง'));
+      row.append(actionButton('btn-sm btn-link', 'fa-link', 'เปลี่ยน', () => ppPickStaff(u, link)));
+    } else if (u.suggest) {
+      row.append(el('span', '', 'น่าจะเป็น '), el('b', '', u.suggest.name), el('span', 'pp-tag' + (u.suggest.phoneMatch ? ' ok' : ' warn'), u.suggest.phoneMatch ? 'เบอร์ตรง' : 'เบอร์ไม่ตรง'));
+      row.append(actionButton('btn-sm btn-outline-primary', 'fa-link', 'ใช่ ผูกเลย', () => link(u.suggest.staffId)), actionButton('btn-sm btn-link', 'fa-magnifying-glass', 'เลือกคนอื่น', () => ppPickStaff(u, link)));
+    } else {
+      row.append(el('span', '', 'ยังไม่ผูกกับรายชื่อกำลังพล'), actionButton('btn-sm btn-link', 'fa-link', 'เลือกรายชื่อ', () => ppPickStaff(u, link)));
+    }
+    box.append(row);
+    if (u.status === 'รออนุมัติ' && u.suggest && u.suggest.dup) box.append(el('div', 'pp-dup', 'สมัครซ้ำ: มีผู้สมัครชื่อนี้มากกว่า 1 บัญชี ตรวจให้แน่ใจว่าบัญชีไหนเป็นของเจ้าตัว'));
+    if (u.status === 'รออนุมัติ') box.append(el('div', 'pp-hint', 'ก่อนอนุมัติ โทรหาเจ้าตัวตามเบอร์ในรายชื่อ ยืนยันว่าสมัครเอง'));
+    if (u.status === 'ใช้งาน' && !u.isSelf) {
+      const rights = el('div', 'pp-uxr');
+      rights.append(el('span', '', 'สิทธิ์'));
+      [['admin', 'ผู้ดูแลกลาง', u.role === 'Admin'], ['staff', 'จัดการกำลังพล', (u.perms || []).indexOf('staff') !== -1]].forEach(([k, label, on]) => {
+        const w = el('label', 'form-check form-switch pp-sw');
+        const c = el('input', 'form-check-input');
+        c.type = 'checkbox';
+        c.setAttribute('role', 'switch');
+        c.checked = on;
+        c.addEventListener('change', async () => {
+          if (k === 'admin') {
+            const ok = await Swal.fire({ icon: 'warning', title: c.checked ? 'ให้ ' + u.callName + ' เป็นผู้ดูแลกลาง?' : 'เอาสิทธิ์ผู้ดูแลของ ' + u.callName + ' ออก?', text: c.checked ? 'จะเห็นทุกคดี อนุมัติผู้ใช้ และให้สิทธิ์คนอื่นได้' : 'จะเห็นเฉพาะคดีของตัวเอง', showCancelButton: true, confirmButtonText: 'ยืนยัน', cancelButtonText: 'ยกเลิก' });
+            if (!ok.isConfirmed) { c.checked = on; return; }
+          }
+          if (await ppCall('apiSetUserPerms', [u.userId, { [k]: c.checked }])) reload(); else c.checked = on;
+        });
+        w.append(c, el('span', 'form-check-label', label));
+        rights.append(w);
+      });
+      rights.append(actionButton('btn-sm btn-link', 'fa-key', 'รหัสชั่วคราว', () => ppTempPassword(u)));
+      box.append(rights);
+    }
+    return box;
+  }
+
+  function ppPickStaff(u, link) {
+    const body = el('div', 'pp-body');
+    const q = el('input', 'form-control');
+    q.type = 'search';
+    q.placeholder = 'ค้นหาชื่อ';
+    q.setAttribute('aria-label', 'ค้นหารายชื่อ');
+    const list = el('div', 'pp-acts pp-pick');
+    body.append(q, list);
+    let sheet = null;
+    const pick = id => { sheet.close(); link(id); };
+    const draw = () => {
+      const t = q.value.replace(/\s+/g, '').toLowerCase();
+      const rows = (UserAdmin.staffOptions || []).filter(s => !t || (s.name + s.team).replace(/\s+/g, '').toLowerCase().indexOf(t) !== -1).slice(0, 80).map(s => {
+        const own = !!u.staff && u.staff.staffId === s.staffId;
+        const b = el('button', 'pp-act', s.name + (s.team ? ' · ' + s.team : '') + (own ? ' (ผูกอยู่)' : s.taken ? ' (มีบัญชีแล้ว)' : ''));
+        b.type = 'button';
+        b.disabled = s.taken;
+        b.addEventListener('click', () => pick(s.staffId));
+        return b;
+      });
+      list.replaceChildren(...(rows.length ? rows : [el('p', 'pp-hint', 'ไม่พบชื่อนี้ · เพิ่มได้ที่ กำลังพล › รายชื่อ')]));
+    };
+    q.addEventListener('input', draw);
+    draw();
+    const kids = [body];
+    if (u.staff) {
+      const off = el('button', 'btn btn-outline-danger btn-sm', 'เลิกผูก');
+      off.type = 'button';
+      off.addEventListener('click', () => pick(''));
+      const foot = el('div', 'pp-foot');
+      foot.append(off);
+      kids.push(foot);
+    }
+    sheet = ppSheet('ผูก ' + u.callName + ' กับรายชื่อ', kids);
+  }
+
+  async function ppTempPassword(u) {
+    const ok = await Swal.fire({ icon: 'question', title: 'ตั้งรหัสชั่วคราวให้ ' + u.callName + '?', text: 'รหัสเดิมใช้ไม่ได้ทันที และต้องตั้งรหัสใหม่เองเมื่อเข้าระบบ', showCancelButton: true, confirmButtonText: 'ตั้งรหัส', cancelButtonText: 'ยกเลิก' });
+    if (!ok.isConfirmed) return;
+    const res = await ppCall('apiResetUserPassword', [u.userId], false);
+    if (!res) return;
+    const box = el('div');
+    box.append(el('div', 'pp-temp', res.tempPassword), el('div', 'pp-hint', 'แสดงครั้งเดียว · บอกเจ้าตัวทางโทรศัพท์ อย่าส่งในกลุ่ม'));
+    Swal.fire({ title: 'รหัสชั่วคราว', html: box, confirmButtonText: 'จดแล้ว', allowOutsideClick: false });
+  }
+</script>

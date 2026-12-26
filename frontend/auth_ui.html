@@ -12,7 +12,7 @@
     <form id="loginForm" novalidate>
       <div class="input-group mb-3">
         <span class="input-group-text"><i class="fas fa-user"></i></span>
-        <input type="text" id="loginUsername" class="form-control" placeholder="Username"
+        <input type="text" id="loginUsername" class="form-control" placeholder="ชื่อผู้ใช้ เบอร์โทร หรืออีเมล" aria-label="ชื่อผู้ใช้ เบอร์โทร หรืออีเมล"
           autocomplete="username" autocapitalize="none" spellcheck="false">
       </div>
       <div class="input-group mb-3">
@@ -41,11 +41,35 @@
   <section id="registerSection" class="glass-card auth-card-wide d-none">
     <div class="text-center mb-4">
       <h4 class="fw-bold mb-1"><i class="fas fa-user-plus text-accent me-2"></i>ลงทะเบียนเจ้าหน้าที่</h4>
-      <p class="text-secondary small mb-0">หลังสมัคร กดยืนยันจากลิงก์ในอีเมล แล้วรอ Admin อนุมัติบัญชี</p>
     </div>
 
-    <form id="registerForm" novalidate>
+    <ol class="rg-steps" aria-label="ขั้นตอนการลงทะเบียน">
+      <li aria-current="step">1. พิมพ์ชื่อ</li>
+      <li>2. ตรวจข้อมูล</li>
+      <li>3. เสร็จ</li>
+    </ol>
+
+    <form id="regStep1" class="rg-one" novalidate onsubmit="event.preventDefault(); rgFind()">
+      <h5 class="rg-q">คุณคือใคร</h5>
+      <label class="form-label small" for="regFindName">ชื่อจริง</label>
+      <input type="text" id="regFindName" class="form-control mb-3" maxlength="60" autocomplete="given-name" placeholder="ไม่ต้องใส่ยศและนามสกุล">
+      <label class="form-label small" for="regFindPhone">เบอร์โทรที่ให้ไว้กับหน่วย</label>
+      <input type="tel" id="regFindPhone" class="form-control mb-4" maxlength="14" inputmode="tel" autocomplete="tel">
+      <button type="submit" class="btn btn-accent w-100 fw-bold mb-2">ถัดไป</button>
+      <button type="button" class="btn btn-link w-100" onclick="rgManual()">ไม่พบชื่อ · กรอกเอง</button>
+      <button type="button" class="btn btn-link w-100" onclick="showLogin()"><i class="fas fa-arrow-left me-2"></i>กลับไปหน้าเข้าสู่ระบบ</button>
+    </form>
+
+    <form id="registerForm" class="d-none" novalidate>
+      <div id="regKnown" class="rg-known d-none"></div>
       <div class="row g-3">
+        <div class="col-12">
+          <label class="rg-photo" for="regPhoto">
+            <input type="file" id="regPhoto" class="visually-hidden" accept="image/*" onchange="rgPickPhoto(this)">
+            <span class="rg-photo-v" id="regPhotoView"><i class="fas fa-camera" aria-hidden="true"></i></span>
+            <span>ใส่รูปของคุณ <span class="text-secondary small">(ไม่บังคับ)</span></span>
+          </label>
+        </div>
         <div class="col-12 col-md-3">
           <label class="form-label small" for="regRank">ยศ / คำนำหน้า *</label>
           <input type="text" id="regRank" class="form-control" list="rankList" maxlength="30">
@@ -112,7 +136,7 @@
         </div>
 
         <div class="col-12 col-md-4">
-          <label class="form-label small" for="regUsername">Username *</label>
+          <label class="form-label small" for="regUsername">ชื่อผู้ใช้ <span class="text-secondary">(ไม่ตั้ง = ใช้เบอร์โทร)</span></label>
           <input type="text" id="regUsername" class="form-control" maxlength="30" autocomplete="username"
             autocapitalize="none" spellcheck="false" placeholder="a-z 0-9 . _ -">
         </div>
@@ -130,14 +154,26 @@
       </div>
 
       <div class="d-flex flex-column flex-md-row gap-2 mt-4">
-        <button type="button" class="btn btn-outline-secondary flex-fill" onclick="showLogin()">
-          <i class="fas fa-arrow-left me-2"></i>กลับไปหน้าเข้าสู่ระบบ
+        <button type="button" class="btn btn-outline-secondary flex-fill" onclick="rgStep(1)">
+          <i class="fas fa-arrow-left me-2"></i>ย้อน
         </button>
         <button type="submit" class="btn btn-accent flex-fill fw-bold">
           <i class="fas fa-user-plus me-2"></i>ลงทะเบียน
         </button>
       </div>
     </form>
+
+    <div id="regStep3" class="rg-done d-none">
+      <i class="fas fa-circle-check" aria-hidden="true"></i>
+      <h5 class="rg-q">รับสมัครแล้ว</h5>
+      <ol>
+        <li id="regMailOk">เปิดอีเมล กดลิงก์ยืนยัน (ไม่เจอ ดูในจดหมายขยะ)</li>
+        <li id="regMailFail" class="d-none">ส่งอีเมลยืนยันไม่สำเร็จ · อีกสักครู่ลองเข้าสู่ระบบ ระบบจะส่งลิงก์ให้ใหม่</li>
+        <li>รอผู้ดูแลอนุมัติ (อาจโทรหาคุณ)</li>
+        <li>เข้าสู่ระบบด้วยเบอร์โทรหรืออีเมล</li>
+      </ol>
+      <button type="button" class="btn btn-accent fw-bold px-5" onclick="showLogin()">ปิด</button>
+    </div>
   </section>
 
   <!-- ================= CHANGE PASSWORD ================= -->

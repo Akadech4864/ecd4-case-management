@@ -47,6 +47,7 @@
     document.getElementById('authContainer').classList.toggle('d-none', !sectionId);
     document.getElementById('appContainer').classList.toggle('d-none', !!sectionId);
     window.scrollTo(0, 0);
+    if (sectionId) ppCloseAll();
   }
 
   function showLogin() {
@@ -55,6 +56,7 @@
 
   function showRegister() {
     showSection('registerSection');
+    rgStart();   // รอบ 78 เฟส 3: 3 ขั้น (script_people)
   }
 
   function showApp() {
@@ -92,7 +94,7 @@
     const password = document.getElementById('loginPassword').value;
     const remember = document.getElementById('loginRemember').checked;
     if (!username || !password) {
-      Swal.fire({ icon: 'warning', title: 'กรุณากรอก Username และ Password' });
+      Swal.fire({ icon: 'warning', title: 'กรอกชื่อผู้ใช้ (หรือเบอร์โทร) และรหัสผ่าน' });
       return;
     }
 
@@ -134,7 +136,8 @@
       email: value('regEmail'),
       phone: value('regPhone'),
       username: value('regUsername'),
-      password: value('regPassword')
+      password: value('regPassword'),
+      photo: Rg.photo
     };
     if (!form.nickname.trim()) {
       Swal.fire({ icon: 'warning', title: 'กรุณากรอกชื่อเล่น', text: 'ใช้แสดงตอนจ่ายงานให้ทีมเรียกง่าย' });
@@ -161,9 +164,7 @@
         Swal.fire({ icon: 'warning', title: 'ลงทะเบียนไม่สำเร็จ', text: result.message });
         return;
       }
-      document.getElementById('registerForm').reset();
-      await Swal.fire({ icon: 'success', title: 'ลงทะเบียนสำเร็จ', text: result.message });
-      showLogin();
+      rgDone(!!result.mailFailed);
     } catch (error) {
       showError(error);
     }
@@ -220,6 +221,9 @@
     pendingCurrentPassword = '';
     resetDashboard();
     resetCases();
+    ppReset();
+    ntStop();
+    myfReset();
     if (token) callServer('apiLogout', token).catch(() => { /* ออกจากระบบในเครื่องแล้ว */ }); // รอบ 71: ใช้ได้ทั้งบน GAS และ GitHub Pages
     showLogin();
   }

@@ -1,0 +1,165 @@
+<script>
+  /* =====================================================================
+     รอบ 78 เฟส 3 — เอกสาร › ไฟล์ของฉัน: ทุกอย่างที่ฉันทำ + ไฟล์ส่วนตัว ในที่เดียว
+     ===================================================================== */
+  const Myf = { items: null, total: 0, kind: '', q: '', error: '' };
+  const MYF_KIND = [['doc', 'เอกสาร', 'filetext'], ['form', 'แบบฟอร์ม', 'filetext'], ['testimony', 'คำให้การ', 'user'], ['case', 'ไฟล์ในคดี', 'folder'], ['private', 'ส่วนตัว', 'lock']];
+
+  function myfReset() {
+    Object.assign(Myf, { items: null, total: 0, kind: '', q: '', error: '' });
+  }
+
+  async function loadMyFilesPage() {
+    Myf.error = '';
+    myfDraw();
+    try {
+      const res = await callApi('apiListMyFiles');
+      if (!res || !res.success) Myf.error = (res && res.message) || 'โหลดไม่สำเร็จ';
+      else { Myf.items = res.items; Myf.total = res.total; }
+    } catch (error) {
+      Myf.error = (error && error.message) || String(error);
+    }
+    myfDraw();
+  }
+
+  function myfDraw() {
+    const page = document.getElementById('myfilesPage');
+    if (!page) return;
+    const wrap = nsEl('div', 'pp-page');
+    const head = nsEl('div', 'ns-ph');
+    const add = nsBtn('ns-btn yl', myfPick);
+    add.append(nsIcon('plus', 'sm'), nsEl('span', '', 'เพิ่มไฟล์'));
+    head.append(nsEl('h1', '', 'ไฟล์ของฉัน'), nsEl('span', 'ns-grow'), add);
+    wrap.append(head);
+    if (Myf.error) {
+      const note = nsEl('div', 'ns-note');
+      const again = nsBtn('ns-btn sec sm', loadMyFilesPage);
+      again.textContent = 'ลองใหม่';
+      note.append(nsEl('span', 'ns-g', Myf.error), again);
+      wrap.append(note);
+    }
+    if (!Myf.items) {
+      if (!Myf.error) wrap.append(nsEl('div', 'ns-empty', 'กำลังโหลดไฟล์...'));
+      return page.replaceChildren(wrap);
+    }
+    const tools = nsEl('div', 'pp-tools');
+    const search = nsEl('input', 'form-control');
+    search.type = 'search';
+    search.placeholder = 'ค้นหาชื่อไฟล์ หรือชื่อคดี';
+    search.setAttribute('aria-label', 'ค้นหาไฟล์');
+    search.value = Myf.q;
+    tools.append(search);
+    const chips = nsEl('div', 'pp-chips');
+    const list = nsEl('div', 'ns-card pp-files');
+    const redraw = () => {
+      const kinds = MYF_KIND.filter(k => Myf.items.some(i => i.kind === k[0]));
+      if (Myf.kind && !kinds.some(k => k[0] === Myf.kind)) Myf.kind = '';
+      chips.hidden = kinds.length < 2;
+      chips.replaceChildren(...[['', 'ทั้งหมด']].concat(kinds).map(([k, t]) => {
+        const b = nsBtn('pp-chip' + (Myf.kind === k ? ' is-on' : ''), () => { Myf.kind = k; redraw(); });
+        b.textContent = t + ' ' + (k ? Myf.items.filter(i => i.kind === k).length : Myf.items.length);
+        b.setAttribute('aria-pressed', String(Myf.kind === k));
+        return b;
+      }));
+      const q = Myf.q.trim().toLowerCase();
+      const rows = Myf.items.filter(i => (!Myf.kind || i.kind === Myf.kind) && (!q || (i.title + ' ' + i.sub).toLowerCase().indexOf(q) !== -1));
+      if (rows.length) return list.replaceChildren(...rows.map(myfRow));
+      const none = nsEl('div', 'ns-empty');
+      none.append(nsEl('b', '', Myf.items.length ? 'ไม่พบไฟล์นี้' : 'ยังไม่มีไฟล์'));
+      if (!Myf.items.length) none.append(nsEl('span', '', 'เอกสารที่คุณสร้างจะมาอยู่ที่นี่เอง'));
+      list.replaceChildren(none);
+    };
+    search.addEventListener('input', () => { Myf.q = search.value; redraw(); });
+    redraw();
+    wrap.append(tools, chips, list);
+    if (Myf.total > Myf.items.length) wrap.append(nsEl('p', 'pp-hint', 'แสดง ' + Myf.items.length + ' รายการล่าสุด จาก ' + Myf.total));
+    wrap.append(nsEl('p', 'pp-hint', 'ไฟล์ส่วนตัว: ในเว็บเปิดได้เฉพาะคุณ · เจ้าของ Google Drive ของระบบยังเห็นไฟล์ใน Drive ได้'));
+    page.replaceChildren(wrap);
+  }
+
+  function myfRow(i) {
+    const row = nsEl('div', 'ns-li');
+    const open = nsBtn('pp-open', () => myfOpen(i));
+    const icon = nsEl('span', 'ns-lic');
+    icon.append(nsIcon((MYF_KIND.find(k => k[0] === i.kind) || [])[2] || 'filetext'));
+    const t = nsEl('span', 'ns-g');
+    t.append(nsEl('span', 't', i.title), nsEl('span', 's', [i.sub, i.at ? formatThaiStamp(i.at).replace(/:\d\d น\.$/, ' น.') : '', i.size ? myfSize(i.size) : ''].filter(Boolean).join(' · ')));
+    open.append(icon, t);
+    row.append(open);
+    if (i.kind === 'private') {
+      const del = nsBtn('pp-ib', () => myfDelete(i), 'ลบ ' + i.title);
+      del.append(nsIcon('trash', 'sm'));
+      row.append(del);
+    }
+    return row;
+  }
+
+  function myfSize(n) {
+    return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+  }
+
+  function myfOpen(i) {
+    if (i.kind === 'doc') {
+      nsRun(['showPage', i.page === 'endorse' ? 'endorse' : 'convert']);
+      return odOpen(i.id, i.page === 'endorse' ? edoOpenSaved : convOpenSaved);
+    }
+    if (i.kind === 'form') return openFormDoc(i.id);
+    if (i.kind === 'testimony') return ivOpen(i.id);
+    if (/^(image\/(jpeg|png|gif|webp)|application\/pdf|text\/plain)$/.test(i.mime || '')) return viewAttachment({ attachmentId: i.id });
+    return myfDownload(i);
+  }
+
+  async function myfDownload(i) {
+    showLoader(true);
+    try {
+      const res = await callApi('apiGetAttachment', i.id);
+      showLoader(false);
+      if (!res || !res.success) return showApiError(res, 'เปิดไฟล์ไม่สำเร็จ');
+      downloadBase64(res.base64, res.mimeType, res.fileName);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function myfPick() {
+    const input = nsEl('input', 'd-none');
+    input.type = 'file';
+    input.multiple = true;
+    input.addEventListener('change', () => { const files = Array.from(input.files || []); input.remove(); if (files.length) myfUpload(files); });
+    document.body.append(input);
+    input.click();
+  }
+
+  async function myfUpload(files) {
+    const wrong = [];
+    showLoader(true);
+    for (const f of files.slice(0, 20)) {
+      if (f.size > 10 * 1024 * 1024) { wrong.push(f.name + ' (เกิน 10 MB)'); continue; }
+      try {
+        const res = await callApi('apiUploadMyFile', { fileName: f.name, mimeType: f.type || myfMime(f.name), base64: await readFileBase64(f) });
+        if (!res || !res.success) {
+          if (res && (res.code === 'SESSION' || res.code === 'MUST_CHANGE_PASSWORD')) return showLoader(false);
+          wrong.push(f.name + ' (' + ((res && res.message) || 'ไม่สำเร็จ') + ')');
+        }
+      } catch (error) {
+        wrong.push(f.name + ' (ส่งไม่สำเร็จ)');
+      }
+    }
+    showLoader(false);
+    if (files.length > 20) wrong.push('รับครั้งละ 20 ไฟล์');
+    if (wrong.length) Swal.fire({ icon: 'warning', title: 'บางไฟล์เก็บไม่ได้', text: wrong.join(' · ') });
+    loadMyFilesPage();
+  }
+
+  // Windows ที่ไม่มี Office ส่งชนิดไฟล์มาว่าง
+  function myfMime(name) {
+    const x = 'application/vnd.openxmlformats-officedocument.';
+    return { docx: x + 'wordprocessingml.document', xlsx: x + 'spreadsheetml.sheet', pptx: x + 'presentationml.presentation', doc: 'application/msword', xls: 'application/vnd.ms-excel', ppt: 'application/vnd.ms-powerpoint', pdf: 'application/pdf',
+      csv: 'text/csv', txt: 'text/plain', heic: 'image/heic', heif: 'image/heif', zip: 'application/zip', m4a: 'audio/mp4', mp3: 'audio/mpeg' }[String(name).split('.').pop().toLowerCase()] || '';
+  }
+
+  async function myfDelete(i) {
+    const ok = await Swal.fire({ icon: 'warning', title: 'ลบไฟล์นี้?', text: i.title + ' · ไฟล์จะไปอยู่ถังขยะ Google Drive ของระบบ 30 วัน แล้วหายถาวร', showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#c22b2b' });
+    if (ok.isConfirmed && await ppCall('apiDeleteAttachment', [i.id])) loadMyFilesPage();
+  }
+</script>

@@ -1,0 +1,131 @@
+<script>
+  /* =====================================================================
+     รอบ 78 เฟส 3 — กระดิ่งแจ้งเตือน (อยู่แถบบนของโครงใหม่)
+     เช็กจำนวนทุก 3 นาที เฉพาะตอนเปิดหน้าอยู่ · เช็กเบื้องหลังใช้ callServer (เซสชันหมดอายุ = เงียบ ไม่ดึงผู้ใช้ออกจากงานที่พิมพ์ค้าง)
+     ===================================================================== */
+  const Nt = { unread: 0, at: 0, timer: 0, items: null, who: '' };
+  const NT_ICON = { task: 'tasks', team: 'folder', signup: 'users', account: 'user' };
+
+  function ntStart() {
+    const who = (currentUser && currentUser.userId) || '';
+    if (Nt.who !== who) Object.assign(Nt, { unread: 0, at: 0, items: null, who: who });
+    if (!Nt.timer) Nt.timer = setInterval(() => ntPoll(false), 180000);
+    ntBadge();
+    ntPoll(false);
+  }
+
+  function ntStop() {
+    clearInterval(Nt.timer);
+    Object.assign(Nt, { unread: 0, at: 0, timer: 0, items: null, who: '' });
+    ntOpen(false);
+    ntBadge();
+  }
+
+  async function ntPoll(force) {
+    if (!nsOn() || !currentUser || !AppSession.token()) return;
+    if (!force && (document.hidden || Date.now() - Nt.at < 60000)) return;
+    Nt.at = Date.now();
+    const who = Nt.who;
+    let res = null;
+    try { res = await callServer('apiNotificationCount', AppSession.token()); } catch (e) { return; }
+    if (!res || !res.success || who !== Nt.who) return;
+    if (res.unread !== Nt.unread) Nt.items = null;
+    Nt.unread = Number(res.unread) || 0;
+    ntBadge();
+  }
+
+  function ntBadge() {
+    const b = document.getElementById('nsBellBtn');
+    if (!b) return;
+    const label = Nt.unread ? 'แจ้งเตือน ยังไม่อ่าน ' + Nt.unread : 'แจ้งเตือน';
+    b.setAttribute('aria-label', label);
+    b.title = label;
+    b.querySelector('.ns-dot').textContent = Nt.unread ? (Nt.unread > 99 ? '99+' : String(Nt.unread)) : '';
+  }
+
+  function ntPanel() {
+    let box = document.getElementById('ntPanel');
+    if (box) return box;
+    box = nsEl('div');
+    box.id = 'ntPanel';
+    box.hidden = true;
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', 'แจ้งเตือน');
+    document.getElementById('appContainer').append(box);
+    NsShell.nodes.push(box);
+    document.addEventListener('click', e => {
+      if (!box.hidden && !box.contains(e.target) && !(e.target.closest && e.target.closest('#nsBellBtn')) && document.contains(e.target)) ntOpen(false);
+    });
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Escape' || box.hidden) return;
+      ntOpen(false);
+      const b = document.getElementById('nsBellBtn');
+      if (b) b.focus({ preventScroll: true });
+    });
+    return box;
+  }
+
+  function ntToggle() {
+    ntOpen(ntPanel().hidden);
+  }
+
+  async function ntOpen(open) {
+    const box = open ? ntPanel() : document.getElementById('ntPanel');
+    if (!box) return;
+    const btn = document.getElementById('nsBellBtn');
+    box.hidden = !open;
+    if (btn) btn.setAttribute('aria-expanded', String(!!open));
+    if (!open) return;
+    nsMenu(false);
+    ntDraw(Nt.items ? '' : 'กำลังโหลด...');
+    let res = null;
+    try { res = await callApi('apiNotifications'); } catch (e) { res = { success: false, message: (e && e.message) || 'โหลดไม่สำเร็จ' }; }
+    if (!res || !res.success) return ntDraw((res && res.message) || 'โหลดไม่สำเร็จ');
+    Nt.items = res.items;
+    Nt.unread = Number(res.unread) || 0;
+    ntBadge();
+    ntDraw('');
+  }
+
+  function ntDraw(text) {
+    const box = ntPanel();
+    const head = nsEl('div', 'nt-h');
+    head.append(nsEl('b', '', 'แจ้งเตือน'));
+    if (Nt.unread) {
+      const all = nsBtn('nt-all', () => ntRead('all'));
+      all.textContent = 'อ่านทั้งหมด';
+      head.append(all);
+    }
+    const list = nsEl('div', 'nt-l');
+    (Nt.items || []).forEach(n => {
+      const b = nsBtn('nt-i' + (n.read ? '' : ' is-new'), () => ntGo(n));
+      const t = nsEl('span', 'ns-g');
+      t.append(nsEl('b', '', n.title));
+      if (n.detail) t.append(nsEl('small', '', n.detail));
+      t.append(nsEl('small', 'nt-at', formatThaiStamp(n.at).replace(/:\d\d น\.$/, ' น.')));
+      b.append(nsIcon(NT_ICON[n.kind] || 'bell'), t);
+      list.append(b);
+    });
+    if (text || !list.childNodes.length) list.append(nsEl('p', 'nt-e', text || 'ยังไม่มีแจ้งเตือน'));
+    box.replaceChildren(head, list);
+  }
+
+  async function ntRead(ids) {
+    (Nt.items || []).forEach(n => { if (ids === 'all' || ids.indexOf(n.id) !== -1) n.read = true; });
+    Nt.unread = (Nt.items || []).filter(n => !n.read).length;
+    ntBadge();
+    if (!document.getElementById('ntPanel').hidden) ntDraw('');
+    let res = null;
+    try { res = await callServer('apiNotificationsRead', AppSession.token(), ids); } catch (e) { return; }
+    if (res && res.success) { Nt.unread = Number(res.unread) || 0; ntBadge(); }
+  }
+
+  function ntGo(n) {
+    ntOpen(false);
+    if (!n.read) ntRead([n.id]);
+    const l = n.link || {};
+    if (l.page === 'case' && l.id) return nsRun(['openCase', l.id]);
+    if (l.page === 'users' && nsUser().admin) return nsRun(['showPage', 'users'], 'settings');
+    if (l.page === 'settings') return nsGo('settings');
+  }
+</script>

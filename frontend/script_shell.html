@@ -2,8 +2,8 @@
   /* ================= โครงหน้าจอ 3 คอลัมน์ (SRS: โครงหน้าจอใหม่ เวอร์ชันคอมพิวเตอร์) =================
      ซ้าย = เมนู (หน้าแรก / คดีที่เปิด: ภาพรวม + 8 ขั้นตอนใหญ่ + ออกรายงาน + เอกสาร)
      กลาง = งาน (ทุกการกรอกอยู่ที่นี่) · ขวา = คำแนะนำ/คู่มือ (มีค่าเริ่มต้นทุกหน้า ชี้กล่องในผังแล้วเปลี่ยนตาม)
-     + ผังภารกิจของคดี (ด่าน = ขั้นตอนใหญ่ · ภารกิจ = งานย่อย) + ตารางกรอง/เรียงได้ทุกคอลัมน์ + ลายน้ำชื่อผู้ใช้ */
-  const Shell = { guideBase: null, hovering: false, collapsed: new Set(), tables: {}, wizardStep: 1, wmTimer: null };
+     + ผังภารกิจของคดี (ด่าน = ขั้นตอนใหญ่ · ภารกิจ = งานย่อย) + ตารางกรอง/เรียงได้ทุกคอลัมน์ */
+  const Shell = { guideBase: null, hovering: false, collapsed: new Set(), tables: {}, wizardStep: 1 };
 
   const STAGE_INFO = {
     ST01: { icon: 'fa-globe', short: 'ตรวจเว็บ/โดเมน',
@@ -106,7 +106,7 @@
       syncThemeButtons();
     }));
     syncThemeButtons();
-    document.addEventListener('uithemechange', () => { syncThemeButtons(); renderWatermark(); });
+    document.addEventListener('uithemechange', () => syncThemeButtons());
     document.getElementById('ovShowDone').addEventListener('change', () => renderOverviewTable());
     // แป้นพิมพ์: Enter ในช่องกรอกของฟอร์มคดีหน้าแรก/สอง = ไปหน้าถัดไป
     document.getElementById('caseStatusChips').addEventListener('click', event => {
@@ -152,24 +152,6 @@
     shell.classList.toggle('guide-off', !show);
     UiPrefs.guide = show ? 'on' : 'off';
     saveUiPrefs();
-  }
-
-  /* ================= ลายน้ำ ================= */
-  function renderWatermark() {
-    const box = document.getElementById('appWatermark');
-    if (!box) return;
-    if (typeof currentUser === 'undefined' || !currentUser) { box.style.backgroundImage = 'none'; return; }
-    const now = new Date();
-    const pad = n => String(n).padStart(2, '0');
-    const stamp = pad(now.getDate()) + '/' + pad(now.getMonth() + 1) + '/' + String(now.getFullYear() + 543).slice(-2) + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes());
-    const esc = t => String(t).replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' }[c]));
-    const color = uiTheme() === 'light' ? 'rgba(20,30,60,0.075)' : 'rgba(255,255,255,0.055)';
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="420" height="230"><g transform="rotate(-24 210 115)" fill="' + color + '" font-family="Sarabun, sans-serif" font-size="15">' +
-      '<text x="40" y="110">' + esc(currentUser.callName || currentUser.displayName || '') + '</text>' +
-      '<text x="40" y="132" font-size="12">' + esc(currentUser.username || '') + ' · ' + stamp + '</text></g></svg>';
-    box.style.backgroundImage = 'url("data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg) + '")';
-    clearTimeout(Shell.wmTimer);
-    Shell.wmTimer = setTimeout(renderWatermark, 60000);
   }
 
   /* ================= คำแนะนำ (แถบขวา) =================

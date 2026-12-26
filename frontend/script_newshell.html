@@ -142,8 +142,9 @@
       root.dataset.nsFont = UiPrefs.nsFont === 'noto' || UiPrefs.nsFont === 'sarabun' ? UiPrefs.nsFont : 'plex';
     } else {
       nsMenu(false);
+      if (typeof nsTip === 'function') nsTip(null);
       if (root.dataset.nsDrawer === '1') document.body.classList.remove('sb-lock');
-      ['data-shell', 'data-ns-drawer', 'data-ns-incase', 'data-ns-inner', 'data-ns-subs'].forEach(a => root.removeAttribute(a));
+      ['data-shell', 'data-ns-drawer', 'data-ns-inner', 'data-ns-subs'].forEach(a => root.removeAttribute(a));
     }
     document.querySelectorAll('[data-ns-only]').forEach(n => { n.hidden = !on; });
     const side = document.getElementById('nsSide');
@@ -229,6 +230,7 @@
   }
 
   function nsRun(go, hint) {
+    if (typeof nsCoDraft === 'function' && nsCoDraft()) return nsCoLeaveOk().then(ok => { if (ok) nsRun(go, hint); });
     nsDrawer(false);
     nsMenu(false);
     if (typeof closeAllPanels === 'function' && typeof Panels !== 'undefined' && Panels.stack.length) closeAllPanels();
@@ -316,29 +318,29 @@
     const w = nsWhereNow();
     const u = nsUser();
     const nav = nsNavFor(u.admin);
-    const sbCase = document.getElementById('sbCase');
-    const inCase = AppNav.page === 'caseDetail' && !!sbCase && !sbCase.classList.contains('d-none') && sbCase.children.length > 0;
     const main = nav.find(m => m.k === w.main);
-    const subs = main && main.sub && main.sub.length >= 2 && !inCase ? main.sub : [];
+    const page = typeof nsPageTabs === 'function' ? nsPageTabs() : null;       // ในคดี/ในบริษัท: แท็บของหน้านั้นแทนเมนูย่อยของหมวด
+    const subs = page || { on: w.sub, tabs: main && main.sub && main.sub.length >= 2 ? main.sub : [], go: k => nsGo(main.k, k) };
     root.dataset.nsPage = AppNav.page || '';
     root.dataset.nsMain = w.main;
-    root.dataset.nsIncase = inCase ? '1' : '0';
-    root.dataset.nsSubs = subs.length ? '1' : '0';
+    root.dataset.nsSubs = subs.tabs.length ? '1' : '0';
     const key = [AppNav.page, AppNav.caseId, w.main, w.sub, typeof caseView === 'function' ? caseView() : ''].join('|');
     if (key !== NsShell.lastKey) {
       NsShell.lastKey = key;
       nsDrawer(false);
       nsMenu(false);
+      if (typeof nsTip === 'function') nsTip(null);
     }
-    nsDrawSide(w, nav, inCase, u);
+    nsDrawSide(w, nav, u);
     nsDrawRail(w, nav, u);
     nsDrawTab(w, nav);
-    nsDrawSubs(w, main, subs);
+    nsDrawSubs(subs);
     nsDrawTop();
+    if (typeof nsDress === 'function') nsDress();
     if (typeof renderSbCaseCounts === 'function') renderSbCaseCounts();
   }
 
-  function nsDrawSide(w, nav, inCase, u) {
+  function nsDrawSide(w, nav, u) {
     const box = document.getElementById('nsNav');
     const foot = document.getElementById('nsFoot');
     if (!box || !foot) return;
@@ -351,7 +353,6 @@
       if (on) b.setAttribute('aria-current', 'true');
       kids.push(b);
       if (!on) return;
-      if (m.k === 'cases' && inCase) return kids.push(nsCaseMenu(w));
       const subs = m.sub || [];
       if (subs.length < 2) return;
       const list = nsEl('div', 'ns-sub');
@@ -395,7 +396,7 @@
   // รายการเมนูเลื่อนได้ (โลโก้และบัตรผู้ใช้อยู่กับที่): เลื่อนให้รายการที่เลือกอยู่เข้ามาในสายตา — อยู่ในสายตาแล้วไม่ขยับ
   function nsShowActive() {
     const box = document.getElementById('nsNav');
-    const on = box ? (box.querySelector('.ns-ci.is-on') || box.querySelector('.ns-si.is-on')) : null;
+    const on = box ? (box.querySelector('.ns-si.is-on')) : null;
     if (!on) return;
     const b = box.getBoundingClientRect();
     const r = on.getBoundingClientRect();
@@ -403,54 +404,12 @@
     else if (r.top < b.top) box.scrollTop -= b.top - r.top + 8;
   }
 
-  // เมนูในคดี: สำเนาจากเมนูเดิม (#sbCase) ทีละปุ่ม — กดแล้วเรียกปุ่มเดิม จึงทำงานเหมือนเดิมทุกอย่าง
-  function nsCaseMenu(w) {
-    const wrap = nsEl('div', 'ns-case');
-    const back = nsBtn('ns-cback', () => nsGo('cases', w.sub));
-    back.dataset.nk = 'cback';
-    back.append(nsIcon('chevl', 'sm'), nsEl('span', '', 'กลับรายการคดี'));
-    wrap.append(back);
-    const src = document.getElementById('sbCase');
-    Array.from(src ? src.children : []).forEach((n, i) => {
-      const text = sel => { const x = n.querySelector(sel); return x ? x.textContent : ''; };
-      if (n.classList.contains('sb-case-card')) {
-        const card = nsEl('div', 'ns-ccard');
-        const bar = nsEl('div', 'ns-cbar');
-        const fill = nsEl('i');
-        const from = n.querySelector('.sb-mini-bar > span');
-        fill.style.width = from ? from.style.width : '0%';
-        bar.append(fill);
-        const name = nsEl('div', 'n', text('.sb-case-name'));
-        name.title = name.textContent;
-        card.append(nsEl('div', 'i', text('.sb-case-id')), name, bar, nsEl('div', 'p', text('.sb-case-pct')));
-        return wrap.append(card);
-      }
-      if (n.classList.contains('sb-label-row')) return wrap.append(nsEl('div', 'ns-clab', n.textContent));
-      if (n.tagName !== 'BUTTON') return;
-      const on = n.classList.contains('is-active');
-      const b = nsBtn('ns-ci' + (on ? ' is-on' : ''), () => n.click());
-      b.dataset.nk = 'c:' + i;
-      b.title = n.title || '';
-      const oldIcon = n.querySelector(':scope > i');
-      const icon = nsEl('i', oldIcon ? oldIcon.className : 'fas fa-circle');
-      icon.setAttribute('aria-hidden', 'true');
-      b.append(icon, nsEl('span', 't', text('.sb-label') || n.textContent));
-      const cnt = n.querySelector('.sb-count');
-      if (cnt) {
-        const c = nsEl('span', 'c', cnt.textContent);
-        const st = (cnt.className.match(/qs-([a-z]+)/) || [])[1];
-        if (st) c.dataset.st = st;
-        b.append(c);
-      }
-      if (n.querySelector('.sb-dot-over')) {
-        const d = nsEl('span', 'd');
-        d.title = 'มีงานเกินกำหนด';
-        b.append(d);
-      }
-      if (on) b.setAttribute('aria-current', 'page');
-      wrap.append(b);
-    });
-    return wrap;
+  // แถวที่เลื่อนแนวนอนได้: เลื่อนให้รายการที่เลือกอยู่กลางแถว
+  function nsCenterIn(box, on) {
+    if (!on || box.scrollWidth <= box.clientWidth) return;
+    const b = box.getBoundingClientRect();
+    const r = on.getBoundingClientRect();
+    box.scrollLeft += r.left - b.left - (box.clientWidth - r.width) / 2;
   }
 
   function nsDrawRail(w, nav, u) {
@@ -496,30 +455,35 @@
     }));
   }
 
-  // เมนูย่อย: iPad = แท็บกลางแถบบน · มือถือ = แถวชิปใต้แถบบน (คอมอยู่ในเมนูข้างแล้ว)
-  function nsDrawSubs(w, main, subs) {
-    const tabs = document.getElementById('nsSubT');
+  // เมนูย่อย/แท็บของหน้า: iPad = แท็บกลางแถบบน · มือถือ = แถวชิปใต้แถบบน (คอมอยู่ในเมนูข้าง/หัวหน้าแล้ว)
+  function nsDrawSubs(s) {
+    const draw = (box, cls, face) => {
+      if (!box) return;
+      nsSwap(box, s.tabs.map(t => {
+        const on = t.k === s.on;
+        const b = nsBtn(cls + (on ? ' is-on' : ''), () => s.go(t.k));
+        b.dataset.nk = 's:' + t.k;
+        face(b, t);
+        if (on) b.setAttribute('aria-current', 'page');
+        return b;
+      }));
+    };
+    draw(document.getElementById('nsSubT'), 'ns-tt', (b, t) => { b.textContent = t.t; });
     const chips = document.getElementById('nsSub');
-    if (tabs) nsSwap(tabs, subs.map(s => {
-      const b = nsBtn('ns-tt' + (s.k === w.sub ? ' is-on' : ''), () => nsGo(main.k, s.k));
-      b.dataset.nk = 's:' + s.k;
-      b.textContent = s.t;
-      if (s.k === w.sub) b.setAttribute('aria-current', 'page');
-      return b;
-    }));
-    if (chips) nsSwap(chips, subs.map(s => {
-      const b = nsBtn('ns-chip' + (s.k === w.sub ? ' is-on' : ''), () => nsGo(main.k, s.k));
-      b.dataset.nk = 's:' + s.k;
-      const face = nsEl('span', '', s.t);
-      if (s.count !== undefined) {
+    draw(chips, 'ns-chip', (b, t) => {
+      const face = nsEl('span', '', t.t);
+      if (t.count !== undefined) {
         const c = nsEl('span', 'sb-count');
-        c.dataset.catCount = s.count;
+        c.dataset.catCount = t.count;
         face.append(c);
       }
       b.append(face);
-      if (s.k === w.sub) b.setAttribute('aria-current', 'page');
-      return b;
-    }));
+    });
+    // เปลี่ยนแท็บ → เลื่อนชิปที่เลือกเข้ามาในสายตา (วาดซ้ำที่เดิมไม่ขยับ)
+    if (chips && chips.clientWidth && chips.dataset.nsAt !== s.on) {
+      chips.dataset.nsAt = s.on;
+      nsCenterIn(chips, chips.querySelector('.is-on'));
+    }
   }
 
   function nsDrawTop() {
@@ -561,7 +525,7 @@
     if (show === was) return;
     document.body.classList.toggle('sb-lock', show);
     if (show && side) {
-      const first = side.querySelector('.ns-ci.is-on') || side.querySelector('.ns-si.is-on') || side.querySelector('.ns-ni.is-on') || side.querySelector('button');
+      const first = side.querySelector('.ns-si.is-on') || side.querySelector('.ns-ni.is-on') || side.querySelector('button');
       if (first) first.focus({ preventScroll: true });
       nsShowActive();
     }
@@ -798,8 +762,6 @@
     mlogo.setAttribute('aria-hidden', 'true');
     const host = nsEl('div');
     host.id = 'nsCrumbHost';
-    const caseMenu = nsBtn('ns-cm', () => nsDrawer(true));
-    caseMenu.append(nsIcon('menu', 'sm'), nsEl('span', '', 'เมนูคดี'));
     const subT = nsEl('div');
     subT.id = 'nsSubT';
     subT.setAttribute('role', 'navigation');
@@ -815,7 +777,7 @@
     const avatar = nsBtn('ns-avb ns-avc', event => nsMenu(true, event.currentTarget), 'บัญชีของฉัน');
     avatar.id = 'nsAvBtn';
     avatar.setAttribute('aria-haspopup', 'menu');
-    top.append(back, mlogo, host, caseMenu, subT, nsEl('div', 'ns-grow'), search, theme, reload, help, avatar);
+    top.append(back, mlogo, host, subT, nsEl('div', 'ns-grow'), search, theme, reload, help, avatar);
     const chips = only(nsEl('div'));
     chips.id = 'nsSub';
     chips.setAttribute('role', 'navigation');

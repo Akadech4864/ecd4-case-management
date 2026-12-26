@@ -64,7 +64,6 @@
       ? 'Admin'
       : (currentUser.departments || []).join(', ') || currentUser.role;
     document.querySelectorAll('.admin-only').forEach(node => node.classList.toggle('d-none', !currentUser.isAdmin));
-    renderWatermark();
     showPage(AppNav.page || 'cases');
   }
 
@@ -217,7 +216,6 @@
     const token = AppSession.token();
     AppSession.clear();
     currentUser = null;
-    renderWatermark();
     try { sessionStorage.removeItem('ccib1_bait_draft'); } catch (e) {}
     pendingCurrentPassword = '';
     resetDashboard();

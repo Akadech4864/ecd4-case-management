@@ -1,0 +1,239 @@
+<script>
+  /* ================= ตัวอย่างเอกสาร / สั่งพิมพ์คำให้การ = แบบพิมพ์ ส 56-4 / ส 56-5 จริง =================
+     หน้าแรกใช้กระดาษชุดเดียวกับหน้ากรอก (ivDocForm) · ใบต่อแบ่งหน้าด้วยกติกาเดียวกับ Word (testimonyform.js)
+     วาดในกรอบ (iframe) ขนาด A4 จริง → สิ่งที่เห็น = สิ่งที่พิมพ์ */
+
+  // ทำงานกับคำให้การฉบับอื่นชั่วคราว โดยไม่แตะฉบับที่กำลังแก้
+  function ivWithRec(rec, fn) {
+    const keep = [Iv.rec, IvDoc.edit, IvDoc.draft, IvDoc.ai];
+    try { Iv.rec = rec; IvDoc.edit = false; IvDoc.draft = {}; IvDoc.ai = new Set(); return fn(); }
+    finally { [Iv.rec, IvDoc.edit, IvDoc.draft, IvDoc.ai] = keep; }
+  }
+  function ivPaperCopy(rec) {
+    const R = { id: rec.id || '', kind: rec.kind || 'witness', data: JSON.parse(JSON.stringify(rec.data || {})) };
+    const D = R.data;
+    D.person = D.person || {};
+    D.qa = Array.isArray(D.qa) ? D.qa : [];
+    ivDocMigrate(D);
+    ivApplyDigits(D, D.digits === 'arabic' ? 'arabic' : 'thai');
+    return R;
+  }
+
+  // เนื้อหาเรียงเหมือน Word: q ถาม · a ตอบ · c ย่อหน้าต่อของคำตอบ · t ข้อความล้วน
+  function ivPaperUnits(rec) {
+    const R = ivPaperCopy(rec);
+    return ivWithRec(R, () => {
+      const D = R.data;
+      const P = D.person;
+      const mode = ivDigitMode();
+      const tx = k => ivDigitText(ivTx(k), mode);
+      const out = [];
+      const t = text => out.push({ k: 't', text });
+      const join = list => list.filter(x => x[1]).map(x => x[0] + ' ' + x[1]).join(' ');
+      const att = ivAttendText(D);
+      if (ivIsChild(R)) t(tx('@childNote') + (att ? ' ได้แก่ ' + att : ''));
+      else if (att) t(tx('@attendNote') + ' ' + att);
+      if (R.kind === 'suspect') {
+        const dots = '...........................................';
+        const born = join([['เกิดแขวง/ตำบล', P.birthTambon], ['เขต/อำเภอ', P.birthAmphoe], ['จังหวัด', P.birthChangwat]]);
+        const card = join([['ออกเมื่อ', P.idIssued], ['หมดอายุ', P.idExpire], ['ออกให้ ณ', P.idIssuer]]);
+        if (born) t(born);
+        if (card) t('บัตรประจำตัวประชาชน ' + card);
+        t(tx('@factsLead') + ' ' + (D.facts || dots));
+        t(tx('@chargeLead') + ' ' + (D.charge || dots) + ' ' + tx('@chargeTail'));
+        t(tx('@rightsLead') + ' ' + tx('@rights'));
+        t(tx('@consent'));
+      }
+      const qa = D.qa.filter(r => r.q || r.a);
+      const rows = (D.intro ? [{ q: tx('@introQ'), a: D.intro }] : []).concat(qa,
+        qa.some(r => /โกรธ|เคือง|สาเหตุ.*(ขัดแย้ง|บาดหมาง)/.test(r.q || '')) ? [] : [{ q: tx('@lastQ'), a: tx('@lastA') }]);
+      rows.forEach(r => {
+        out.push({ k: 'q', text: String(r.q || '').trim() });
+        String(r.a || '').split(/\n\s*\n/).map(x => x.replace(/\s*\n\s*/g, ' ').trim()).filter((x, i) => x || !i)
+          .forEach((x, i) => out.push({ k: i ? 'c' : 'a', text: x }));
+      });
+      return out;
+    });
+  }
+
+  // แบ่งหน้า: m.lines(u, หน้า) = จำนวนบรรทัด · m.split(u, บรรทัดที่เหลือ, หน้า) = [ส่วนที่พอดี, ส่วนที่เหลือ]
+  function ivPaperFlow(units, m, cfg) {
+    const list = units.map(u => Object.assign({}, u));
+    const room = page => page === 1 ? cfg.first : cfg.budget - (cfg.single || page % 2 ? 1 : 0);   // บรรทัดแรกของใบต่อ = "ใบต่อคำให้การ"
+    const pages = [];
+    let i = 0;
+    let used = 0;
+    const fill = page => {
+      const out = [];
+      const cap = room(page);
+      used = 0;
+      while (i < list.length) {
+        const u = list[i];
+        const n = m.lines(u, page);
+        if (u.k === 'q' && out.length && used + n + 1 > cap) break;          // ถามต้องมีที่ให้คำตอบอย่างน้อย 1 บรรทัด
+        if (used + n <= cap) { out.push(u); used += n; i++; continue; }
+        if (used >= cap) break;
+        const sp = m.split(u, cap - used, page);
+        if (!sp[0] || !sp[1]) {
+          if (out.length) break;
+          out.push(u); used = cap; i++;                                       // ตัดไม่ได้ (คำเดียวยาวทั้งหน้า) = วางทั้งก้อน
+          break;
+        }
+        out.push(Object.assign({}, u, { text: sp[0], cut: true }));
+        used = cap;
+        list[i] = { k: 'w', text: sp[1] };
+        break;
+      }
+      pages.push(out);
+    };
+    fill(1);
+    do fill(pages.length + 1); while (i < list.length);
+    if (used + 1 > room(pages.length)) pages.push([]);                       // ที่ให้บรรทัด "อ่านให้ฟังแล้ว…"
+    return pages;
+  }
+
+  // บรรทัดถาม/ตอบ 1 ก้อน
+  function ivPaperRow(u, ask, answer) {
+    const d = el('div', 'iv-u is-' + u.k + (u.cut ? ' is-cut' : ''));
+    d.append(el('b', '', u.k === 'q' ? ask : u.k === 'a' ? answer : ''), el('span', '', u.text));
+    return d;
+  }
+  // วัดจากหน้ากระดาษจริง: จำนวนบรรทัด และจุดตัดบรรทัดที่เบราว์เซอร์ตัดให้
+  function ivPaperMeasure(bodyOf, ask, answer) {
+    const put = (u, page) => { const r = ivPaperRow(u, ask, answer); bodyOf(page).append(r); return r; };
+    const lh = r => parseFloat((r.ownerDocument.defaultView || window).getComputedStyle(r).lineHeight) || 1;
+    return {
+      lines: (u, page) => { const r = put(u, page); const n = Math.max(1, Math.round(r.offsetHeight / lh(r))); r.remove(); return n; },
+      split: (u, room, page) => {
+        const r = put(u, page);
+        const node = r.lastChild.firstChild;
+        if (!node || !r.offsetHeight) { r.remove(); return [u.text, '']; }
+        const h = lh(r);
+        const rg = r.ownerDocument.createRange();
+        const height = n => { rg.setStart(node, 0); rg.setEnd(node, n); return rg.getBoundingClientRect().height; };
+        const one = height(1);
+        let lo = 0;                                                            // จำนวนอักษรมากสุดที่ยังอยู่ในบรรทัดที่เหลือ
+        let hi = u.text.length;
+        while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (Math.round((height(mid) - one) / h) + 1 <= room) lo = mid; else hi = mid - 1; }
+        r.remove();
+        return [u.text.slice(0, lo).trim(), u.text.slice(lo).trim()];
+      }
+    };
+  }
+
+  // วาดทั้งฉบับลงใน host (host อยู่ในเอกสารของกรอบตัวอย่าง)
+  function ivPaperInto(rec, host) {
+    const units = ivPaperUnits(rec);
+    const R = ivPaperCopy(rec);
+    ivWithRec(R, () => {
+      const wrap = ivDocForm(true);
+      const L = wrap.ivPages;
+      const paper = wrap.querySelector('.iv-paper');
+      paper.querySelectorAll('.iv-noprint, datalist').forEach(x => x.remove());
+      const body = paper.querySelector('.iv-paper-body');
+      const cell = el('div', 'iv-p-cell');
+      body.replaceChildren(ivPaperRules(IV_PAGE.cell), cell);
+      paper.querySelectorAll('input').forEach(x => { const s = el('span', 'iv-val' + (x.classList.contains('is-grow') ? ' is-grow' : ''), x.value); s.dataset.bind = x.dataset.bind; x.replaceWith(s); });
+      // ต่อหน้า: ชื่อ + ตำแหน่งอยู่บรรทัดเดียวต่อกัน (เหมือน Word)
+      paper.querySelectorAll('.iv-val[data-bind^="inv."][data-bind$=".pos"]').forEach(x => { x.previousElementSibling.textContent += x.textContent ? '  ' + x.textContent : ''; x.remove(); });
+      paper.querySelectorAll('[title]').forEach(x => x.removeAttribute('title'));
+      host.replaceChildren(paper);
+      const tx = k => ivDigitText(ivTx(k), ivDigitMode());
+      const ask = tx('@ask');
+      const answer = tx('@answer');
+      const one = ivSingleSide();
+      const odd = page => one || page % 2 === 1;
+      const sheets = [];
+      const sheet = page => {
+        if (sheets[page]) return sheets[page];
+        const s = el('section', 'iv-paper iv-sheet ' + (odd(page) ? 'is-odd' : 'is-even'));
+        const b = el('div', 'iv-sheet-body');
+        const flow = el('div', 'iv-sheet-flow');
+        b.append(ivPaperRules(IV_PAGE.lines), flow);
+        s.append(b);
+        host.append(s);
+        return (sheets[page] = { s, flow });
+      };
+      const pages = ivPaperFlow(units, ivPaperMeasure(page => page === 1 ? cell : sheet(one ? 2 : 2 + (page % 2)).flow, ask, answer), { first: IV_PAGE.cell, budget: ivSheetLines(L.sigCount()), single: one });
+      if (pages.length < 3 && sheets[3]) sheets[3].s.remove();
+      pages[0].forEach(u => cell.append(ivPaperRow(u, ask, answer)));
+      for (let page = 2; page <= pages.length; page++) {
+        const { s, flow } = sheet(page);
+        if (odd(page)) flow.append(L.header(one ? page - 1 : (page - 1) / 2));
+        pages[page - 1].forEach(u => flow.append(ivPaperRow(u, ask, answer)));
+        const last = page === pages.length;
+        if (last) flow.append(L.closing);
+        if (last && !one) flow.append(...L.sigLines());
+        else { const tail = el('div', 'iv-sheet-tail'); tail.append(...L.sigLines()); flow.append(tail); }
+        if (!odd(page)) s.append(L.foot());
+      }
+    });
+  }
+  // เส้นบรรทัด: เป็นเส้นจริง (ไม่ใช่ภาพพื้นหลัง) จึงพิมพ์ออกเสมอ
+  function ivPaperRules(n) { const d = el('div', 'iv-rules'); for (let i = 0; i < n; i++) d.append(el('i')); return d; }
+
+  // ขนาดเป็น pt ตามไฟล์ Word: A4 595×842 · บรรทัดละ 21.6
+  const IV_PAPER_CSS = `
+    @page { size: A4 portrait; margin: 0 }
+    * { box-sizing: border-box }
+    html, body { margin: 0; background: #e5e9f0; -webkit-text-size-adjust: none; text-size-adjust: none }
+    #pages { padding: 14pt 0; --fs: 12pt }
+    .iv-paper { width: 595pt; min-height: 841pt; margin: 0 auto 14pt; background: #fff; color: #000; box-shadow: 0 4px 18px rgba(15, 23, 42, .18); font: 400 var(--fs)/21.6pt "Sarabun", sans-serif; position: relative }
+    .iv-paper b, .iv-lbl.is-b, .iv-p-code { font-weight: 700 }
+    .iv-lbl { white-space: pre-wrap }
+    .iv-paper:not(.iv-sheet) { display: flex; align-items: stretch; padding: 42pt 28pt 34pt 22pt }
+    .iv-p-side { flex: none; width: 123pt; padding: 156pt 0 0 4pt; display: flex; flex-direction: column }
+    .iv-p-sidehead { display: flex; flex-wrap: wrap; gap: 0 4pt } .iv-p-siderole { display: flex; gap: 14pt; margin-top: 4pt }
+    .iv-p-sidev { border-bottom: .5pt solid #555; min-height: 22pt; padding-left: 3pt; overflow-wrap: anywhere } .iv-p-siderole .iv-p-sidev { flex: 1; border-bottom: .5pt solid #555 }
+    .iv-p-code { margin-top: auto }
+    .iv-p-main { flex: 1; min-width: 0; min-height: 720pt; border-left: 1.4pt solid #000; padding-left: 5pt }
+    .iv-p-head { height: 160pt; display: flex; flex-direction: column; align-items: center; text-align: center }
+    .iv-p-garuda { width: 82pt; height: 86pt; object-fit: contain }
+    .iv-p-org { font-size: calc(var(--fs) * 1.32); font-weight: 700; line-height: 32pt; margin-top: 6pt } .iv-p-title { font-weight: 700; text-decoration: underline; text-underline-offset: 3pt; line-height: 26pt }
+    .iv-line { display: flex; align-items: baseline; gap: 0 5pt } .iv-p-row { min-height: 23.4pt; align-items: flex-end }
+    .iv-p-row .iv-lbl, .iv-p-be { flex: none; white-space: nowrap }
+    .iv-val { flex: 1 1 0; min-width: 24pt; border-bottom: .5pt solid #555; padding: 0 5pt; min-height: 22pt; text-align: center; overflow-wrap: anywhere }
+    .iv-val[data-bind="person.name"], .iv-val[data-bind="accuser"], .iv-val[data-bind="suspect"], .iv-val[data-bind="at"], .iv-val[data-bind="relation"], .iv-val[data-bind^="inv."] { text-align: left }
+    .iv-val[data-bind="person.name"] { flex-grow: 5 } .iv-val[data-bind="date.month"] { flex-grow: 2 } .iv-val[data-bind="person.moo"], .iv-val[data-bind="person.age"] { flex-grow: .7 }
+    .iv-p-row.is-date { padding-left: 80pt } .iv-p-more { border-bottom: .5pt solid #555 }
+    .iv-p-row.is-before2, .iv-p-rule { margin-left: 76pt; min-height: 23.4pt } .iv-p-rule { border-bottom: .5pt solid #555 }
+    .iv-p-case { display: flex; align-items: center; gap: 2pt } .iv-p-case-l { flex: 1; min-width: 0 } .iv-p-case .iv-p-row > .iv-lbl { width: 56pt } .iv-p-brace { font-size: 40pt; line-height: 44pt; font-weight: 300; transform: scaleX(.6) }
+    .iv-p-occ { display: block; line-height: 22pt } .iv-p-swear { flex: 1; border-bottom: .5pt solid #555; padding-left: 5pt; min-height: 22pt }
+    .iv-paper-body { position: relative; min-height: 108pt; margin-left: -5pt; margin-top: 3pt }
+    .iv-rules { position: absolute; inset: 0 0 auto 0 } .iv-rules > i { display: block; height: 21.6pt; border-bottom: .5pt solid #8a8a8a }
+    .iv-p-cell, .iv-sheet-flow { position: relative }
+    .iv-u { display: flex; text-align: justify } .iv-u > b { flex: none; font-weight: 400; width: 43pt; padding-left: 8pt; text-align: left; white-space: nowrap; overflow: visible } .iv-u > span { flex: 1; min-width: 0; overflow-wrap: anywhere }
+    .iv-u.is-c > span { text-indent: 35pt } .iv-u.is-cut > span { text-align-last: justify }
+    .iv-sheet { padding: 45pt 0 0 } .iv-sheet-body { position: relative; height: 756pt } .iv-sheet-flow { height: 756pt; display: flex; flex-direction: column }
+    .iv-sheet.is-even .iv-sheet-body { margin-left: 35pt; width: 483pt; border-right: 1.4pt solid #000 } .iv-sheet.is-even .iv-sheet-flow { padding-right: 6pt }
+    .iv-sheet.is-odd .iv-sheet-body { margin-left: 81pt; width: 475pt; border-left: 1.4pt solid #000 } .iv-sheet.is-odd .iv-sheet-flow { padding-right: 44pt }
+    .iv-sheet-head { height: 21.6pt; padding-left: 5pt; gap: 0 8pt; white-space: nowrap } .iv-sheet-head > b { margin-right: auto }
+    .iv-sheet-tail { margin-top: auto; padding-bottom: 43.2pt }
+    .iv-line.is-closing { padding-left: 113pt } .iv-sheet.is-odd .iv-line.is-closing { padding-left: 133pt }
+    .iv-sig { position: relative; height: 21.6pt; padding-left: 92pt } .iv-sig .iv-line > :last-child { position: absolute; left: 362pt; white-space: nowrap } .iv-sheet.is-odd .iv-sig .iv-line > :last-child { left: 330pt }
+    .iv-sheet-foot { width: 512pt; text-align: right; font-size: 7.5pt; line-height: 12pt; margin-top: 4pt }
+    .iv-msg { padding: 60px 20px; text-align: center; font: 400 16px/1.7 "Sarabun", sans-serif; color: #334155 }
+    @media print { html, body { background: #fff } #pages { padding: 0; zoom: 1 !important } .iv-paper { margin: 0; box-shadow: none; break-after: page } .iv-paper:last-child { break-after: auto } }`;
+
+  // เตรียมกรอบตัวอย่าง: โหลดข้อความแบบพิมพ์ + ฟอนต์ให้ครบก่อนวาด · คืน true เมื่อพร้อมพิมพ์
+  async function ivPaperFrame(ifr, rec, still) {
+    const show = body => new Promise(done => {
+      ifr.addEventListener('load', done, { once: true });
+      const font = Array.from(document.querySelectorAll('link[rel="stylesheet"]')).filter(l => /fonts\.googleapis\.com.*Sarabun/.test(l.href)).map(l => '<link rel="stylesheet" href="' + escapeHtml(l.href) + '">').join('');
+      ifr.srcdoc = '<!doctype html><html lang="th"><head><meta charset="utf-8"><title>' + escapeHtml((rec.data && rec.data.title) || 'บันทึกคำให้การ') + '</title>' + font + '<style>' + IV_PAPER_CSS + '</style></head><body><div id="pages">' + body + '</div></body></html>';
+    });
+    await ivEnsureTpl();
+    if (!still()) return false;
+    await show(IvDoc.tpl ? '' : '<p class="iv-msg">โหลดแบบพิมพ์ไม่สำเร็จ — ปิดแล้วลองใหม่</p>');
+    if (!still() || !IvDoc.tpl) return false;
+    const doc = ifr.contentDocument;
+    const pages = doc.getElementById('pages');
+    if (doc.fonts && doc.fonts.load) await Promise.race([Promise.all([doc.fonts.load('400 16px Sarabun', 'กA'), doc.fonts.load('700 16px Sarabun', 'กA')]).catch(() => 0), new Promise(r => setTimeout(r, 3000))]);
+    if (!still()) return false;
+    ivPaperInto(rec, pages);
+    const fit = () => { pages.style.zoom = Math.min(1, (ifr.clientWidth - 16) / 794) || 1; };
+    fit();
+    ifr.contentWindow.addEventListener('resize', fit);
+    return true;
+  }
+</script>

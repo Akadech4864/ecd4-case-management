@@ -198,6 +198,9 @@
      ใช้กติกาเดียวกับ testimonyform.js: หน้าแรกช่องตาราง 5 บรรทัด · หน้าต่อ 35 บรรทัด = เนื้อหา 31 + ลงชื่อ 2 + เว้น 2 · หน้าคี่บรรทัดแรก "ใบต่อคำให้การ"
      วัดความสูงจริงของแต่ละข้อ (บรรทัดละ --lh) แล้วย้ายไปไว้ในแผ่นที่ถูกต้อง · ย้ายแล้วคืนเคอร์เซอร์ให้ช่องที่กำลังพิมพ์ */
   const IV_PAGE = { cell: 5, lines: 35, sig: 2, buf: 2 };
+  // แบบ ปอศ. (รอบ 82): พิมพ์หน้าเดียว — หน้า 2 เป็นต้นไปขึ้นแผ่นใหม่ทุกหน้า ใช้ใบต่อเส้นกั้นซ้าย ลงชื่อท้ายแผ่น (ตรงกับ backend/testimonyone.js)
+  function ivSingleSide() { const a = typeof currentAgency === 'function' ? currentAgency() : null; return !a || (a.singleSide === undefined ? a.code === 'ECD4' : !!a.singleSide); }
+  function ivSheetLines(sigCount) { return IV_PAGE.lines - Math.max(IV_PAGE.sig, sigCount) - IV_PAGE.buf - (ivSingleSide() ? 1 : 0); }
   function ivLayoutSheets(L) {
     if (!L.cell.isConnected) return;
     const act = document.activeElement;
@@ -210,7 +213,8 @@
     let i = 0;
     let used = 0;
     while (i < L.blocks.length && used + n[i] <= IV_PAGE.cell) { used += n[i]; i++; }
-    const budget = IV_PAGE.lines - Math.max(IV_PAGE.sig, L.sigCount ? L.sigCount() : IV_PAGE.sig) - IV_PAGE.buf;
+    const one = ivSingleSide();
+    const budget = ivSheetLines(L.sigCount ? L.sigCount() : IV_PAGE.sig);
     let page = 1;
     let sheet = null;
     let body = null;
@@ -218,15 +222,16 @@
     let base = 0;
     const open = () => {
       page++;
-      sheet = el('section', 'iv-paper iv-sheet ' + (page % 2 ? 'is-odd' : 'is-even'));
+      sheet = el('section', 'iv-paper iv-sheet ' + (one || page % 2 ? 'is-odd' : 'is-even'));
       sheet.setAttribute('aria-label', 'หน้า ' + page);
       body = el('div', 'iv-sheet-body');
       sheet.append(body);
       pused = base = 0;
-      if (page % 2) { body.append(L.header((page - 1) / 2)); pused = base = 1; }
+      if (one || page % 2) { body.append(L.header(one ? page - 1 : (page - 1) / 2)); pused = base = 1; }
       L.sheets.append(sheet);
     };
     const finish = last => {
+      if (one) { if (last) body.append(L.closing); body.append(el('div', 'iv-sheet-fill'), ...L.sigLines(), el('div', 'iv-sheet-buf')); return; }
       if (last) { body.append(L.closing, ...L.sigLines(), el('div', 'iv-sheet-fill')); }
       else { body.append(el('div', 'iv-sheet-fill'), ...L.sigLines(), el('div', 'iv-sheet-buf')); }
       if (page % 2 === 0) sheet.append(L.foot());
@@ -450,7 +455,8 @@
   }
 
   /* ---------- หน้ากระดาษ ---------- */
-  function ivDocForm() {
+  // still = วาดเพื่อดูตัวอย่าง/พิมพ์ (script_ivpaper): ไม่มีแถบเครื่องมือ และไม่จัดหน้าเอง
+  function ivDocForm(still) {
     const R = Iv.rec;
     const D = R.data;
     D.person = D.person || {};
@@ -459,7 +465,7 @@
     const P = D.person;
     const suspect = R.kind === 'suspect';
     const wrap = el('div', 'iv-docwrap');
-    wrap.append(ivDocToolbar(), ivDocInfo());
+    if (!still) wrap.append(ivDocToolbar(), ivDocInfo());
     const paper = el('div', 'iv-paper' + (IvDoc.edit ? ' is-tpl' : ''));
     const [day, mon, yr, dl] = ivDateBlanks(D);
     const G = { grow: true };
@@ -580,7 +586,8 @@
       foot: () => el('div', 'iv-sheet-foot', '( แบบพิมพ์ตำรวจ ก.ค. ' + thaiNo(2556) + ' )')
     };
     blocks.forEach(x => cell.append(x));
-    requestAnimationFrame(() => ivLayoutSheets(L));
+    wrap.ivPages = L;
+    if (!still) requestAnimationFrame(() => ivLayoutSheets(L));
     // พิมพ์จนจำนวนบรรทัดเปลี่ยน → จัดหน้าใหม่เมื่อออกจากช่อง
     wrap.addEventListener('focusin', e => { if (e.target.tagName === 'TEXTAREA') e.target.dataset.h = e.target.offsetHeight; });
     wrap.addEventListener('focusout', e => { if (e.target.tagName === 'TEXTAREA' && String(e.target.offsetHeight) !== e.target.dataset.h) ivLayoutSheets(L); });

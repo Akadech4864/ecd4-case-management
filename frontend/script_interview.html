@@ -758,85 +758,35 @@
   }
 
   /* ---------- หน้าต่างดูตัวอย่างเอกสาร A4 ในหน้าเว็บ + สั่งพิมพ์ + ดาวน์โหลด Word (.docx) ---------- */
-  function ivBuildPreviewHtml(rec, mode) {
+  // แนวประเด็นคำถาม (ใช้ภายใน) — ตัวคำให้การวาดด้วยแบบพิมพ์จริงใน script_ivpaper
+  function ivBriefHtml(rec) {
     const D = (rec && rec.data) || {};
     const P = D.person || {};
     const kind = (rec && rec.kind) || 'witness';
     const role = IV_KIND[kind] || 'พยาน';
-    const dMode = D.digits === 'arabic' ? 'arabic' : 'thai';
-    const dg = s => (typeof ivDigitText === 'function' ? ivDigitText(s, dMode) : String(s || ''));
     const E = s => escapeHtml(String(s == null ? '' : s));
     const invs = Array.isArray(D.investigators) && D.investigators.length ? D.investigators.filter(v => v && (v.name || v.pos)) : (D.before ? [{ name: D.before, pos: '', phone: '' }] : []);
-    const atts = Array.isArray(D.attendees) ? D.attendees.filter(a => a && (a.name || a.role)) : [];
     const qa = Array.isArray(D.qa) ? D.qa : [];
-    const formCode = kind === 'suspect' ? '(ส ๕๖ - ๕)' : '(ส ๕๖ - ๔)';
-    const titleDoc = kind === 'informant' ? 'บันทึกคำให้การของผู้ให้ถ้อยคำ' : 'บันทึกคำให้การ' + role;
-
-    if (mode === 'brief') {
-      const allQs = qa.map((r, i) => ({ no: i + 1, q: r.q || '', a: r.a || '', src: 'ในคำให้การ' }));
-      (D.tailored || []).forEach(t => { if (t && t.q && !allQs.some(x => x.q.trim() === t.q.trim())) allQs.push({ no: allQs.length + 1, q: t.q, a: t.a || '', src: t.why || 'AI แนะนำ' }); });
-      const rows = allQs.map(r => '<tr><td class="c">' + r.no + '</td><td>' + E(r.q) + '</td><td class="m">' + E(r.src) + '</td><td>' + E(r.a || '—') + '</td></tr>').join('');
-      const invStr = invs.map(v => [v.name, v.pos, v.phone ? 'โทร. ' + v.phone : ''].filter(Boolean).join(' ')).join('<br>') || '—';
-      return '<!doctype html><html lang="th"><head><meta charset="utf-8"><title>แนวประเด็นคำถาม - ' + E(P.name || '') + '</title><style>' +
-        '@page{size:A4 portrait;margin:16mm}body{font-family:"TH SarabunPSK","TH Sarabun New",Sarabun,sans-serif;font-size:15pt;line-height:1.4;color:#111;margin:0;background:#e5e9f0}' +
-        '.sheet{background:#fff;width:210mm;min-height:297mm;box-sizing:border-box;margin:16px auto;padding:16mm;box-shadow:0 6px 26px rgba(15,23,42,.18);border-radius:4px}' +
-        'h1{text-align:center;font-size:19pt;color:#00264d;margin:0 0 2pt}h2{text-align:center;font-size:15pt;margin:0 0 10pt;border-bottom:2pt solid #ffd403;padding-bottom:6pt}' +
-        'table{border-collapse:collapse;width:100%;margin-bottom:10pt}th,td{border:.75pt solid #475569;padding:4pt 6pt;vertical-align:top;text-align:left}' +
-        'th{background:#00264d;color:#fff;text-align:center}.meta th{background:#eef3f8;color:#00264d;text-align:left;width:155pt}td.c{text-align:center;white-space:nowrap}td.m{color:#475569;font-size:13.5pt}tr{break-inside:avoid}' +
-        '@media print{body{background:#fff}.sheet{width:auto;min-height:auto;margin:0;padding:0;box-shadow:none}}</style></head><body><div class="sheet">' +
-        '<h1>แนวประเด็นคำถามประกอบการสอบปากคำ (เฉพาะพนักงานสอบสวน)</h1>' +
-        '<h2>' + E(P.name || '(ยังไม่ระบุชื่อ)') + ' (' + E(role) + ')</h2>' +
-        '<table class="meta"><tr><th>วันที่ / เวลาสอบ</th><td>' + E(D.date || '—') + (D.time ? ' เวลา ' + E(D.time) + ' น.' : '') + '</td></tr>' +
-        '<tr><th>พนักงานสอบสวน</th><td>' + invStr + '</td></tr>' +
-        '<tr><th>เบอร์โทรผู้ให้ถ้อยคำ</th><td>' + E(P.phone || '—') + '</td></tr>' +
-        (D.brief ? '<tr><th>สรุปเหตุการณ์</th><td>' + E(D.brief).replace(/\n/g, '<br>') + '</td></tr>' : '') + '</table>' +
-        '<table><thead><tr><th style="width:30pt">ข้อ</th><th style="width:45%">คำถาม</th><th style="width:22%">ประเด็น / ที่มา</th><th>คำตอบ / แนวคำตอบ</th></tr></thead><tbody>' +
-        (rows || '<tr><td colspan="4" class="c">ยังไม่มีรายการคำถาม — กดให้ AI สร้างคำถาม หรือเลือกฐานความผิด</td></tr>') +
-        '</tbody></table></div></body></html>';
-    }
-
-    const garuda = (typeof IvDoc !== 'undefined' && IvDoc.tpl && IvDoc.tpl.garuda) ? '<div class="garuda"><img src="' + IvDoc.tpl.garuda + '" alt=""></div>' : '';
-    const invLine = invs.length ? invs.map(v => [v.name, v.pos].filter(Boolean).join(' ')).join(' , ') : '……………………………………';
-    const pers = [P.age ? 'อายุ ' + dg(P.age) + ' ปี' : '', P.race ? 'เชื้อชาติ ' + P.race : '', P.nationality ? 'สัญชาติ ' + P.nationality : '', P.religion ? 'ศาสนา ' + P.religion : '', P.occupation ? 'อาชีพ ' + P.occupation : ''].filter(Boolean).join('  ');
-    const addr = [P.houseNo ? 'บ้านเลขที่ ' + dg(P.houseNo) : '', P.moo ? 'หมู่ที่ ' + dg(P.moo) : '', P.tambon ? 'แขวง/ตำบล ' + P.tambon : '', P.amphoe ? 'เขต/อำเภอ ' + P.amphoe : '', P.changwat ? 'จังหวัด ' + P.changwat : ''].filter(Boolean).join('  ');
-    const par = [P.father ? 'ชื่อบิดา ' + P.father : '', P.mother ? 'ชื่อมารดา ' + P.mother : '', P.phone ? 'โทรศัพท์ ' + dg(P.phone) : ''].filter(Boolean).join('  ');
-    const introBlock = D.intro ? '<div class="qa"><p class="qp"><b>ถาม</b><span class="qt">' + E(dg((D.tpl && D.tpl['@introQ']) || 'ท่านทราบเรื่องราวและเหตุการณ์ในคดีนี้เป็นอย่างไรบ้าง ขอให้เล่าโดยละเอียด')) + '</span></p><p class="ap"><b>ตอบ</b><span class="at">' + E(dg(D.intro)).replace(/\n\n+/g, '</p><p class="ap">').replace(/\n/g, '<br>') + '</span></p></div>' : '';
-    const qaBlocks = qa.map((r, i) => {
-      const a = String(r.a || '').trim();
-      const ans = a ? E(dg(a)).replace(/\n\n+/g, '</p><p class="ap">').replace(/\n/g, '<br>') : '<span class="dots">…………………………………………………………………………………………………………</span>';
-      return '<div class="qa"><p class="qp"><span class="qno">ข้อ ' + (i + 1) + '</span><b>ถาม</b><span class="qt">' + E(dg(r.q || '')) + '</span></p><p class="ap"><b>ตอบ</b><span class="at">' + ans + '</span></p></div>';
-    }).join('');
-    const signers = [{ role, name: P.name || '' }].concat(
-      (invs.length ? invs : [{ name: D.recorder || '' }]).map((v, i) => ({ role: i === 0 ? 'พนักงานสอบสวน / ผู้บันทึก / ผู้อ่าน' : 'พนักงานสอบสวน', name: v.name || '' })),
-      atts.map(a => ({ role: a.role || 'ผู้ร่วมฟัง', name: a.name || '' }))
-    );
-    const sigHtml = '<div class="sigs">' + signers.map(s => '<div class="sg"><p>(ลงชื่อ) ........................................................ ' + E(s.role) + '</p><p>(' + E(s.name || '........................................................') + ')</p></div>').join('') + '</div>';
-    const attBanner = atts.length ? '<p class="attline"><b>ผู้ร่วมฟังการสอบปากคำ :</b> ' + atts.map(a => E(a.name || '………………') + ' (' + E(a.role) + ')').join(' , ') + '</p>' : '';
-    const susBlk = kind === 'suspect' && (D.facts || D.charge) ? '<div class="sus">' + (D.facts ? '<p><b>ข้อเท็จจริงเกี่ยวกับการกระทำที่กล่าวหา :</b> ' + E(dg(D.facts)) + '</p>' : '') + (D.charge ? '<p><b>ข้อหา :</b> ' + E(dg(D.charge)) + '</p>' : '') + '</div>' : '';
-
-    return '<!doctype html><html lang="th"><head><meta charset="utf-8"><title>' + E(D.title || titleDoc) + '</title><style>' +
-      '@page{size:A4 portrait;margin:20mm 18mm 20mm 26mm}body{font-family:"TH SarabunPSK","TH Sarabun New",Sarabun,sans-serif;font-size:16pt;line-height:1.45;color:#111;margin:0;background:#e5e9f0}' +
-      '.sheet{background:#fff;width:210mm;min-height:297mm;box-sizing:border-box;margin:18px auto;padding:20mm 18mm 22mm 26mm;box-shadow:0 6px 26px rgba(15,23,42,.18);border-radius:4px}' +
-      '.code{text-align:right;font-size:13pt;color:#333;margin:0}.garuda{text-align:center;margin:2pt 0}.garuda img{height:48pt}' +
-      'h1{text-align:center;font-size:19pt;margin:2pt 0 8pt;font-weight:700}' +
-      '.hd{border:1pt solid #222;padding:8pt 11pt;margin-bottom:10pt;font-size:15pt;line-height:1.45}.hd p{margin:0 0 3pt}.row2{display:flex;justify-content:space-between;gap:12pt;flex-wrap:wrap}' +
-      '.attline{margin:6pt 0 8pt;padding:5pt 9pt;background:#f7f9fc;border-left:3pt solid #0a84ff;font-size:14.5pt}' +
-      '.sus{margin:6pt 0 10pt;padding:7pt 10pt;border:1pt dashed #475569;font-size:15pt}.sus p{margin:0 0 4pt}' +
-      '.qa{margin:0 0 8pt;break-inside:avoid-page}.qp,.ap{margin:0 0 2pt;display:flex;gap:8pt;align-items:baseline}.qp b,.ap b{flex:none;width:30pt;font-weight:700}.qt,.at{flex:1;min-width:0;text-align:justify}' +
-      '.qno{display:inline-block;font-size:10.5pt;font-weight:700;color:#0a6cff;background:#ebf4ff;border-radius:99px;padding:0 6pt;margin-right:4pt}.dots{color:#78909c}' +
-      '.close{text-indent:2.5em;margin:14pt 0 12pt;font-weight:700}.sigs{margin-top:16pt;display:grid;gap:10pt;padding-left:28%;text-align:center}.sg{break-inside:avoid}.sg p{margin:0}' +
-      '@media print{body{background:#fff}.sheet{width:auto;min-height:auto;margin:0;padding:0;box-shadow:none;border-radius:0}.qno{display:none}.attline{background:none;border-left:0;padding:0}}</style></head><body><div class="sheet">' +
-      '<p class="code">' + formCode + '</p>' + garuda + '<h1>' + E(titleDoc) + '</h1>' +
-      '<div class="hd"><div class="row2"><span><b>สถานีตำรวจ / หน่วย</b> ' + E(dg(D.station || '………………')) + '</span><span><b>วันที่</b> ' + E(dg(D.date || '………………')) + (D.time ? ' <b>เวลา</b> ' + E(dg(D.time)) + ' น.' : '') + '</span></div>' +
-      '<div class="row2"><span><b>ชื่อ</b> ' + E(P.name || '……………………………………') + '</span><span><b>ฐานะ</b> ' + E(role) + '</span></div>' +
-      (pers ? '<p>' + E(pers) + '</p>' : '') + (addr ? '<p>' + E(addr) + '</p>' : '') + (par ? '<p>' + E(par) + '</p>' : '') +
-      '<p><b>คดีระหว่าง</b> ' + E(D.accuser || '………………………………') + ' <b>ผู้กล่าวหา</b> &nbsp;&nbsp; ' + E(D.suspect || '………………………………') + ' <b>ผู้ต้องหา</b></p>' +
-      '<p><b>ต่อหน้า</b> ' + E(dg(invLine)) + '</p>' +
-      '<p><b>สอบสวนที่</b> ' + E(dg(D.at || D.station || '………………………………')) + '</p>' +
-      (D.relation ? '<p><b>ความเกี่ยวข้อง / สาบานตน</b> ' + E(D.relation) + '</p>' : '') + '</div>' +
-      attBanner + susBlk + introBlock + (qaBlocks || '<p style="color:#64748b;text-align:center;margin:20pt 0">(ยังไม่มีข้อคำถาม — ให้ AI สร้างคำถาม เลือกฐานความผิด หรือเข้าห้องสอบปากคำเพื่อเพิ่มคำถาม)</p>') +
-      '<p class="close">' + E(dg((D.tpl && D.tpl['@closing']) || 'อ่านให้ฟังแล้วรับรองว่าถูกต้อง จึงให้ลงลายมือชื่อไว้เป็นสำคัญ')) + '</p>' +
-      sigHtml + '</div></body></html>';
+    const allQs = qa.map((r, i) => ({ no: i + 1, q: r.q || '', a: r.a || '', src: 'ในคำให้การ' }));
+    (D.tailored || []).forEach(t => { if (t && t.q && !allQs.some(x => x.q.trim() === t.q.trim())) allQs.push({ no: allQs.length + 1, q: t.q, a: t.a || '', src: t.why || 'AI แนะนำ' }); });
+    const rows = allQs.map(r => '<tr><td class="c">' + r.no + '</td><td>' + E(r.q) + '</td><td class="m">' + E(r.src) + '</td><td>' + E(r.a || '—') + '</td></tr>').join('');
+    const invStr = invs.map(v => [v.name, v.pos, v.phone ? 'โทร. ' + v.phone : ''].filter(Boolean).join(' ')).join('<br>') || '—';
+    return '<!doctype html><html lang="th"><head><meta charset="utf-8"><title>แนวประเด็นคำถาม - ' + E(P.name || '') + '</title><style>' +
+      '@page{size:A4 portrait;margin:16mm}body{font-family:"TH SarabunPSK","TH Sarabun New",Sarabun,sans-serif;font-size:15pt;line-height:1.4;color:#111;margin:0;background:#e5e9f0}' +
+      '.sheet{background:#fff;width:210mm;min-height:297mm;box-sizing:border-box;margin:16px auto;padding:16mm;box-shadow:0 6px 26px rgba(15,23,42,.18);border-radius:4px}' +
+      'h1{text-align:center;font-size:19pt;color:#00264d;margin:0 0 2pt}h2{text-align:center;font-size:15pt;margin:0 0 10pt;border-bottom:2pt solid #ffd403;padding-bottom:6pt}' +
+      'table{border-collapse:collapse;width:100%;margin-bottom:10pt}th,td{border:.75pt solid #475569;padding:4pt 6pt;vertical-align:top;text-align:left}' +
+      'th{background:#00264d;color:#fff;text-align:center}.meta th{background:#eef3f8;color:#00264d;text-align:left;width:155pt}td.c{text-align:center;white-space:nowrap}td.m{color:#475569;font-size:13.5pt}tr{break-inside:avoid}' +
+      '@media print{body{background:#fff}.sheet{width:auto;min-height:auto;margin:0;padding:0;box-shadow:none}}</style></head><body><div class="sheet">' +
+      '<h1>แนวประเด็นคำถามประกอบการสอบปากคำ (เฉพาะพนักงานสอบสวน)</h1>' +
+      '<h2>' + E(P.name || '(ยังไม่ระบุชื่อ)') + ' (' + E(role) + ')</h2>' +
+      '<table class="meta"><tr><th>วันที่ / เวลาสอบ</th><td>' + E(D.date || '—') + (D.time ? ' เวลา ' + E(D.time) + ' น.' : '') + '</td></tr>' +
+      '<tr><th>พนักงานสอบสวน</th><td>' + invStr + '</td></tr>' +
+      '<tr><th>เบอร์โทรผู้ให้ถ้อยคำ</th><td>' + E(P.phone || '—') + '</td></tr>' +
+      (D.brief ? '<tr><th>สรุปเหตุการณ์</th><td>' + E(D.brief).replace(/\n/g, '<br>') + '</td></tr>' : '') + '</table>' +
+      '<table><thead><tr><th style="width:30pt">ข้อ</th><th style="width:45%">คำถาม</th><th style="width:22%">ประเด็น / ที่มา</th><th>คำตอบ / แนวคำตอบ</th></tr></thead><tbody>' +
+      (rows || '<tr><td colspan="4" class="c">ยังไม่มีรายการคำถาม — กดให้ AI สร้างคำถาม หรือเลือกฐานความผิด</td></tr>') +
+      '</tbody></table></div></body></html>';
   }
 
   function ivOpenDocPreview(rec, opts) {
@@ -871,9 +821,20 @@
     box.append(hd, body); ov.append(box);
     document.body.appendChild(ov);
 
-    const paintTab = () => {
+    let turn = 0;
+    const paintTab = async () => {
+      const at = ++turn;
+      const still = () => at === turn && ov.isConnected;
       Object.keys(tabBtns).forEach(k => tabBtns[k].classList.toggle('is-on', k === curMode));
-      ifr.srcdoc = ivBuildPreviewHtml(rec, curMode);
+      bPr.disabled = true;
+      let ready = false;
+      try {
+        if (curMode === 'brief') { await new Promise(done => { ifr.addEventListener('load', done, { once: true }); ifr.srcdoc = ivBriefHtml(rec); }); ready = true; }
+        else ready = await ivPaperFrame(ifr, rec, still);
+      } catch (e) { if (still()) showError(e); }
+      if (!still()) return false;
+      bPr.disabled = !ready;
+      return ready;
     };
     const closePv = () => { document.removeEventListener('keydown', onEsc, true); ov.remove(); };
     const onEsc = e => { if (e.key === 'Escape') { e.stopPropagation(); closePv(); } };
@@ -892,8 +853,7 @@
       } catch (e) { showError(e); }
       bWd.innerHTML = oldH; bWd.disabled = false;
     });
-    paintTab();
-    if (opts.autoPrint) ifr.addEventListener('load', () => setTimeout(doPrint, 250), { once: true });
+    paintTab().then(ready => { if (ready && opts.autoPrint) setTimeout(doPrint, 250); });
   }
 
   /* ---------- รอบ 69: นำถาม/ตอบจากสำนวนอื่น (คัดลอกจากคลิปบอร์ด) — backend/testimonypaste.js ----------

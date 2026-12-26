@@ -1,0 +1,435 @@
+<style>
+  /* =====================================================================
+     รอบ 78 เฟส 2 — ผิวใหม่ของหน้าเดิม (คดี · ในคดี · เอกสาร · นอมินี · งาน · ตั้งค่า)
+     กติกา: ทุกกฎขึ้นต้นด้วย html[data-shell="new"] — สลับเป็นหน้าตาเดิมแล้วไฟล์นี้ไม่มีผลใด ๆ
+            ไม่แตะแบบอักษร/สีของกระดาษเอกสาร · เหลือง = ปุ่มหลักของหน้าเท่านั้น · สถานะ = สี + คำ
+            ต้องโหลดหลัง newshell_css (ใช้ตัวแปร --ns-*)
+     ===================================================================== */
+
+  /* ---------- ตัวแปรเดิมทุกตัวชี้มาที่ชุดสีใหม่ (หน้าเดิมทั้งหมดเปลี่ยนตามโดยไม่ต้องแก้ทีละหน้า) ---------- */
+  html[data-shell="new"][data-theme] {
+    --neu-bg: var(--ns-bg); --neu-surface: var(--ns-surface); --neu-well: var(--ns-surface);
+    --neu-hover: color-mix(in srgb, var(--ns-tile) 55%, var(--ns-surface)); --neu-hover-2: var(--ns-tile);
+    --neu-focus: 0 0 0 3px color-mix(in srgb, var(--ns-link) 26%, transparent);
+    --ink: var(--ns-ink); --ink-strong: var(--ns-ink); --ink-2: var(--ns-ink2); --ink-3: var(--ns-ink3); --app-muted: var(--ns-ink3);
+    --app-accent: var(--ns-link); --app-accent-hover: var(--ns-link); --accent-ink: var(--ns-link);
+    --accent-grad: linear-gradient(180deg, var(--ns-pri), var(--ns-pri)); --accent-grad-hover: linear-gradient(180deg, var(--ns-pri), var(--ns-pri));
+    --tint: var(--ns-pri-soft); --cib-title: var(--ns-ink); --cib-th: var(--ns-tile); --cib-th-2: var(--ns-tile);
+    /* ของเดิมเรียกใช้แต่ไม่เคยกำหนด (จึงตกไปเป็นพื้นขาวในธีมมืด) */
+    --accent: var(--ns-link); --surface: var(--ns-surface); --surface-1: var(--ns-tile); --line: var(--ns-line2); --ink-1: var(--ns-ink); --card: var(--ns-surface); --card-bg: var(--ns-surface);
+    --tone-blue: var(--ns-link); --tone-red: var(--ns-bad); --tone-amber: var(--ns-warn); --tone-green: var(--ns-ok);
+    --co-high: var(--ns-bad); --co-mid: var(--ns-warn); --co-low: var(--ns-ok); --co-wait: var(--ns-ink3); --ns-on: #FFFFFF;
+    --danger-ink: var(--ns-bad); --success-ink: var(--ns-ok); --warning-ink: var(--ns-warn); --info-ink: var(--ns-inf);
+  }
+  html[data-shell="new"][data-theme="dark"] { --ns-on: #0A111E; }
+  html[data-shell="new"][data-theme]:not([data-contrast="high"]) {
+    --neu-edge: var(--ns-line); --neu-line: var(--ns-line);
+    --neu-raise: var(--ns-shadow); --neu-raise-sm: none; --neu-inset: 0 0 #0000;
+  }
+  /* คอนทราสต์สูง: เส้นและตัวอักษรรองของส่วนใหม่เข้มเท่าของเดิม */
+  html[data-shell="new"][data-contrast="high"] { --ns-line: var(--hc-line); --ns-line2: var(--hc-line); --ns-ink2: var(--ns-ink); --ns-ink3: var(--ink-3); --ns-shadow: none; }
+
+  html[data-shell="new"] body { --bs-body-font-family: var(--ns-font); font-family: var(--ns-font); -webkit-font-smoothing: antialiased; }
+  html[data-shell="new"] [data-ns-only][hidden] { display: none !important; }
+  html[data-shell="new"] [data-ns-tucked="1"] { display: none !important; }
+
+  /* ---------- หัวหน้า: ชื่อ + ⓘ (ไอคอนใหญ่ไม่แสดง — ชื่อหน้าอ่านได้เอง) ---------- */
+  html[data-shell="new"] .page-head { gap: 12px; margin: 10px 0 18px; }
+  html[data-shell="new"] .page-head > .page-icon:not(.has-logo),
+  html[data-shell="new"] #stageHead .page-icon { display: none; }
+  html[data-shell="new"] .page-title { font-size: 1.625rem; font-weight: 600; line-height: 1.3; letter-spacing: -.01em; }
+  html[data-shell="new"] .page-sub { font-size: 0.875rem; }
+  html[data-shell="new"] [data-ns-th="1"] { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; }
+  html[data-shell="new"] [data-ns-th="1"] > .page-title { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 34px); }
+  html[data-shell="new"] [data-ns-th="1"] > .page-sub,
+  html[data-shell="new"] [data-ns-th="1"] > .ns-sub-t { flex: 1 0 100%; }
+  html[data-shell="new"] .ns-sub-t { font-size: 0.875rem; color: var(--ns-ink3); }
+
+  /* ⓘ และกล่องคำอธิบาย */
+  html[data-shell="new"] .ns-i { position: relative; display: inline-grid; place-items: center; width: 28px; height: 28px; margin: 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--ns-ink3); cursor: pointer; vertical-align: middle; flex: none; }
+  html[data-shell="new"] .ns-i::after { content: ""; position: absolute; inset: -8px; }
+  html[data-shell="new"] .ns-i:hover,
+  html[data-shell="new"] .ns-i[aria-expanded="true"] { color: var(--ns-link); background: var(--ns-inf-bg); }
+  html[data-shell="new"] #nsTipBox { position: fixed; z-index: 1040; width: max-content; max-width: min(340px, calc(100vw - 24px)); padding: 12px 16px; border-radius: 14px; background: var(--ns-surface); border: 1px solid var(--ns-line2); box-shadow: 0 12px 32px rgba(0, 20, 50, .18); color: var(--ns-ink2); font: 400 0.875rem/1.65 var(--ns-font); }
+
+  /* ---------- การ์ด ปุ่ม ชิป ช่องกรอก ---------- */
+  html[data-shell="new"] .sheet { border-radius: 18px; }
+  html[data-shell="new"] .card { border-radius: 18px; }
+  html[data-shell="new"] .sheet-title { font-weight: 600; font-size: 1.0625rem; }
+  html[data-shell="new"] .btn { border-radius: 12px; font-weight: 500; }
+  html[data-shell="new"] .btn-lg-pill { border-radius: 999px; }
+  html[data-shell="new"][data-theme] .btn-accent,
+  html[data-shell="new"][data-theme] .btn-accent:hover,
+  html[data-shell="new"][data-theme] .btn-accent:focus,
+  html[data-shell="new"][data-theme] .btn-primary,
+  html[data-shell="new"][data-theme] .btn-primary:hover,
+  html[data-shell="new"][data-theme] .btn-primary:focus { background: var(--ns-pri); border-color: var(--ns-pri); color: var(--ns-pri-ink); }
+  html[data-shell="new"][data-theme] .btn-accent:hover,
+  html[data-shell="new"][data-theme] .btn-primary:hover { background: color-mix(in srgb, var(--ns-pri) 88%, var(--ns-link)); }
+  html[data-shell="new"] .page-head .btn-accent,
+  html[data-shell="new"] .page-head .btn-accent:hover,
+  html[data-shell="new"] .page-head .btn-accent:focus { background: var(--ns-acc); border-color: var(--ns-acc); color: var(--ns-acc-ink); }
+  html[data-shell="new"] .page-head .btn-accent:hover,
+  html[data-shell="new"] .ns-pri-yl:hover { box-shadow: 0 6px 18px rgba(255, 212, 3, .35); }
+  html[data-shell="new"] .btn-outline-primary { color: var(--ns-link); }
+  html[data-shell="new"] .btn-outline-light,
+  html[data-shell="new"] .btn-outline-secondary { color: var(--ns-ink2); }
+  html[data-shell="new"] .btn-outline-danger { color: var(--ns-bad); }
+  html[data-shell="new"] .pill-chip { font-weight: 500; }
+  html[data-shell="new"] .pill-chip.is-on { background: var(--ns-pri); border-color: var(--ns-pri); color: var(--ns-pri-ink); }
+  html[data-shell="new"] .form-control,
+  html[data-shell="new"] .form-select { border-radius: 12px; }
+  html[data-shell="new"] .form-label,
+  html[data-shell="new"] .sheet-label { font-weight: 500; }
+  html[data-shell="new"] .progress { background: var(--ns-tile); }
+  html[data-shell="new"] .progress-bar:not(.bg-success) { background: var(--ns-pri); }
+  html[data-shell="new"] .ov-kpi { border-radius: 16px; border-left: 1px solid var(--ns-line); }
+  html[data-shell="new"] button.ov-kpi:not(:disabled):hover { border-left-color: var(--ns-line2); border-color: var(--ns-line2); transform: none; }
+
+  /* ---------- อ่านออกทั้งสองธีม: สีตายตัวของกล่องเดิม → ชุดสีใหม่ (กระดาษเอกสารไม่เกี่ยว) ---------- */
+  html[data-shell="new"] .text-secondary:not(.report-paper *, .cmd-page *, .iv-paper *, .dtl-paper *, .ed-page *, .ed-orig-page *) { color: var(--ns-ink3) !important; }
+  html[data-shell="new"] .text-success:not(.report-paper *, .cmd-page *, .iv-paper *, .dtl-paper *, .ed-page *, .ed-orig-page *) { color: var(--ns-ok) !important; }
+  html[data-shell="new"] .text-danger:not(.report-paper *, .cmd-page *, .iv-paper *, .dtl-paper *, .ed-page *, .ed-orig-page *) { color: var(--ns-bad) !important; }
+  html[data-shell="new"] .text-warning:not(.report-paper *, .cmd-page *, .iv-paper *, .dtl-paper *, .ed-page *, .ed-orig-page *) { color: var(--ns-warn) !important; }
+  html[data-shell="new"] .src-ic,
+  html[data-shell="new"] .src-tag,
+  html[data-shell="new"] .src-drop,
+  html[data-shell="new"] .iv-q-h,
+  html[data-shell="new"] .iv-kindbtn small,
+  html[data-shell="new"] .iv-mode,
+  html[data-shell="new"] .iv-dz-tx small,
+  html[data-shell="new"] .iv-prompt-lb small,
+  html[data-shell="new"] .iv-prog-steps li:not(.is-run):not(.is-dn),
+  html[data-shell="new"] .iv-rv-tabs button:not(.is-on),
+  html[data-shell="new"] .iv-rv-cf.c-low,
+  html[data-shell="new"] .iv-rv-q,
+  html[data-shell="new"] .iv-mac-htx small,
+  html[data-shell="new"] .iv-cnt-pill,
+  html[data-shell="new"] .iv-nd-tx small,
+  html[data-shell="new"] .iv-pick-i small,
+  html[data-shell="new"] .case-new-btn small { color: var(--ns-ink3); }
+  html[data-shell="new"] .crq-file-n,
+  html[data-shell="new"] .iv-mini,
+  html[data-shell="new"] .iv-kindbtn i,
+  html[data-shell="new"] .iv-chip.is-on,
+  html[data-shell="new"] .iv-chip.is-file,
+  html[data-shell="new"] .iv-chip.is-link,
+  html[data-shell="new"] .iv-dz-ic,
+  html[data-shell="new"] .iv-g4-i b,
+  html[data-shell="new"] .iv-prog-pct b,
+  html[data-shell="new"] .iv-prog-steps li.is-run span,
+  html[data-shell="new"] .ed-chip.ed-propose,
+  html[data-shell="new"] .ed-block.ed-propose .ed-no { color: var(--ns-link); }
+  html[data-shell="new"] .crq-item.is-done .crq-item-n,
+  html[data-shell="new"] .crq-item.is-done .crq-st,
+  html[data-shell="new"] .iv-q.is-asked .iv-q-q,
+  html[data-shell="new"] .iv-seg.is-done,
+  html[data-shell="new"] .iv-prog-steps li.is-dn,
+  html[data-shell="new"] .iv-rv-cf.c-high,
+  html[data-shell="new"] .iv-save-pill.is-ok,
+  html[data-shell="new"] .iv-nd-tx b,
+  html[data-shell="new"] .ds-state.is-ok { color: var(--ns-ok); }
+  html[data-shell="new"] .fd-tag.qs-done { color: var(--ns-ok); background: var(--ns-ok-bg); }
+  html[data-shell="new"] .iv-seg.is-pending,
+  html[data-shell="new"] .iv-missing,
+  html[data-shell="new"] .iv-rv-cf.c-medium,
+  html[data-shell="new"] .iv-rv-prev,
+  html[data-shell="new"] .iv-save-pill.is-dirty,
+  html[data-shell="new"] .ds-state.is-miss,
+  html[data-shell="new"] .ed-chip.ed-summary,
+  html[data-shell="new"] .ed-block.ed-summary .ed-no { color: var(--ns-warn); }
+  html[data-shell="new"] .crq-x:hover,
+  html[data-shell="new"] .ed-chip.ed-command,
+  html[data-shell="new"] .ed-block.ed-command .ed-no { color: var(--ns-bad); }
+  html[data-shell="new"] .form-sec-no,
+  html[data-shell="new"] .form-map-no,
+  html[data-shell="new"] .wizard-steps li.is-on > span,
+  html[data-shell="new"] .wizard-steps li.is-done > span,
+  html[data-shell="new"] .stage-node.is-recent::before,
+  html[data-shell="new"] .qm-quest.is-recent::after,
+  html[data-shell="new"] .qm-col.is-recent > .qm-stage::after,
+  html[data-shell="new"] .st-ic.is-late,
+  html[data-shell="new"] .cm-next-no,
+  html[data-shell="new"] .cm-switch-b.is-on,
+  html[data-shell="new"] .cm .is-last::after,
+  html[data-shell="new"] .iv-viewsw-b.is-on,
+  html[data-shell="new"] .conv-switch .cm-switch-b.is-on,
+  html[data-shell="new"] .doc-seg-b.is-on,
+  html[data-shell="new"] .dtl-chip.is-on,
+  html[data-shell="new"] .ds-no,
+  html[data-shell="new"] .db-fab,
+  html[data-shell="new"] .db-msg.is-me,
+  html[data-shell="new"] .db-send { color: var(--ns-on); }
+  html[data-shell="new"] .ph-drop { background: var(--ns-tile); border-color: var(--ns-line2); color: var(--ns-ink2); }
+  html[data-shell="new"] .ph-row { background: var(--ns-surface); border-color: var(--ns-line); color: var(--ns-ink); }
+  html[data-shell="new"] .ph-row-mid .ph-no,
+  html[data-shell="new"] .ph-row-tools .btn { color: var(--ns-ink3); }
+  html[data-shell="new"] .er-no { background: var(--ns-pri); color: var(--ns-pri-ink); }
+  html[data-shell="new"] .iv-prog-bar,
+  html[data-shell="new"] .crq-step:not(.is-on) { background: var(--ns-line2); }
+
+  /* ปุ่มของส่วนใหม่ */
+  html[data-shell="new"] .ns-btn2,
+  html[data-shell="new"] .ns-pri-yl,
+  html[data-shell="new"] .ns-tb-b,
+  html[data-shell="new"] .ns-fb,
+  html[data-shell="new"] .ns-fold-b { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 40px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--ns-line2); background: var(--ns-surface); color: var(--ns-ink2); font: 500 0.875rem/1.2 var(--ns-font); white-space: nowrap; cursor: pointer; }
+  html[data-shell="new"] .ns-btn2:hover,
+  html[data-shell="new"] .ns-tb-b:hover,
+  html[data-shell="new"] .ns-fb:hover,
+  html[data-shell="new"] .ns-fold-b:hover { color: var(--ns-ink); background: var(--ns-tile); }
+  html[data-shell="new"] .ns-pri-yl { background: var(--ns-acc); border-color: var(--ns-acc); color: var(--ns-acc-ink); font-weight: 600; }
+  html[data-shell="new"] .ns-fb { min-height: 38px; padding: 0 14px; font-size: 0.8125rem; }
+  html[data-shell="new"] .ns-fold-b { min-height: 36px; padding: 0 14px; font-size: 0.8125rem; }
+  html[data-shell="new"] .ns-fold-b[aria-expanded="true"] .ns-ic { transform: rotate(90deg); }
+  html[data-shell="new"] .ns-tb-b[aria-expanded="true"],
+  html[data-shell="new"] .ns-tb-b[aria-pressed="true"],
+  html[data-shell="new"] .ns-fb[aria-expanded="true"],
+  html[data-shell="new"] .ns-tb-b[data-on="1"],
+  html[data-shell="new"] .ns-fb[data-on="1"] { color: var(--ns-ink); border-color: var(--ns-ink3); background: var(--ns-tile); }
+  html[data-shell="new"] .ns-fn { min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--ns-pri); color: var(--ns-pri-ink); font-size: 0.75rem; line-height: 18px; text-align: center; }
+  html[data-shell="new"] .ns-fn:empty { display: none; }
+  html[data-shell="new"] :where(.ns-i, .ns-btn2, .ns-pri-yl, .ns-tb-b, .ns-fb, .ns-fold-b, .ns-pt, .ns-step, .ns-li, .ns-seg > button):focus-visible { outline: 2px solid var(--ns-link); outline-offset: 2px; }
+
+  /* ---------- ตาราง: หัวสีอ่อน · แถวกรองพับหลังปุ่ม ---------- */
+  html[data-shell="new"] .dt-table thead th { color: var(--ns-ink3); font-weight: 500; font-size: 0.78125rem; border-bottom: 1px solid var(--ns-line); }
+  html[data-shell="new"] .dt-table thead .dt-sort:hover,
+  html[data-shell="new"] .dt-table thead .dt-sort.is-on { color: var(--ns-ink); }
+  html[data-shell="new"] .dt-table thead .dt-sort:not(.is-on) .dt-sort-icon { opacity: .35; }
+  html[data-shell="new"] .dt-scroll { border-top: 1px solid var(--ns-line); }
+  html[data-shell="new"] .dt-table { font-size: 0.875rem; }
+  html[data-shell="new"] .dt-table tbody tr:last-child > td { border-bottom: 0; }
+  html[data-shell="new"] .dt[data-ns-f="0"] .dt-filter-row { display: none; }
+  html[data-shell="new"] .dt-bar > .ns-fb[data-nf="1"] { display: none; }
+  html[data-shell="new"] .dt-search > .form-control { border-radius: 999px; }
+
+  /* ---------- รายการคดี ---------- */
+  html[data-shell="new"] #casesPage [data-ns-bar="1"] { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 16px; }
+  html[data-shell="new"] #casesPage [data-ns-bar="1"] > .sheet-label { display: none; }
+  html[data-shell="new"] #casesPage .search-row { flex: 1 1 280px; margin: 0; }
+  html[data-shell="new"] #casesPage .search-row .form-control { border-radius: 999px; }
+  html[data-shell="new"] #casesPage #caseStatusChips { order: 2; margin: 0 !important; flex: 0 1 auto; }
+  html[data-shell="new"] #casesPage #nsCasesTools { order: 3; display: flex; gap: 8px; }
+  html[data-shell="new"] #casesPage #caseCatChips { order: 4; flex: 1 0 100%; margin: 0 !important; }
+  html[data-shell="new"] #casesPage #caseStatusChips > .chip-label { display: none; }
+  html[data-shell="new"] #casesPage[data-ns-f="0"] #caseCatChips,
+  html[data-shell="new"] #casesPage[data-ns-f="0"] .dt-bar,
+  html[data-shell="new"] #casesPage[data-ns-f="0"] .dt-filter-row,
+  html[data-shell="new"] #casesPage[data-ns-sel="0"] .case-unit-bar,
+  html[data-shell="new"] #casesPage[data-ns-sel="0"] .dt-table [data-k="sel"] { display: none !important; }
+  html[data-shell="new"] #casesPage[data-ns-f="1"] .dt-filter-row { display: table-row; }
+  /* ปิดตัวกรอง = เห็นเฉพาะคอลัมน์หลัก (เลขคดีอยู่ใต้ชื่อ) · เปิดตัวกรอง = ครบทุกคอลัมน์ */
+  html[data-shell="new"] #casesPage[data-ns-f="0"] .dt-table [data-k="id"],
+  html[data-shell="new"] #casesPage[data-ns-f="0"] .dt-table [data-k="type"],
+  html[data-shell="new"] #casesPage[data-ns-f="0"] .dt-table [data-k="unit"],
+  html[data-shell="new"] #casesPage[data-ns-f="0"] .dt-table [data-k="pending"],
+  html[data-shell="new"] #casesPage[data-ns-f="1"] .ns-cid { display: none; }
+  html[data-shell="new"] #casesPage .dt-table tr > :is(td, th)[data-k="name"] { padding-left: 20px; }
+  html[data-shell="new"] .ns-cid { display: block; font-size: 0.75rem; color: var(--ns-ink3); font-variant-numeric: tabular-nums; }
+  html[data-shell="new"] #casesPage[data-ns-f="0"] .dt-url { display: none; }
+  html[data-shell="new"] .case-cat-title { font-size: 1.0625rem; }
+  html[data-shell="new"] .case-cat-title > b { font-weight: 600; }
+  html[data-shell="new"] .case-cat .case-cat-title > i { background: var(--ns-tile); color: var(--ns-ink2); }
+  html[data-shell="new"] .case-cat { border-top-color: var(--ns-line); padding: 1.25rem 0; }
+  html[data-shell="new"] .case-cat:first-child { padding-top: 0.25rem; }
+  html[data-shell="new"] #casesPage:not([data-ns-cat="all"]) .case-cat-title > :is(i, b) { display: none; }
+  html[data-shell="new"] .case-co-row { border-color: var(--ns-line); }
+
+  /* ---------- ในคดี ---------- */
+  html[data-shell="new"] #caseHeader { display: none; }
+  html[data-shell="new"] .ns-chd { display: flex; flex-direction: column; gap: 14px; margin: 10px 0 18px; }
+  html[data-shell="new"] .ns-chd-t { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
+  html[data-shell="new"] .ns-chd h1 { margin: 0; font-size: 1.625rem; font-weight: 600; line-height: 1.3; letter-spacing: -.01em; color: var(--ns-ink); overflow-wrap: anywhere; }
+  html[data-shell="new"] .ns-chd .s { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 4px; font-size: 0.875rem; color: var(--ns-ink3); }
+  html[data-shell="new"] .ns-chd .ns-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+  html[data-shell="new"] .ns-wait { margin: 0; color: var(--ns-ink3); font-size: 0.9375rem; }
+  html[data-shell="new"] .ns-ptabs { display: flex; gap: 4px; border-bottom: 1px solid var(--ns-line); }
+  html[data-shell="new"] .ns-pt { min-height: 42px; padding: 0 16px; margin-bottom: -1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--ns-ink3); font: 500 0.9375rem/1.2 var(--ns-font); cursor: pointer; }
+  html[data-shell="new"] .ns-pt:hover { color: var(--ns-ink); }
+  html[data-shell="new"] .ns-pt.is-on { color: var(--ns-ink); font-weight: 600; border-bottom-color: var(--ns-pri); }
+  html[data-shell="new"] .ns-chd .ns-seg { display: inline-flex; align-self: flex-start; max-width: 100%; padding: 4px; gap: 2px; border-radius: 14px; background: color-mix(in srgb, var(--ns-line) 70%, var(--ns-bg)); }
+  html[data-shell="new"] .ns-chd .ns-seg > button { min-height: 38px; padding: 0 16px; border: 0; border-radius: 11px; background: none; color: var(--ns-ink2); font: 500 0.875rem/1.2 var(--ns-font); cursor: pointer; }
+  html[data-shell="new"] .ns-chd .ns-seg > .is-on { background: var(--ns-surface); color: var(--ns-ink); font-weight: 600; box-shadow: 0 1px 3px rgba(15, 27, 45, .12); }
+  html[data-shell="new"] #nsCoNav { margin: 0 0 16px; }
+
+  html[data-shell="new"] .ns-cc { min-width: 0; padding: 18px 20px; border-radius: 18px; border: 1px solid var(--ns-line); background: var(--ns-surface); box-shadow: var(--ns-shadow); color: var(--ns-ink); }
+  html[data-shell="new"] .ns-ct { margin: 0 0 12px; font-size: 1rem; font-weight: 600; color: var(--ns-ink); }
+
+  /* เส้นขั้นตอน */
+  html[data-shell="new"] .ns-steps { position: relative; display: flex; overflow-x: auto; scrollbar-width: none; margin: -4px; padding: 4px; }
+  html[data-shell="new"] .ns-step { position: relative; flex: 1 0 86px; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px 4px 8px; border: 0; border-radius: 14px; background: none; color: var(--ns-ink2); font: 400 0.8125rem/1.3 var(--ns-font); text-align: center; cursor: pointer; }
+  html[data-shell="new"] .ns-step::before { content: ""; position: absolute; top: 21px; left: calc(-50% + 21px); right: calc(50% + 21px); height: 2px; border-radius: 2px; background: var(--ns-line2); }
+  html[data-shell="new"] .ns-step:first-child::before { display: none; }
+  html[data-shell="new"] .ns-step[data-st="done"]::before { background: var(--ns-ok); }
+  html[data-shell="new"] .ns-step .n { width: 32px; height: 32px; margin-bottom: 3px; display: grid; place-items: center; border-radius: 50%; background: var(--ns-tile); border: 1px solid var(--ns-line2); color: var(--ns-ink2); font-size: 0.8125rem; font-weight: 600; }
+  html[data-shell="new"] .ns-step[data-st="done"] .n { background: var(--ns-ok-bg); border-color: transparent; color: var(--ns-ok); }
+  html[data-shell="new"] .ns-step[data-now="1"] .n { background: var(--ns-pri); border-color: var(--ns-pri); color: var(--ns-pri-ink); }
+  html[data-shell="new"] .ns-step .l { font-weight: 500; overflow-wrap: anywhere; }
+  html[data-shell="new"] .ns-step .c { font-size: 0.75rem; color: var(--ns-ink3); font-variant-numeric: tabular-nums; }
+  html[data-shell="new"] .ns-step .c[data-over="1"] { color: var(--ns-bad); font-weight: 600; }
+  html[data-shell="new"] .ns-step:hover { background: var(--ns-tile); }
+  html[data-shell="new"] .ns-step.is-on { background: var(--ns-pri-soft); color: var(--ns-ink); }
+  html[data-shell="new"] .ns-step.is-on .l { font-weight: 600; }
+
+  /* ภาพรวม */
+  html[data-shell="new"] .case-pane[data-pane="overview"] { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+  html[data-shell="new"] .case-pane[data-pane="overview"] > * { margin: 0 !important; min-width: 0; }
+  html[data-shell="new"] .ns-chero { padding: 22px 24px; border-radius: 22px; background: var(--ns-hero); color: #FFFFFF; }
+  html[data-shell="new"] .ns-chero .ns-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+  html[data-shell="new"] .ns-chero .ns-tags > span { padding: 4px 12px; border-radius: 999px; background: rgba(255, 255, 255, .14); font-size: 0.78125rem; }
+  html[data-shell="new"] .ns-chero h2 { margin: 0; font-size: 1.25rem; font-weight: 600; line-height: 1.4; color: #FFFFFF; overflow-wrap: anywhere; }
+  html[data-shell="new"] .ns-chero p { margin: 4px 0 0; font-size: 0.875rem; color: rgba(255, 255, 255, .78); }
+  html[data-shell="new"] .ns-chero .ns-cprog { display: flex; align-items: center; gap: 12px; margin-top: 18px; font-size: 0.875rem; }
+  html[data-shell="new"] .ns-chero .ns-cbar { flex: 1; height: 7px; border-radius: 999px; background: rgba(255, 255, 255, .2); }
+  html[data-shell="new"] .ns-chero .ns-cbar > i { display: block; height: 100%; border-radius: inherit; background: var(--ns-acc); }
+  html[data-shell="new"] .ns-li { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 8px; margin: 0 -8px; width: calc(100% + 16px); border: 0; border-radius: 12px; background: none; color: var(--ns-ink); font: 400 0.875rem/1.4 var(--ns-font); text-align: left; cursor: pointer; }
+  html[data-shell="new"] .ns-li:hover { background: var(--ns-tile); }
+  html[data-shell="new"] .ns-li b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; font-weight: 500; }
+  html[data-shell="new"] .ns-li small { display: block; font-size: 0.78125rem; color: var(--ns-ink3); }
+  html[data-shell="new"] .ns-li > .ns-ic { color: var(--ns-ink3); }
+  html[data-shell="new"] .ns-li .ns-lic { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 12px; background: var(--ns-inf-bg); color: var(--ns-inf); flex: none; }
+  html[data-shell="new"] .ns-li .ns-lic[data-tone="bad"] { background: var(--ns-bad-bg); color: var(--ns-bad); }
+  html[data-shell="new"] .ns-li .ns-lic[data-tone="warn"] { background: var(--ns-warn-bg); color: var(--ns-warn); }
+  /* ความคืบหน้ารวมอยู่ในกล่อง "ถัดไป" แล้ว — ไม่แสดงซ้ำ */
+  html[data-shell="new"] #ovKpis > .is-main { display: none; }
+  html[data-shell="new"] #ovKpis { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  html[data-shell="new"] .ns-none { margin: 0; font-size: 0.875rem; color: var(--ns-ink3); }
+  html[data-shell="new"] .ns-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0; }
+  html[data-shell="new"] .ns-tiles > div { min-width: 0; padding: 12px 14px; border-radius: 14px; background: var(--ns-tile); }
+  html[data-shell="new"] .ns-tiles > .is-wide { grid-column: 1 / -1; }
+  html[data-shell="new"] .ns-tiles dt { font-size: 0.75rem; font-weight: 400; color: var(--ns-ink3); }
+  html[data-shell="new"] .ns-tiles dd { margin: 2px 0 0; font-size: 0.875rem; font-weight: 500; color: var(--ns-ink); overflow-wrap: anywhere; }
+  html[data-shell="new"] [data-ns-fold-box="1"][data-ns-open="0"] > :not(:first-child),
+  html[data-shell="new"] [data-ns-fold-box="1"][data-ns-open="0"] > :first-child > .btn { display: none; }
+  html[data-shell="new"] [data-ns-fold-box="1"][data-ns-open="0"] > :first-child { margin: 0 !important; }
+  /* หน้าขั้นตอน */
+  html[data-shell="new"] #stageHead .page-title { font-size: 1.1875rem; }
+
+  /* ---------- นอมินี ---------- */
+  html[data-shell="new"] [data-ns-open="0"] > [data-ns-tool="1"] { display: none; }
+  html[data-shell="new"] .co-tabs { border-radius: 14px; }
+  html[data-shell="new"] .co-name .fw-bold { white-space: normal; overflow-wrap: anywhere; }
+
+  /* ปุ่มกลับตารางเดิม: คอมใช้เส้นทาง มือถือใช้ลูกศรบนแถบ — iPad ไม่มีทั้งสองอย่างจึงคงไว้ */
+  @media (min-width: 1200px), (max-width: 767.98px) {
+    html[data-shell="new"] #coBody > .co-actions > .btn:first-child { display: none; }
+  }
+
+  @media (min-width: 1200px) {
+    html[data-shell="new"] .case-pane[data-pane="overview"] { grid-template-columns: minmax(0, 1fr) 340px; }
+    html[data-shell="new"] .case-pane[data-pane="overview"] > * { grid-column: 1; }
+    html[data-shell="new"] .case-pane[data-pane="overview"] > #nsOvSteps { grid-column: 1 / -1; grid-row: 1; }
+    html[data-shell="new"] .case-pane[data-pane="overview"] > #nsTodo { grid-column: 2; grid-row: 2 / span 3; }
+    html[data-shell="new"] .case-pane[data-pane="overview"] > .sheet { grid-column: 1 / -1; }
+  }
+  /* คอมจอเล็ก (1280): ตารางพอดีจอ ปุ่มท้ายแถวไม่ตกขอบ */
+  @media screen and (min-width: 1200px) and (max-width: 1360px) {
+    html[data-shell="new"] .dt-table tr > :is(td, th):not(:last-child) { padding-right: 6px; }
+    html[data-shell="new"] .dt-table tr > :is(td, th):not(:first-child) { padding-left: 6px; }
+    html[data-shell="new"] #casesPage[data-ns-f="0"] .dt-progress { min-width: 0; }
+    html[data-shell="new"] .co-name { max-width: 210px; }
+    html[data-shell="new"] :is(.co-act, .co-why) { min-width: 0; max-width: 190px; }
+  }
+  @media screen and (max-width: 1199.98px) {
+    /* แท็บของหน้าอยู่ที่แถบบน (iPad) / แถวชิป (มือถือ) แล้ว */
+    html[data-shell="new"] .ns-ptabs,
+    html[data-shell="new"] #nsCoNav { display: none; }
+  }
+  @media screen and (min-width: 768px) and (max-width: 1199.98px) {
+    html[data-shell="new"] .page-head,
+    html[data-shell="new"] .ns-chd { margin-top: 0; }
+    html[data-shell="new"] #casesPage .search-row { flex-basis: 100%; }
+    html[data-shell="new"] #casesPage #nsCasesTools { margin-left: auto; }
+    html[data-shell="new"] .dt-table td.wrap { min-width: 170px; }
+    /* รายการคดีพอดีจอ ปุ่มท้ายแถวไม่ตกขอบ (คอลัมน์ที่ซ่อนอยู่ในปุ่ม "ตัวกรอง") */
+    html[data-shell="new"] #casesPage[data-ns-f="0"] .dt-table tr > :is(td, th):not(:last-child) { padding-right: 6px; }
+    html[data-shell="new"] #casesPage[data-ns-f="0"] .dt-table tr > :is(td, th):not([data-k="name"]) { padding-left: 6px; }
+    html[data-shell="new"] #casesPage[data-ns-f="0"] .dt-progress { min-width: 0; }
+    html[data-shell="new"] #casesPage[data-ns-f="0"] .dt-progress .progress { display: none; }
+  }
+  @media screen and (min-width: 768px) and (max-width: 991.98px) {
+    html[data-shell="new"] #casesPage[data-ns-f="0"] .dt-table [data-k="lead"],
+    html[data-shell="new"] #casesPage[data-ns-f="0"] .dt-table [data-k="deadline"] { display: none; }
+  }
+
+  /* =====================================================================
+     มือถือ: ตาราง = การ์ด (ป้าย: ค่า) · ปุ่มสูง 44px · ไม่เลื่อนแนวนอน
+     ===================================================================== */
+  @media screen and (max-width: 767.98px) {
+    html[data-shell="new"] .page-head { margin: 0 0 14px; }
+    html[data-shell="new"] .page-title,
+    html[data-shell="new"] .ns-chd h1 { font-size: 1.375rem; }
+    html[data-shell="new"] .ns-chd { margin: 0 0 14px; }
+    html[data-shell="new"] .ns-chd .ns-acts { width: 100%; }
+    html[data-shell="new"] .ns-chd .ns-acts > button { flex: 1; min-height: 46px; padding: 0 12px; }
+    html[data-shell="new"] .ns-tb-b,
+    html[data-shell="new"] .ns-fb,
+    html[data-shell="new"] .ns-fold-b,
+    html[data-shell="new"] .ns-chd .ns-seg > button { min-height: 44px; }
+    html[data-shell="new"] .ns-chd .ns-seg { display: flex; align-self: stretch; }
+    html[data-shell="new"] .ns-chd .ns-seg > button { flex: 1 1 auto; padding: 0 8px; }
+    html[data-shell="new"] .ns-cc { padding: 16px; }
+    html[data-shell="new"] .ns-chero { padding: 18px; border-radius: 18px; }
+    html[data-shell="new"] .ns-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    html[data-shell="new"] .case-pane[data-pane="overview"] { gap: 12px; }
+    html[data-shell="new"] #ovKpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-scroll { overflow-x: visible; margin: 0; border-top: 0; }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table,
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table thead,
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table tbody { display: block; width: 100%; }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table tbody tr { display: flex; flex-direction: column; gap: 2px; margin-bottom: 10px; padding: 12px 14px; border-radius: 16px; border: 1px solid var(--ns-line); background: var(--ns-surface); }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table tbody td,
+    html[data-shell="new"] #casesPage .dt-table tbody tr > td[data-k] { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-width: 0; padding: 3px 0; border: 0; background: none; white-space: normal; text-align: right !important; overflow-wrap: anywhere; }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table tbody td::before { content: attr(data-label); flex: none; max-width: 45%; font-size: 0.78125rem; color: var(--ns-ink3); text-align: left; }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table tbody td:not([data-label])::before,
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table tbody td[data-label=""]::before,
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table tbody td[data-ns-main="1"]::before { content: none; }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table tbody td[data-ns-main="1"] { order: -1; justify-content: flex-start; padding-bottom: 6px; font-size: 0.9375rem; text-align: left !important; }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table tbody td[data-label=""] { justify-content: flex-end; }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table tbody td.dt-empty { justify-content: center; text-align: center !important; }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table .dt-progress { flex: 1; max-width: 60%; }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table tbody .btn { min-width: 44px; min-height: 44px; }
+    /* ปุ่ม "ตัวกรอง" บนมือถือ = เรียงลำดับ + กรอง */
+    html[data-shell="new"] .dt-bar > .ns-fb[data-nf="1"] { display: inline-flex; }
+    html[data-shell="new"] .dt-search { flex: 1 1 160px; }
+    html[data-shell="new"] .dt-search > .form-control { min-height: 44px; }
+    html[data-shell="new"] .dt[data-ns-f="0"] thead,
+    html[data-shell="new"] #casesPage[data-ns-f="0"] .dt-table thead { display: none; }
+    html[data-shell="new"] #casesPage[data-ns-f="1"] .dt-table thead { display: block; }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table thead { margin-bottom: 12px; padding: 10px 12px; border-radius: 16px; background: var(--ns-tile); }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table thead tr,
+    html[data-shell="new"] #casesPage[data-ns-f="1"] .dt-table thead tr { display: flex; flex-wrap: wrap; gap: 6px; }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table thead th,
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table .dt-filter-row th { display: block; padding: 0 !important; border: 0; background: none; }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table thead th:empty { display: none; }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table thead .dt-sort { min-height: 44px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--ns-line2); background: var(--ns-surface); font-size: 0.8125rem; }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table thead .dt-sort.is-on { border-color: var(--ns-ink3); font-weight: 600; }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table .dt-filter-row { margin-top: 10px; }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table .dt-filter-row th { flex: 1 1 calc(50% - 6px); }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table .dt-filter-row th:not(:empty)::before { content: attr(data-label); display: block; margin-bottom: 2px; font-size: 0.75rem; }
+    html[data-shell="new"] :where(.dt[data-ns-f]) .dt-table .dt-filter { width: 100%; max-width: none; min-height: 44px; }
+
+    /* รายการคำให้การ: ชื่อเต็มแถว รายละเอียดอยู่บรรทัดล่าง */
+    html[data-shell="new"] .iv-row-hit { flex-wrap: wrap; gap: 4px 10px; }
+    html[data-shell="new"] .iv-row-hit > .iv-row-main { flex: 1 1 calc(100% - 90px); }
+    html[data-shell="new"] .iv-row-hit > .iv-row-meta { flex: 1 0 100%; text-align: left; }
+
+    html[data-shell="new"] #casesPage [data-ns-bar="1"] { padding: 12px; gap: 10px; }
+    html[data-shell="new"] #casesPage .search-row { flex-basis: 100%; }
+    html[data-shell="new"] #casesPage #caseStatusChips { flex: 1 0 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+    html[data-shell="new"] #casesPage #caseStatusChips > .pill-chip { flex: none; min-height: 44px; }
+    html[data-shell="new"] #casesPage #nsCasesTools { width: 100%; }
+    html[data-shell="new"] #casesPage #nsCasesTools > button { flex: 1; }
+    html[data-shell="new"] #casesPage #caseList { padding: 0; border: 0; background: none; box-shadow: none; }
+    html[data-shell="new"] #casesPage .dt-table tbody tr > td[data-k="name"] { order: -2; justify-content: flex-start; text-align: left !important; }
+    html[data-shell="new"] #casesPage .dt-table tbody tr > td[data-k="status"] { order: -1; justify-content: flex-start; }
+    html[data-shell="new"] #casesPage .dt-table tbody tr > td[data-k="status"]::before { content: none; }
+  }
+
+  @media print {
+    html[data-shell="new"] body { font-family: 'Sarabun', sans-serif; }
+    html[data-shell="new"] #nsTipBox,
+    html[data-shell="new"] [data-ns-only] { display: none !important; }
+  }
+</style>

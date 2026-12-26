@@ -1,0 +1,659 @@
+<script>
+  /* =====================================================================
+     รอบ 78 เฟส 2 — ผิวใหม่ของหน้าเดิม (คดี · ในคดี · เอกสาร · นอมินี · งาน · ตั้งค่า)
+     หลักการ: โค้ดเดิมวาดหน้าตามปกติ แล้วไฟล์นี้ "ตกแต่ง" ต่อ — เพิ่ม node ที่มี data-ns-only และใส่ data-ns-* ให้ node เดิม
+              ไม่ย้าย ไม่ลบ ไม่เปลี่ยนข้อความของเดิม · การซ่อนทำด้วย CSS (newpages_css) ใต้หน้าตาใหม่เท่านั้น
+              ทุกตัวห่อผ่าน nsSafe — พังเมื่อไรระบบกลับหน้าตาเดิมเอง
+     ไฟล์นี้ต้องอยู่ท้าย body ต่อจาก script_newhome · ชื่อใหม่ทุกตัวขึ้นต้น Ns / ns
+     ===================================================================== */
+  const NsPages = {
+    open: {},                 // ส่วนที่ผู้ใช้พับ/เปิดไว้ (จำในรอบการใช้งานนี้)
+    caseSel: false,           // รายการคดี: โหมดเลือกหลายคดี (ผู้ดูแล)
+    docView: 'docs',          // ในคดี › เอกสาร: หน้าย่อยที่เปิดล่าสุด
+    tables: new WeakMap(),    // กล่องตาราง → cfg ที่ส่งให้ dataTable
+    tableOpen: new WeakMap(), // state ของตาราง → เปิดตัวกรองไว้หรือไม่
+    tableSync: new WeakMap(), // ตาราง → ฟังก์ชันใส่ป้ายให้แถวที่วาดใหม่
+    tipFrom: null,
+    // คำอธิบายคงที่ที่ของเดิมวาดหลังโหลดข้อมูล → [หน้า, คำอธิบาย, กล่อง, หัวข้อของกล่อง]
+    hints: [
+      ['caseDetailPage', '.sheet > p.small.text-secondary, .bm-sheet > p.small.text-secondary', 'section', '.sheet-title'],
+      ['unitPage', 'section > .small.text-secondary.mb-2', 'section', '.sheet-title'],
+      ['intakePage', '.intake-src > .small.text-secondary', '.intake-src', '.intake-src-t']
+    ]
+  };
+
+  Object.assign(NsIcons, {
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.8v.2"/>',
+    filter: '<path d="M4 5h16l-6.3 7.3V19l-3.4-2v-4.7z"/>',
+    play: '<path d="M8 5.5v13l10.5-6.5z"/>',
+    edit: '<path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/>',
+    list: '<path d="m4 6 1.5 1.5L8 5M4 13l1.5 1.5L8 12M11.5 6.5H20M11.5 13.5H20M4 19.5h16"/>',
+    tools: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
+    report: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 11v6m-2.5-2.5L12 17l2.5-2.5"/>'
+  });
+
+  /* ================= ชิ้นส่วนกลาง ================= */
+  function nsOnly(node) {
+    node.setAttribute('data-ns-only', '');
+    node.hidden = !nsOn();
+    return node;
+  }
+
+  // ปุ่มมีไอคอน + คำสั้น
+  function nsAct(cls, icon, label, run, key) {
+    const b = nsBtn(cls, run);
+    if (icon) b.append(nsIcon(icon, 'sm'));
+    b.append(nsEl('span', '', label));
+    b.dataset.nk = key || label;
+    return b;
+  }
+
+  // ซ่อนคำอธิบายยาว (src) ไว้หลังปุ่ม ⓘ ที่อยู่ติดกับ anchor — ข้อความเดิมอยู่ที่เดิม อ่านตอนกด จึงตรงกับปัจจุบันเสมอ
+  // ไม่ทำเมื่อ: ว่าง · มีลิงก์/ปุ่ม/ช่องกรอกอยู่ข้างใน (ซ่อนแล้วจะกดไม่ได้) · ทำไปแล้ว
+  function nsTuck(src, anchor, inside) {
+    if (!src || !anchor || src.dataset.nsTucked === '1') return null;
+    if (!src.textContent.trim() || src.querySelector('a, button, input, select, textarea')) return null;
+    src.dataset.nsTucked = '1';
+    const b = nsOnly(nsBtn('ns-i', event => { event.preventDefault(); nsTip(b, src.textContent); }, 'คำอธิบาย'));
+    b.setAttribute('aria-expanded', 'false');
+    b.append(nsIcon('info', 'sm'));
+    if (inside) anchor.append(b);
+    else {
+      anchor.after(b);
+      b.parentNode.dataset.nsTh = '1';
+    }
+    return b;
+  }
+
+  function nsTuckLate(rule) {
+    const page = document.getElementById(rule[0]);
+    if (!page || !nsOn()) return;
+    page.querySelectorAll(rule[1]).forEach(n => {
+      const box = n.closest(rule[2]);
+      if (n.textContent.trim().length > 40) nsTuck(n, box && box.querySelector(rule[3]), true);
+    });
+  }
+
+  // กล่องคำอธิบาย: เปิดที่ปุ่ม anchor · เรียกซ้ำที่ปุ่มเดิม = ปิด · nsTip(null) = ปิด
+  function nsTip(anchor, text) {
+    const box = document.getElementById('nsTipBox');
+    if (!box) return;
+    const from = NsPages.tipFrom;
+    const same = !box.hidden && !!anchor && from === anchor;
+    box.hidden = true;
+    NsPages.tipFrom = null;
+    if (from) from.setAttribute('aria-expanded', 'false');
+    if (!anchor || same || !nsOn()) return;
+    box.textContent = String(text || '').replace(/\s+/g, ' ').trim();
+    box.hidden = false;
+    NsPages.tipFrom = anchor;
+    anchor.setAttribute('aria-expanded', 'true');
+    const r = anchor.getBoundingClientRect();
+    const w = box.offsetWidth;
+    const h = box.offsetHeight;
+    let top = r.bottom + 8;
+    if (top + h > window.innerHeight - 8) top = Math.max(8, r.top - h - 8);
+    box.style.left = Math.max(12, Math.min(r.left - 12, window.innerWidth - w - 12)) + 'px';
+    box.style.top = top + 'px';
+  }
+
+  // ปุ่มพับ/เปิดของกล่อง row (row.dataset.nsOpen) — จำค่าที่ผู้ใช้เลือกไว้ใน NsPages.open[key]
+  function nsFold(row, key, labels, openAtFirst) {
+    const text = nsEl('span');
+    const b = nsOnly(nsBtn('ns-fold-b'));
+    const set = open => {
+      row.dataset.nsOpen = open ? '1' : '0';
+      b.setAttribute('aria-expanded', String(open));
+      text.textContent = open ? labels[1] : labels[0];
+    };
+    b.append(text, nsIcon('chevr', 'sm'));
+    b.addEventListener('click', () => { NsPages.open[key] = row.dataset.nsOpen !== '1'; set(NsPages.open[key]); });
+    set(NsPages.open[key] === undefined ? !!openAtFirst : NsPages.open[key]);
+    return b;
+  }
+
+  // แท็บของหน้า (คอม) — iPad/มือถือใช้แถบบน/แถวชิปของโครงหน้า (nsDrawSubs) ชุดเดียวกัน
+  function nsTabsNode(tabs, on, go) {
+    const bar = nsEl('nav', 'ns-ptabs');
+    bar.setAttribute('aria-label', 'แท็บของหน้านี้');
+    tabs.forEach(t => {
+      const b = nsBtn('ns-pt' + (t.k === on ? ' is-on' : ''), () => go(t.k));
+      b.dataset.nk = 'pt:' + t.k;
+      b.textContent = t.t;
+      if (t.k === on) b.setAttribute('aria-current', 'page');
+      bar.append(b);
+    });
+    return bar;
+  }
+
+  // แท็บของหน้าที่เปิดอยู่ (ในคดี / ในบริษัท) — null = ใช้เมนูย่อยของหมวดตามปกติ
+  function nsPageTabs() {
+    if (AppNav.page === 'caseDetail' && nsCaseReady()) {
+      const n = nsCaseNav({ view: caseView(), bait: Cases.detail.canSeeBait !== false });
+      return { on: n.on, tabs: n.tabs, go: nsCaseGo };
+    }
+    // เปิดบริษัทถัดไปแล้วยังโหลดไม่เสร็จ/ไม่สำเร็จ: ไม่ค้างแท็บของบริษัทก่อนหน้า
+    const f = (typeof Co !== 'undefined' && Co.focus && Co.focus.companyId) || '';
+    if (AppNav.page === 'company' && document.querySelector('#coBody > .co-actions') && (!f || (Co.doc && Co.doc.companyId === f))) {
+      const n = nsCoNav(Co.mode);
+      return { on: n.on, tabs: n.tabs, go: nsCoGo };
+    }
+    return null;
+  }
+
+  /* ================= ตารางกลาง (dataTable) ================= */
+  function nsFilterCount(state) {
+    const f = (state && state.filters) || {};
+    return Object.keys(f).filter(k => f[k]).length;
+  }
+
+  // แถวกรองของตารางพับไว้หลังปุ่ม "ตัวกรอง" · ทุกช่องรู้ชื่อคอลัมน์ของตัวเอง (มือถือแสดงเป็นการ์ด ป้าย: ค่า)
+  function nsTableDress(host, cfg) {
+    const dt = host && host.firstElementChild;
+    if (!dt || !cfg || !dt.classList.contains('dt')) return;
+    if (dt.dataset.nsF !== undefined) {      // แต่งแล้ว: แถวอาจถูกวาดใหม่ระหว่างใช้หน้าตาเดิม
+      const again = NsPages.tableSync.get(dt);
+      if (again) again();
+      return;
+    }
+    const bar = dt.querySelector('.dt-bar');
+    const body = dt.querySelector('tbody');
+    const cols = cfg.columns || [];
+    // หัวการ์ดบนมือถือ = คอลัมน์ชื่อ (ไม่มี → คอลัมน์ข้อความยาว → คอลัมน์แรก)
+    const main = Math.max(0, [c => c.key === 'name' || c.key === 'title', c => c.wrap].reduce((at, f) => at < 0 ? cols.findIndex(f) : at, -1));
+    const mark = (cell, i) => {
+      const c = cols[i];
+      if (!c) return;
+      cell.dataset.k = c.key || '';
+      cell.dataset.label = c.label || '';
+      if (i === main) cell.dataset.nsMain = '1';
+    };
+    dt.querySelectorAll('thead tr').forEach(tr => Array.from(tr.children).forEach(mark));
+
+    const badge = nsEl('span', 'ns-fn');
+    const b = nsOnly(nsBtn('ns-fb', () => {
+      const open = dt.dataset.nsF !== '1';
+      NsPages.tableOpen.set(cfg.state, open);
+      set(open);
+    }));
+    b.append(nsIcon('filter', 'sm'), nsEl('span', '', 'ตัวกรอง'), badge);
+    if (!cols.some(c => c.filter)) b.dataset.nf = '1';      // ไม่มีคอลัมน์ให้กรอง: มือถือยังใช้ปุ่มนี้เพื่อเรียงลำดับ
+    const set = open => { dt.dataset.nsF = open ? '1' : '0'; b.setAttribute('aria-expanded', String(open)); };
+    const sync = () => {
+      Array.from(body.children).forEach(tr => {
+        if (tr.firstElementChild && tr.firstElementChild.classList.contains('dt-empty')) return;
+        Array.from(tr.children).forEach(mark);
+        nsCaseIdUnder(tr);
+      });
+      const n = nsFilterCount(cfg.state);
+      badge.textContent = n ? String(n) : '';
+      b.dataset.on = n ? '1' : '0';
+      if (dt.closest('#casesPage')) nsCasesTools();
+    };
+    const kept = NsPages.tableOpen.get(cfg.state);
+    set(kept === undefined ? nsFilterCount(cfg.state) > 0 : kept);
+    const pager = bar.querySelector('.dt-pager');
+    bar.insertBefore(b, pager);
+    NsPages.tableSync.set(dt, sync);
+    sync();
+    // ของเดิมวาดแถวใหม่ทั้งชุดทุกครั้งที่ค้นหา/เรียง/กรอง/เปลี่ยนหน้า
+    if (typeof MutationObserver !== 'undefined') new MutationObserver(() => { if (nsOn()) nsSafe('ตาราง', sync); }).observe(body, { childList: true });
+  }
+
+  /* ================= รายการคดี ================= */
+  // เลขคดีตัวเล็กใต้ชื่อคดี (คอลัมน์เลขคดีแสดงเมื่อเปิดตัวกรอง)
+  function nsCaseIdUnder(tr) {
+    const name = tr.querySelector('td[data-k="name"] > div');
+    const id = tr.querySelector('td[data-k="id"]');
+    if (name && id && tr.closest('#casesPage') && !name.querySelector('.ns-cid')) name.append(nsOnly(nsEl('span', 'ns-cid', id.textContent)));
+  }
+
+  function nsCasesFilters() {
+    let n = 0;
+    Object.keys(Shell.tables || {}).filter(k => k.indexOf('cases_') === 0).forEach(k => { n += nsFilterCount(Shell.tables[k]) + ((Shell.tables[k].q || '').trim() ? 1 : 0); });
+    return n;
+  }
+
+  // ปุ่มท้ายแถวค้นหา: ตัวกรอง (หมวด + คอลัมน์ + ค้นในตาราง) · เลือกหลายคดี (ผู้ดูแล)
+  function nsCasesTools() {
+    const page = document.getElementById('casesPage');
+    const box = document.getElementById('nsCasesTools');
+    if (!page || !box) return;
+    const n = nsCasesFilters();
+    const open = NsPages.open.cases === undefined ? n > 0 : NsPages.open.cases;
+    page.dataset.nsF = open ? '1' : '0';
+    const f = nsAct('ns-tb-b', 'filter', 'ตัวกรอง', () => { NsPages.open.cases = page.dataset.nsF !== '1'; nsCasesTools(); }, 'f');
+    f.setAttribute('aria-expanded', String(open));
+    f.dataset.on = n ? '1' : '0';
+    if (n) f.append(nsEl('span', 'ns-fn', String(n)));
+    const kids = [f];
+    const admin = !!(Cases.me && Cases.me.isAdmin);
+    const picked = Shell.caseSel ? Shell.caseSel.size : 0;
+    const sel = admin && (NsPages.caseSel || picked > 0);
+    page.dataset.nsSel = sel ? '1' : '0';
+    if (admin) {
+      const s = nsAct('ns-tb-b', 'list', sel ? 'ยกเลิกเลือก' : 'เลือกหลายคดี', () => {
+        NsPages.caseSel = !sel;
+        if (sel && Shell.caseSel) Shell.caseSel.clear();
+        renderCasesTable();
+      }, 's');
+      s.setAttribute('aria-pressed', String(sel));
+      kids.push(s);
+    }
+    nsSwap(box, kids);
+  }
+
+  function nsCasesDress() {
+    const page = document.getElementById('casesPage');
+    const row = page && page.querySelector('.search-row');
+    if (!row) return;
+    const sheet = row.parentNode;
+    if (!document.getElementById('nsCasesTools')) {
+      const box = nsOnly(nsEl('div', 'ns-tb'));
+      box.id = 'nsCasesTools';
+      sheet.append(box);
+      sheet.dataset.nsBar = '1';
+      const sub = nsOnly(nsEl('div', 'ns-sub-t'));
+      sub.id = 'nsCasesSub';
+      document.getElementById('casesSub').after(sub);
+    }
+    const cat = Shell.caseCat || '';
+    page.dataset.nsCat = cat || 'all';
+    const rows = (Cases.list || []).filter(c => !cat || caseCat(c) === cat);
+    const wait = cat === 'nominee' ? (Cases.companies || []).filter(co => !co.caseId).length : 0;
+    document.getElementById('nsCasesSub').textContent = rows.length + ' คดี · ดำเนินการ ' + rows.filter(c => c.status === 'ดำเนินการ').length + (wait ? ' · ' + wait + ' นิติบุคคลรอเปิดคดี' : '');
+    page.querySelectorAll('#caseList .ns-fb').forEach(n => n.remove());      // หน้านี้ใช้ปุ่มตัวกรองปุ่มเดียวที่แถวค้นหา
+    page.querySelectorAll('#caseList tbody tr').forEach(nsCaseIdUnder);
+    page.querySelectorAll('.case-cat').forEach(s => nsTuck(s.querySelector('.case-cat-hint'), s.querySelector('.case-cat-title'), true));
+    nsCasesTools();
+  }
+
+  /* ================= ในคดี ================= */
+  function nsCaseReady() {
+    const d = typeof Cases !== 'undefined' ? Cases.detail : null;
+    return !!(d && d.caseData && d.caseData.caseId === AppNav.caseId);
+  }
+
+  // s = { view, bait } → แท็บที่ต้องเลือก + แท็บ/หน้าเอกสารที่เปิดได้ตามสิทธิ์ (หน้าเดิมทุกหน้าต้องอยู่ในแท็บใดแท็บหนึ่ง)
+  function nsCaseNav(s) {
+    const v = s.view || 'overview';
+    const bait = s.bait !== false;
+    const on = v === 'overview' ? 'over' : v === 'letters' || v === 'report' || v === 'docs' ? 'docs' : v === 'field' ? 'field' : 'steps';
+    const tabs = [{ k: 'over', t: 'ภาพรวม' }, { k: 'steps', t: 'ขั้นตอน' }, { k: 'docs', t: 'เอกสาร' }];
+    if (bait) tabs.push({ k: 'field', t: 'ภาคสนาม' });
+    const docs = [{ k: 'docs', t: 'ไฟล์คดี' }];
+    if (bait) docs.push({ k: 'letters', t: 'หนังสือขอข้อมูล' });
+    docs.push({ k: 'report', t: 'รายงาน' });
+    return { on: on, tabs: tabs, docs: docs };
+  }
+
+  // ขั้นที่กำลังทำ = ขั้นแรกที่มีงานและยังไม่เสร็จ
+  function nsCaseNow() {
+    return caseStages().find(s => { const st = stageStats(s.code); return st.total && st.state !== 'done'; }) || null;
+  }
+
+  function nsCaseGo(k) {
+    if (k === 'over') return goCase('overview');
+    if (k === 'field') return goCase('field');
+    if (k === 'docs') {
+      const docs = nsCaseNav({ view: 'docs', bait: Cases.detail.canSeeBait !== false }).docs;
+      return goCase(docs.some(d => d.k === NsPages.docView) ? NsPages.docView : 'docs');
+    }
+    const codes = caseStages().map(s => s.code);
+    const now = nsCaseNow();
+    const code = codes.indexOf(Cases.recentStage) !== -1 ? Cases.recentStage : now ? now.code : codes[0] || '';
+    const o = { stage: code };
+    if (Cases.stage === code && Cases.stageTask) o.task = Cases.stageTask;      // กลับมาที่งานเดิมที่ทำค้างไว้
+    goCase('stage', o);
+  }
+
+  // งานถัดไป / สถานะที่ต้องบอกผู้ใช้ → { title, label, icon, run } (ไม่มี run = ไม่มีปุ่มหลัก)
+  function nsCaseNext(d) {
+    const c = d.caseData;
+    const p = d.progress;
+    const report = { label: 'ออกรายงาน', icon: 'report', run: () => goCase('report') };
+    if (c.status === 'ปิดคดี') return Object.assign({ title: 'ปิดคดีแล้ว' }, report);
+    const t = p && p.next ? d.tasks.find(x => x.taskId === p.next.taskId) : null;
+    if (t) return { title: 'ถัดไป: ' + t.taskName, label: 'ทำต่อ', icon: 'play', run: () => openCaseTask(t) };
+    if (!p || !p.total) return c.isMember ? { title: 'ยังไม่มีงานในคดีนี้', label: 'เพิ่มงาน', icon: 'plus', run: () => openTaskForm() } : { title: 'ยังไม่มีงานในคดีนี้' };
+    if (p.done >= p.total) return Object.assign({ title: 'ครบทุกงานแล้ว' }, report);
+    return { title: 'งานที่เหลือรอขั้นก่อนหน้า', label: 'ดูขั้นตอน', icon: 'list', run: () => nsCaseGo('steps') };
+  }
+
+  // งานที่ทำต่อได้ เรียงเกินกำหนด → ใกล้กำหนด → ตามวันครบกำหนด
+  function nsCaseTodo(tasks, limit) {
+    const rank = t => (URGENCY_RANK[t.urgency] === undefined ? 3 : URGENCY_RANK[t.urgency]);
+    return (tasks || []).filter(t => t.isPending && t.status !== 'รอขั้นก่อนหน้า' && t.urgency !== 'blocked')
+      .sort((a, b) => rank(a) - rank(b) || String(a.dueDate || '9999').localeCompare(String(b.dueDate || '9999')))
+      .slice(0, limit);
+  }
+
+  // เส้นขั้นตอน 8 ขั้น — เลือกขั้น = เปิดหน้าขั้นนั้น · สถานะบอกทั้งสีและตัวเลข/คำ
+  function nsStepsNode(selected) {
+    const box = nsEl('div', 'ns-steps');
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-label', 'ขั้นตอนการทำคดี');
+    const now = nsCaseNow();
+    const add = (code, n, label) => {
+      const st = stageStats(code);
+      const b = nsBtn('ns-step' + (selected === code ? ' is-on' : ''), () => goCase('stage', { stage: code }));
+      b.dataset.nk = 'step:' + code;
+      b.dataset.st = st.state;
+      if (now && now.code === code) b.dataset.now = '1';
+      if (selected === code) b.setAttribute('aria-current', 'step');
+      const dot = nsEl('span', 'n', st.state === 'done' ? '' : n);
+      if (st.state === 'done') dot.append(nsIcon('check', 'sm'));
+      const meta = nsEl('span', 'c', st.overdue ? 'เกิน ' + st.overdue : st.total ? st.done + '/' + st.total : 'ไม่มีงาน');
+      if (st.overdue) meta.dataset.over = '1';
+      b.append(dot, nsEl('span', 'l', label), meta);
+      b.title = label + ' — ' + STATE_META[st.state].label + (st.total ? ' ' + st.done + '/' + st.total : '') + (st.overdue ? ' · เกินกำหนด ' + st.overdue : '');
+      box.append(b);
+    };
+    caseStages().forEach((s, i) => add(s.code, String(i + 1), (STAGE_INFO[s.code] || {}).short || s.name));
+    if (otherTasks().length) add('', '…', 'งานอื่นๆ');
+    return box;
+  }
+
+  // จอแคบ: เลื่อนเส้นขั้นตอนให้ขั้นที่เลือก/กำลังทำอยู่กลางแถว
+  function nsStepsShow(box) {
+    const on = box && (box.querySelector('.is-on') || box.querySelector('[data-now="1"]'));
+    nsCenterIn(box, on);
+  }
+
+  // กล่องของภาพรวมคดี (สร้างครั้งเดียว): การ์ดถัดไป · เส้นขั้นตอน · ต้องทำต่อ · ข้อมูลคดี
+  function nsCaseBoxes() {
+    const page = document.getElementById('caseDetailPage');
+    if (!page) return null;
+    const get = (id, cls, place) => {
+      let n = document.getElementById(id);
+      if (!n) { n = nsOnly(nsEl('section', cls)); n.id = id; place(n); }
+      return n;
+    };
+    const pane = page.querySelector('.case-pane[data-pane="overview"]');
+    const kpis = document.getElementById('ovKpis');
+    const old = document.getElementById('caseHeader');
+    const boxes = {
+      head: get('nsCaseHead', 'ns-chd', n => page.prepend(n)),
+      hero: get('nsHero', 'ns-chero', n => pane.insertBefore(n, old)),
+      steps: get('nsOvSteps', 'ns-cc', n => pane.insertBefore(n, old)),
+      todo: get('nsTodo', 'ns-cc', n => pane.insertBefore(n, old)),
+      info: get('nsCaseInfo', 'ns-cc', n => kpis.after(n))
+    };
+    const map = document.getElementById('questMap').closest('section');
+    if (!map.dataset.nsFoldBox) {
+      map.dataset.nsFoldBox = '1';
+      map.firstElementChild.append(nsFold(map, 'questMap', ['แสดง', 'ซ่อน'], false));
+    }
+    return boxes;
+  }
+
+  function nsCaseHeadDraw() {
+    const boxes = nsCaseBoxes();
+    if (!boxes) return;
+    if (!nsCaseReady()) {
+      Object.keys(boxes).forEach(k => { boxes[k].hidden = k !== 'head'; boxes[k].replaceChildren(); });
+      boxes.head.append(nsEl('p', 'ns-wait', 'กำลังโหลดข้อมูลคดี…'));
+      return;
+    }
+    Object.keys(boxes).forEach(k => { boxes[k].hidden = false; });
+    const d = Cases.detail;
+    const c = d.caseData;
+    const nav = nsCaseNav({ view: caseView(), bait: d.canSeeBait !== false });
+    const main = nav.on === 'over' || nav.on === 'steps';
+    if (nav.on === 'docs') NsPages.docView = caseView();
+    const next = nsCaseNext(d);
+    const stages = caseStages();
+    const catKey = caseCat(c);
+    const cat = ((NsShell.NAV.find(m => m.k === 'cases').sub || []).find(s => s.k === catKey) || {}).t || '';
+    const at = stages.findIndex(s => s.code === Cases.stage);
+
+    // หัวคดี: ชื่อ · หมวด/เลขคดี (หรือขั้นที่เปิด) · สถานะ · ปุ่ม
+    boxes.head.dataset.on = nav.on;
+    const top = nsEl('div', 'ns-chd-t');
+    const name = nsEl('div', 'ns-g');
+    const sub = nsEl('div', 's');
+    sub.append(nsEl('span', '', nav.on === 'steps' && at >= 0 ? 'ขั้น ' + (at + 1) + ' จาก ' + stages.length + ' · ' + ((STAGE_INFO[Cases.stage] || {}).short || stages[at].name) : [cat, c.caseId].filter(Boolean).join(' · ')),
+      caseStatusBadge(c.status));
+    name.append(nsEl('h1', '', c.caseName), sub);
+    const acts = nsEl('div', 'ns-acts');
+    if (nav.on === 'over' && c.canEdit) acts.append(nsAct('ns-btn2', 'edit', 'แก้ไข', () => openCaseForm(c)));
+    if (main && c.isMember && next.label !== 'เพิ่มงาน') acts.append(nsAct('ns-btn2', 'plus', 'เพิ่มงาน', () => openTaskForm(nav.on === 'steps' && Cases.stage ? { stageCode: Cases.stage } : undefined)));
+    if (main && next.run) acts.append(nsAct('ns-pri-yl', next.icon, next.label, next.run, 'next'));
+    top.append(name, acts);
+    const kids = [top, nsTabsNode(nav.tabs, nav.on, nsCaseGo)];
+    if (nav.on === 'docs') {
+      const seg = nsEl('div', 'ns-seg');
+      seg.setAttribute('role', 'group');
+      seg.setAttribute('aria-label', 'เอกสารของคดี');
+      nav.docs.forEach(x => {
+        const on = caseView() === x.k;
+        const b = nsBtn(on ? 'is-on' : '', () => goCase(x.k));
+        b.dataset.nk = 'doc:' + x.k;
+        b.textContent = x.t;
+        b.setAttribute('aria-pressed', String(on));
+        seg.append(b);
+      });
+      kids.push(seg);
+    }
+    let line = null;
+    if (nav.on === 'steps') {
+      line = nsStepsNode(Cases.stage || '');
+      const card = nsEl('div', 'ns-cc');
+      card.append(line);
+      kids.push(card);
+    }
+    nsSwap(boxes.head, kids);
+
+    if (nav.on === 'over') {
+      nsCaseHero(boxes.hero, d, next, stages);
+      line = nsStepsNode(null);
+      nsSwap(boxes.steps, [nsEl('h2', 'ns-ct', 'ขั้นตอน'), line]);
+      nsCaseTodoDraw(boxes.todo, d);
+      nsCaseInfoDraw(boxes.info, c);
+    } else ['hero', 'steps', 'todo', 'info'].forEach(k => boxes[k].replaceChildren());
+    nsStepsShow(line);
+  }
+
+  function nsCaseHero(box, d, next, stages) {
+    const c = d.caseData;
+    const p = d.progress || { percent: 0, done: 0, total: 0 };
+    const now = nsCaseNow();
+    const tags = nsEl('div', 'ns-tags');
+    const tag = t => { if (t) tags.append(nsEl('span', '', t)); };
+    tag(now ? 'ขั้น ' + (stages.indexOf(now) + 1) + ' จาก ' + stages.length : '');
+    tag(c.deadline ? 'กำหนด ' + formatThaiDate(c.deadline) + (c.status === 'ปิดคดี' ? '' : ' · ' + deadlineText(c)) : '');
+    const left = Math.max(0, p.total - p.done);
+    const late = d.tasks.filter(t => t.isPending && t.urgency === 'overdue').length;
+    const bar = nsEl('div', 'ns-cbar');
+    const fill = nsEl('i');
+    fill.style.width = p.percent + '%';
+    bar.append(fill);
+    const foot = nsEl('div', 'ns-cprog');
+    foot.append(bar, nsEl('b', '', p.percent + '%'));
+    box.replaceChildren(tags, nsEl('h2', '', next.title), nsEl('p', '', p.total ? 'เสร็จ ' + p.done + '/' + p.total + ' งาน' + (left ? ' · เหลือ ' + left : '') + (late ? ' · เกินกำหนด ' + late : '') : 'เพิ่มงานแรกเพื่อเริ่มทำคดี'), foot);
+  }
+
+  function nsCaseTodoDraw(box, d) {
+    const list = nsCaseTodo(d.tasks, 4);
+    const kids = [nsEl('h2', 'ns-ct', 'ต้องทำต่อ')];
+    if (!list.length) kids.push(nsEl('p', 'ns-none', 'ไม่มีงานค้าง'));
+    list.forEach(t => {
+      const late = t.urgency === 'overdue';
+      const row = nsBtn('ns-li', () => openCaseTask(t));
+      row.dataset.nk = 'todo:' + t.taskId;
+      const ic = nsEl('span', 'ns-lic');
+      ic.dataset.tone = late ? 'bad' : t.urgency === 'dueSoon' ? 'warn' : 'inf';
+      ic.append(nsIcon(late ? 'alert' : 'clock'));
+      const text = nsEl('span', 'ns-g');
+      text.append(nsEl('b', '', t.taskName), nsEl('small', '', t.dueDate ? deadlineText(t) : stageLabel(t.stageCode)));
+      row.append(ic, text, nsIcon('chevr', 'sm'));
+      kids.push(row);
+    });
+    nsSwap(box, kids);
+  }
+
+  // ข้อมูลคดีทุกช่องของหัวคดีเดิม (ที่อยู่เว็บแสดงเป็นข้อความ ไม่เป็นลิงก์ — เว็บของกลาง)
+  function nsCaseInfoDraw(box, c) {
+    const grid = nsEl('dl', 'ns-tiles');
+    const add = (label, value, wide) => {
+      if (!value) return;
+      const t = nsEl('div', wide ? 'is-wide' : '');
+      t.append(nsEl('dt', '', label), nsEl('dd', '', value));
+      grid.append(t);
+    };
+    add('หัวหน้าคดี', c.leadName || 'ยังไม่มอบหมาย');
+    add('ทีม', (c.teamNames || []).join(', '));
+    add('กอง', c.unitName);
+    add('ความยาก', c.difficulty ? c.difficulty + '/5' : '');
+    add('วันเริ่ม', c.startDate ? formatThaiDate(c.startDate) : '');
+    add('ประเภท', c.caseType);
+    add('ที่มา', [c.source, c.sourceDetail].filter(Boolean).join(' — '), true);
+    add('เว็บไซต์', String(c.websiteUrls || '').split('\n').filter(Boolean).join('  ·  '), true);
+    add('หมายเหตุ', c.note, true);
+    box.replaceChildren(nsEl('h2', 'ns-ct', 'ข้อมูลคดี'), grid);
+  }
+
+  function nsStageDress() {
+    const head = document.getElementById('stageHead');
+    if (head) nsTuck(head.querySelector('.page-sub'), head.querySelector('.page-title'));
+  }
+
+  /* ================= นอมินี ================= */
+  function nsCoNav(mode) {
+    return {
+      on: mode === 'stages' || mode === 'docs' || mode === 'requests' ? mode : 'map',
+      tabs: [{ k: 'map', t: 'ภาพรวม' }, { k: 'stages', t: 'ขั้นตอน' }, { k: 'requests', t: 'ขอข้อมูล' }, { k: 'docs', t: 'เอกสาร' }]
+    };
+  }
+
+  // ร่างหนังสือที่ยังไม่บันทึก: ถามก่อนออกทุกทาง (แท็บ · เส้นทาง · ปุ่มย้อนกลับ · เมนู)
+  function nsCoDraft() {
+    return typeof Co !== 'undefined' && AppNav.page === 'company' && Co.mode === 'docs' && !!Co.draftDirty;
+  }
+
+  async function nsCoLeaveOk() {
+    if (!nsCoDraft()) return true;
+    const r = await Swal.fire({ icon: 'question', title: 'ยังไม่ได้บันทึกร่าง', text: 'ออกจากหน้านี้โดยไม่บันทึกร่าง?', showCancelButton: true, confirmButtonText: 'ออกโดยไม่บันทึก', cancelButtonText: 'อยู่ต่อ' });
+    if (!r.isConfirmed) return false;
+    Co.draftDirty = false;
+    Co.draftWork = null;
+    return true;
+  }
+
+  async function nsCoGo(k) {
+    const cur = nsCoNav(Co.mode).on;
+    if (k === cur) return;
+    if (!await nsCoLeaveOk()) return;
+    if (k === 'map') return cmBackToMap();
+    if (k === 'stages') return cmOpenTopic((Co.view && Co.view.topic) || '1.1');
+    if (k === 'requests') return crqOpen('');
+    return cmdOpenDocs();
+  }
+
+  function nsCompanyDress() {
+    const page = document.getElementById('companyPage');
+    const head = page && page.querySelector('.page-head');
+    if (!head) return;
+    let box = document.getElementById('nsCoNav');
+    if (!box) { box = nsOnly(nsEl('div')); box.id = 'nsCoNav'; head.after(box); }
+    const tabs = nsPageTabs();
+    nsSwap(box, tabs ? [nsTabsNode(tabs.tabs, tabs.on, tabs.go)] : []);
+  }
+
+  // หน้ารายการบริษัท: ปุ่มที่นาน ๆ ใช้ที (แม่แบบ นำเข้า AI ตัวอย่าง BDEX น้ำหนัก) พับไว้หลังปุ่ม "เครื่องมือ"
+  function nsCompaniesDress() {
+    const row = Array.from(document.querySelectorAll('#coListBody > div')).find(n => n.querySelector('.pill-chip') && n.querySelector(':scope > .btn'));
+    if (!row || row.dataset.nsOpen !== undefined) return;
+    row.querySelectorAll(':scope > .btn:not(.btn-accent)').forEach(b => { b.dataset.nsTool = '1'; });
+    row.firstElementChild.after(nsFold(row, 'coTools', ['เครื่องมือ', 'ซ่อนเครื่องมือ'], !(Co.list || []).length));
+  }
+
+  /* ================= ตกแต่งหน้าที่เปิดอยู่ (เรียกท้าย nsRenderAll ทุกครั้งที่วาดเมนู) ================= */
+  function nsDress() {
+    const page = document.querySelector('.app-page[data-page="' + AppNav.page + '"]');
+    if (!page) return;
+    page.querySelectorAll('.dt').forEach(dt => nsTableDress(dt.parentNode, NsPages.tables.get(dt.parentNode)));
+    if (AppNav.page === 'cases') nsCasesDress();
+    if (AppNav.page === 'caseDetail') { nsCaseHeadDraw(); nsStageDress(); }
+    if (AppNav.page === 'companies') nsCompaniesDress();
+    if (AppNav.page === 'company') nsCompanyDress();
+    NsPages.hints.forEach(nsTuckLate);
+  }
+
+  function nsBuildPages() {
+    const box = nsEl('div');
+    box.id = 'nsTipBox';
+    box.hidden = true;
+    box.setAttribute('role', 'status');
+    document.getElementById('appContainer').append(box);
+    NsShell.nodes.push(box);
+    document.addEventListener('click', event => {
+      const t = event.target;
+      if (!box.hidden && !(t && t.closest && t.closest('.ns-i, #nsTipBox'))) nsTip(null);
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || box.hidden) return;
+      const from = NsPages.tipFrom;
+      nsTip(null);
+      if (from) from.focus({ preventScroll: true });
+    });
+    window.addEventListener('scroll', () => { if (!box.hidden) nsTip(null); }, { passive: true });
+
+    // คำอธิบายใต้ชื่อหน้า (ข้อความคงที่) — ที่เปลี่ยนตามข้อมูลให้เห็นตามเดิม
+    const live = ['lastUpdated', 'coSub', 'formEditSub'];
+    document.querySelectorAll('.app-page > .page-head .page-sub').forEach(s => {
+      if (live.indexOf(s.id) === -1) nsTuck(s, s.parentNode.querySelector('.page-title'));
+    });
+    // คำอธิบายย่อยในหน้างาน / ผู้ใช้ / ในคดี → ติดหัวข้อของกล่องนั้น
+    document.querySelectorAll('#dashboardBody section, #usersPage section, #caseDetailPage .case-pane section, #caseDetailPage .case-pane[data-pane="docs"]').forEach(sec => {
+      const h = sec.querySelector('h2, h5');
+      if (!h) return;
+      sec.querySelectorAll('small.text-secondary, p.text-secondary').forEach(n => { if (n.closest('section') === sec) nsTuck(n, h, h.id !== 'taskListTitle'); });
+    });
+  }
+
+  // เฝ้าหน้าที่วาดเนื้อหาหลังโหลดข้อมูล (รวบเป็นครั้งเดียวต่อรอบวาด)
+  function nsWatchHints() {
+    if (typeof MutationObserver === 'undefined') return;
+    NsPages.hints.forEach(rule => {
+      const page = document.getElementById(rule[0]);
+      let timer = 0;
+      if (page) new MutationObserver(() => {
+        if (timer || !nsOn()) return;
+        timer = setTimeout(() => { timer = 0; nsSafe('คำอธิบาย', () => nsTuckLate(rule)); }, 60);
+      }).observe(page, { childList: true, subtree: true });
+    });
+  }
+
+  /* ================= ห่อฟังก์ชันวาดของเดิม ================= */
+  function nsInstallPages() {
+    const nsOld_dataTable = dataTable;
+    dataTable = function(host, cfg) {
+      const r = nsOld_dataTable.apply(this, arguments);
+      NsPages.tables.set(host, cfg);
+      if (nsOn()) nsSafe('ตาราง', () => nsTableDress(host, cfg));
+      return r;
+    };
+    const after = (name, fn) => function() {
+      const r = name.apply(this, arguments);
+      if (nsOn()) nsSafe('หน้าเดิม', fn);
+      return r;
+    };
+    renderCasesTable = after(renderCasesTable, () => nsCasesDress());
+    renderStageHead = after(renderStageHead, () => nsStageDress());
+    renderCompaniesPage = after(renderCompaniesPage, () => nsCompaniesDress());
+    renderCompanyPage = after(renderCompanyPage, () => nsRender());
+    const nsOld_backToCompanies = backToCompanies;
+    backToCompanies = async function() { if (!nsOn() || await nsCoLeaveOk()) return nsOld_backToCompanies(); };
+  }
+
+  (function() {
+    if (!NsShell.ready) return;
+    try {
+      nsBuildPages();
+      nsInstallPages();
+      nsWatchHints();
+      nsApplyMode();
+    } catch (error) { nsFail('ผิวหน้าเดิม', error); }
+  })();
+</script>

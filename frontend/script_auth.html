@@ -59,7 +59,23 @@
     rgStart();   // รอบ 78 เฟส 3: 3 ขั้น (script_people)
   }
 
+  // ข้อมูลของคนเดิมที่ค้างในหน้า: ล้างเมื่อออกจากระบบ หรือเมื่อคนอื่นเข้าสู่ระบบต่อ (เช่น เซสชันหมดอายุ)
+  let lastUserId = '';
+  function clearUserState() {
+    lastUserId = '';
+    try { sessionStorage.removeItem('ccib1_bait_draft'); } catch (e) {}
+    resetDashboard();
+    resetCases();
+    ppReset();
+    ntStop();
+    asStop();
+    hbReset();
+    myfReset();
+    hrReset();
+  }
   function showApp() {
+    if (lastUserId && lastUserId !== currentUser.userId) clearUserState();
+    lastUserId = currentUser.userId;
     showSection(null);
     document.getElementById('currentUserName').textContent = currentUser.callName || currentUser.displayName;
     document.getElementById('currentUserRole').textContent = currentUser.isAdmin
@@ -217,14 +233,8 @@
     const token = AppSession.token();
     AppSession.clear();
     currentUser = null;
-    try { sessionStorage.removeItem('ccib1_bait_draft'); } catch (e) {}
     pendingCurrentPassword = '';
-    resetDashboard();
-    resetCases();
-    ppReset();
-    ntStop();
-    myfReset();
-    hrReset();
+    clearUserState();
     if (token) callServer('apiLogout', token).catch(() => { /* ออกจากระบบในเครื่องแล้ว */ }); // รอบ 71: ใช้ได้ทั้งบน GAS และ GitHub Pages
     showLogin();
   }

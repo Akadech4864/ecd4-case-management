@@ -1,0 +1,122 @@
+<style>
+  /* =====================================================================
+     รอบ 78 เฟส 6 — ผู้ช่วย (.as-) · คู่มือ (.hb-) · ใช้เฉพาะหน้าตาใหม่ · โหลดหลัง bucket_css
+     ===================================================================== */
+  html[data-shell="new"] #nsTop .ns-ask { display: flex; align-items: center; gap: 7px; height: 40px; padding: 0 16px 0 12px; border-radius: 999px; flex: none; background: var(--ns-pri-soft); color: var(--ns-ink); font-size: 0.875rem; font-weight: 600; }
+  html[data-shell="new"] #nsTop .ns-ask:hover, html[data-shell="new"] #nsTop .ns-ask[aria-expanded="true"] { background: var(--ns-pri); color: var(--ns-pri-ink); }
+  html[data-shell="new"] .db-fab { display: none; }
+
+  html[data-shell="new"] #asPanel { position: fixed; z-index: 1031; top: 0; right: 0; bottom: 0; width: 400px; max-width: 100vw; display: flex; flex-direction: column; background: var(--ns-surface); color: var(--ns-ink); border-left: 1px solid var(--ns-line); box-shadow: -12px 0 32px rgba(6, 18, 40, .10); font: 400 0.875rem/1.55 var(--ns-font); }
+  html[data-shell="new"] #asPanel [hidden], html[data-shell="new"] #asPanel[hidden] { display: none; }
+  :where(html[data-shell="new"] #asPanel) :where(button) { font: inherit; color: inherit; border: 0; background: none; }
+  html[data-shell="new"] #asPanel :where(button):focus-visible { outline: 2px solid var(--ns-link); outline-offset: 2px; }
+  html[data-shell="new"] .as-h { display: flex; align-items: center; gap: 10px; min-height: 64px; padding: 0 12px 0 18px; border-bottom: 1px solid var(--ns-line); flex: none; }
+  html[data-shell="new"] .as-h > .ns-ic { color: var(--ns-link); flex: none; }
+  html[data-shell="new"] .as-h .ns-grow { flex: 1; }
+  html[data-shell="new"] #asPanel .as-x { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: var(--ns-ink2); }
+  html[data-shell="new"] #asPanel .as-x:hover { background: var(--ns-tile); }
+  html[data-shell="new"] .as-ask, html[data-shell="new"] .as-doc { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  html[data-shell="new"] .as-at { display: flex; align-items: center; gap: 6px; padding: 10px 18px 0; font-size: 0.8125rem; color: var(--ns-ink3); flex: none; }
+  html[data-shell="new"] .as-at span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  html[data-shell="new"] .as-log { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 18px; display: flex; flex-direction: column; gap: 14px; }
+  html[data-shell="new"] .as-q { align-self: flex-end; max-width: 86%; padding: 9px 14px; border-radius: 18px 18px 5px 18px; background: var(--ns-pri); color: var(--ns-pri-ink); white-space: pre-line; overflow-wrap: anywhere; }
+  html[data-shell="new"] .as-a { display: flex; flex-direction: column; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+  html[data-shell="new"] .as-a p, html[data-shell="new"] .as-a ul { margin: 0; }
+  html[data-shell="new"] .as-a ul { padding-left: 1.2em; }
+  html[data-shell="new"] .as-a li + li { margin-top: 3px; }
+  html[data-shell="new"] .as-a b { font-weight: 600; }
+  html[data-shell="new"] .as-a.is-bad { align-items: flex-start; padding: 12px 14px; border-radius: 14px; background: var(--ns-bad-bg, var(--ns-tile)); }
+  html[data-shell="new"] .as-note { color: var(--ns-ink3); font-size: 0.8125rem; }
+  html[data-shell="new"] #asPanel .as-lk { display: inline; padding: 0; color: var(--ns-link); font-weight: 500; text-align: left; text-decoration: underline; text-underline-offset: 3px; }
+  html[data-shell="new"] .as-gos, html[data-shell="new"] .as-srcs { display: flex; flex-wrap: wrap; gap: 6px; }
+  html[data-shell="new"] #asPanel .as-src { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; max-width: 100%; padding: 0 10px; border-radius: 8px; background: var(--ns-inf-bg); color: var(--ns-inf); font-size: 0.8125rem; }
+  html[data-shell="new"] .as-src span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  html[data-shell="new"] #asTabs { width: auto; }
+  html[data-shell="new"] .as-act { display: flex; gap: 4px; margin-left: -8px; }
+  html[data-shell="new"] #asPanel .as-act button { min-height: 32px; padding: 0 8px; border-radius: 8px; font-size: 0.8125rem; color: var(--ns-ink3); }
+  html[data-shell="new"] #asPanel .as-act button:hover { background: var(--ns-tile); color: var(--ns-ink); }
+  html[data-shell="new"] .as-tb { overflow-x: auto; }
+  html[data-shell="new"] .as-tb table { border-collapse: collapse; min-width: 100%; font-size: 0.8125rem; }
+  html[data-shell="new"] .as-tb th, html[data-shell="new"] .as-tb td { padding: 7px 10px 7px 0; border-bottom: 1px solid var(--ns-line); text-align: left; vertical-align: top; min-width: 64px; }
+  html[data-shell="new"] .as-tb th { color: var(--ns-ink3); font-weight: 500; }
+  html[data-shell="new"] .as-wait { display: flex; align-items: center; gap: 5px; color: var(--ns-ink3); font-size: 0.8125rem; }
+  html[data-shell="new"] .as-wait i { width: 7px; height: 7px; border-radius: 50%; background: var(--ns-link); animation: asDot 1.2s infinite ease-in-out; }
+  html[data-shell="new"] .as-wait i:nth-child(2) { animation-delay: .15s; }
+  html[data-shell="new"] .as-wait i:nth-child(3) { animation-delay: .3s; }
+  html[data-shell="new"] .as-wait span { margin-left: 5px; }
+  @keyframes asDot { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { html[data-shell="new"] .as-wait i { animation: none; } }
+
+  html[data-shell="new"] .as-card { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border: 1px solid var(--ns-line2); border-radius: 16px; }
+  html[data-shell="new"] .as-card h3 { margin: 0; font-size: 0.9375rem; font-weight: 600; }
+  html[data-shell="new"] .as-card small { color: var(--ns-ink3); font-size: 0.8125rem; }
+  html[data-shell="new"] .as-card > .ns-btn { align-self: flex-start; }
+  html[data-shell="new"] .as-p { padding-bottom: 10px; border-bottom: 1px solid var(--ns-line); }
+  html[data-shell="new"] .as-p > small, html[data-shell="new"] .as-ch, html[data-shell="new"] .as-r { margin-left: 30px; }
+  html[data-shell="new"] .as-p > small { display: block; }
+  html[data-shell="new"] .as-ch { display: flex; flex-wrap: wrap; gap: 3px 7px; margin-top: 4px; }
+  html[data-shell="new"] .as-ch span { color: var(--ns-ink2); }
+  html[data-shell="new"] .as-ch s { color: var(--ns-ink3); }
+  html[data-shell="new"] .as-ch ins { text-decoration: none; padding: 0 7px; border-radius: 6px; background: var(--ns-ok-bg); color: var(--ns-ok); font-weight: 500; white-space: pre-line; min-width: 0; }
+  html[data-shell="new"] .as-r { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 0.8125rem; color: var(--ns-bad); }
+  html[data-shell="new"] .is-ok .as-r { color: var(--ns-ok); }
+  html[data-shell="new"] .as-f { display: flex; align-items: center; gap: 8px; }
+  html[data-shell="new"] .as-f small { flex: 1; }
+
+  html[data-shell="new"] #asPanel .as-sug { margin: 0; padding: 0 18px 10px; flex: none; }
+  html[data-shell="new"] .as-sug:empty, html[data-shell="new"] .as-files:empty { display: none; }
+  html[data-shell="new"] .as-files { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 18px 8px; }
+  html[data-shell="new"] .as-file { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding-left: 10px; border-radius: 10px; background: var(--ns-tile); font-size: 0.8125rem; }
+  html[data-shell="new"] .as-file.is-bad { color: var(--ns-bad); }
+  html[data-shell="new"] .as-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  html[data-shell="new"] #asPanel .as-file button { width: 32px; height: 32px; flex: none; }
+  html[data-shell="new"] .as-form { display: flex; align-items: flex-end; gap: 4px; margin: 0 14px 14px; padding: 5px; border: 1px solid var(--ns-line2); border-radius: 24px; background: var(--ns-surface); flex: none; }
+  html[data-shell="new"] .as-form:focus-within { border-color: var(--ns-link); }
+  html[data-shell="new"] #asInput { flex: 1; min-width: 0; min-height: 40px; max-height: 140px; padding: 9px 4px; border: 0; outline: 0; resize: none; background: none; color: var(--ns-ink); font: 400 0.9375rem/1.45 var(--ns-font); }
+  html[data-shell="new"] #asInput::placeholder { color: var(--ns-ink3); opacity: 1; }
+  html[data-shell="new"] #asPanel .as-ib, html[data-shell="new"] #asPanel .as-send { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; flex: none; color: var(--ns-ink2); }
+  html[data-shell="new"] #asPanel .as-ib:hover { background: var(--ns-tile); }
+  html[data-shell="new"] #asPanel .as-ib.rb-mic-on { background: var(--ns-bad); color: #FFFFFF; }
+  html[data-shell="new"] #asPanel .as-send { background: var(--ns-pri); color: var(--ns-pri-ink); }
+  html[data-shell="new"] #asPanel .as-send:disabled { opacity: .45; }
+
+  /* ผู้ช่วยทำเอกสารเดิมในแผงนี้ */
+  html[data-shell="new"] .as-doc .db-panel { position: static; width: 100%; height: auto; max-height: none; flex: 1; min-height: 0; border: 0; border-radius: 0; box-shadow: none; background: none; }
+  html[data-shell="new"] .as-doc .db-head { padding: 8px 12px 8px 18px; }
+  html[data-shell="new"] .as-doc .db-head .btn-close { display: none; }
+
+  /* ---------- คู่มือ ---------- */
+  html[data-shell="new"] .hb { display: flex; flex-direction: column; gap: 14px; }
+  html[data-shell="new"] .hb > .ns-btn { align-self: flex-start; }
+  html[data-shell="new"] .hb .ns-ph { margin-bottom: 0; }
+  html[data-shell="new"] .hb-find { width: 260px; max-width: 100%; min-height: 40px; border-radius: 999px; background: var(--ns-surface); color: var(--ns-ink); border-color: var(--ns-line2); }
+  html[data-shell="new"] .hb-body { display: flex; flex-direction: column; gap: 14px; }
+  html[data-shell="new"] .hb .hb-r { width: 100%; text-align: left; }
+  html[data-shell="new"] .hb .hb-r .t { display: block; white-space: normal; }
+  html[data-shell="new"] .hb .hb-r small { display: block; font-size: 0.8125rem; color: var(--ns-ink3); }
+  html[data-shell="new"] .hb .bk-h > .ns-ic { color: var(--ns-link); flex: none; }
+  html[data-shell="new"] .hb .bk-h b, html[data-shell="new"] .hb .bk-h small { display: block; }
+  html[data-shell="new"] .hb .bk-h small, html[data-shell="new"] .hb-pg { font-size: 0.8125rem; color: var(--ns-ink3); }
+  html[data-shell="new"] .hb-w small { display: block; margin-top: 4px; }
+  html[data-shell="new"] .hb-w .bk-warn { color: var(--ns-warn); font-size: 0.8125rem; }
+  html[data-shell="new"] .hb .bk-bar .ns-btn:disabled { opacity: .5; }
+  html[data-shell="new"] .hb-ex { margin: 10px 0 0; }
+  html[data-shell="new"] .pp-sheet .pp-hint { white-space: pre-line; overflow-wrap: anywhere; }
+  .cmd-issues .cmd-ref { display: block; font-size: 0.8125rem; opacity: .8; }
+
+  @media (min-width: 1440px) { html[data-shell="new"] body.as-on .shell-main { padding-right: 400px; } }
+  @media (max-width: 1199.98px) {
+    html[data-shell="new"] #nsTop .ns-ask { width: 44px; height: 44px; padding: 0; justify-content: center; background: rgba(255, 212, 3, .18); color: #FFD403; }
+    html[data-shell="new"] #nsTop .ns-ask:hover, html[data-shell="new"] #nsTop .ns-ask[aria-expanded="true"] { background: #FFD403; color: #00264D; }
+    html[data-shell="new"] #nsTop .ns-ask span { display: none; }
+    html[data-shell="new"] #asPanel .as-act button, html[data-shell="new"] #asPanel .as-src, html[data-shell="new"] #asPanel .ns-btn { min-height: 44px; }
+    html[data-shell="new"] #asPanel .as-x, html[data-shell="new"] #asPanel .as-ib, html[data-shell="new"] #asPanel .as-send, html[data-shell="new"] #asPanel .as-file button { width: 44px; height: 44px; }
+    html[data-shell="new"] #asInput { font-size: 1rem; min-height: 44px; }
+  }
+  @media (max-width: 767.98px) {
+    html[data-shell="new"] #asPanel { top: auto; left: 0; width: 100%; height: 88vh; height: 88dvh; border-left: 0; border-radius: 22px 22px 0 0; box-shadow: 0 -12px 40px rgba(6, 18, 40, .28); overflow: hidden; }
+    html[data-shell="new"] .as-form { margin-bottom: calc(12px + env(safe-area-inset-bottom)); }
+    html[data-shell="new"] .hb-find { width: 100%; }
+  }
+  @media print { #asPanel { display: none !important; } html[data-shell="new"] body.as-on .shell-main { padding-right: 0; } }
+</style>

@@ -79,6 +79,7 @@
     const result = await callServer(functionName, AppSession.token(), ...args);
     if (result && result.code === 'SESSION') {
       AppSession.clear();
+      if (typeof asStop === 'function') { asStop(); hbReset(); }          // คนถัดไปที่เครื่องนี้ต้องไม่เห็นบทสนทนาเดิม
       showLogin();
       Swal.fire({ icon: 'info', title: 'กรุณาเข้าสู่ระบบใหม่', text: result.message });
     } else if (result && result.code === 'MUST_CHANGE_PASSWORD') {

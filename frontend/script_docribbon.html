@@ -89,7 +89,8 @@
     const S = typeof dsActive === 'function' ? dsActive() : null;
     const setKind = S ? { kind: 'ฉบับ ' + (S.cur + 1) + '/' + S.ids.length + ' · ' + (DOC_KIND[t.kind] || ''), kindIcon: 'fa-layer-group', kindTitle: 'ชุดเอกสาร — กดเพื่อสลับฉบับ',
       kindMenu: () => ['ฉบับในชุด'].concat(S.ids.map((id, i) => [i === S.cur ? 'fa-circle-dot' : 'fa-file-lines', (i + 1) + '. ' + dtFind(id).title + (dsMissing(id, S.docs[id]) ? ' — ขาด ' + dsMissing(id, S.docs[id]) : ' ✓'), () => { if (i !== S.cur) dsOpenDoc(i); }])) } : {};
-    const govdoc = () => cmdGovdocCheck(t.kind === 'letter' ? 'external' : 'internal', t.kind === 'letter' ? dtLetter(T.id, T.data) : dtMemo(T.id, T.data));
+    const govdoc = () => cmdGovdocCheck(t.kind === 'letter' ? 'external' : 'internal', t.kind === 'letter' ? dtLetter(T.id, T.data) : dtMemo(T.id, T.data),
+      { obj: T.data, before: rbHistCheck, after: () => { Conv.tplDirty = true; renderConverter(); tplQueue(); rbHistCheck(); } });
     const fieldsOn = rbGet('rb_fields') !== '0';
     const items = {
       file: convFileTab({ word: tplDownload, pdf: tplPdf, copy: () => docCopy(dtPlainText(T.id, T.data)),
@@ -209,7 +210,7 @@
           { icon: 'fa-signature', label: 'คำลงท้าย', menu: RB_CLOSE_MEMO.map(p => ['fa-signature', p, () => setClose(p)]) }] }
       ],
       facts: [rbUnitGroup((u, part, val) => convApplyUnit(u, part, val), { to: true, sign: true }), rbSetGroup(false)],
-      review: [polRibbonGroup(polMemoAdapter), { label: 'ตรวจเอกสาร', items: [{ icon: 'fa-spell-check', label: 'ตรวจหลักการเขียน', big: true, fn: () => cmdGovdocCheck('internal', d) },
+      review: [polRibbonGroup(polMemoAdapter), { label: 'ตรวจเอกสาร', items: [{ icon: 'fa-spell-check', label: 'ตรวจหลักการเขียน', big: true, fn: () => cmdGovdocCheck('internal', d, { obj: d, before: rbHistCheck, after: () => { renderConverter(); rbHistCheck(); } }) },
         { icon: 'fa-i-cursor', label: 'ไปช่องว่างถัดไป', auto: true, keepFocus: true, disabled: !page, fn: () => rbNextBlank(root()) },
         { icon: 'fa-arrow-down-1-9', label: 'เรียงเลขข้อใหม่', auto: true, keepFocus: true, disabled: !page, fn: () => peRenumberAll(root()) }] },
         { label: 'ผู้บังคับบัญชา', items: [{ icon: 'fa-pen-nib', label: 'เกษียนหนังสือ', big: true, title: 'เกษียนหนังสือต่อให้ผู้บังคับบัญชา (กล่องข้อความบนหนังสือ)', fn: convEndorseGo }] }],
@@ -250,7 +251,7 @@
       facts: [rbUnitGroup((u, part, val) => convApplyUnit(u, part, val), { to: false, sign: true }), rbSetGroup(false),
         { label: 'หัวหนังสือที่จำไว้', items: [{ icon: 'fa-id-card', label: 'ใช้หัวหนังสือที่จำไว้', fn: () => { const h = cmdHead(); Object.assign(L, { no: L.no || h.no, office: h.office, signName: h.signName, signPos: h.signPos, owner: h.owner }); renderConverter(); } },
           { icon: 'fa-bookmark', label: 'จำหัวหนังสือนี้', title: 'จำหัวหนังสือ / ผู้ลงนาม ไว้ใช้ฉบับต่อไป', fn: () => { cmdSaveHead(L); rbToast('success', 'จำหัวหนังสือ / ผู้ลงนามแล้ว'); } }] }],
-      review: [polRibbonGroup(polLetterAdapter), { label: 'ตรวจเอกสาร', items: [{ icon: 'fa-spell-check', label: 'ตรวจหลักการเขียน', big: true, fn: () => cmdGovdocCheck('external', L) },
+      review: [polRibbonGroup(polLetterAdapter), { label: 'ตรวจเอกสาร', items: [{ icon: 'fa-spell-check', label: 'ตรวจหลักการเขียน', big: true, fn: () => cmdGovdocCheck('external', L, { obj: L, before: rbHistCheck, after: () => { renderConverter(); rbHistCheck(); } }) },
         { icon: 'fa-i-cursor', label: 'ไปช่องว่างถัดไป', auto: true, keepFocus: true, fn: () => rbNextBlank(root()) },
         { icon: 'fa-arrow-down-1-9', label: 'เรียงเลขข้อใหม่', auto: true, keepFocus: true, fn: () => peRenumberAll(root()) }] },
         { label: 'ผู้บังคับบัญชา', items: [{ icon: 'fa-pen-nib', label: 'เกษียนหนังสือ', big: true, fn: convEndorseGo }] }],

@@ -44,7 +44,7 @@
         cmdkMark();
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        cmdkRun(CmdK.view[CmdK.on]);
+        cmdkRun((e.ctrlKey || e.metaKey) && CmdK.ask ? CmdK.ask : CmdK.view[CmdK.on]);
       } else if (e.key === 'Escape') {
         e.preventDefault();
         closeCmdK();
@@ -107,7 +107,22 @@
         nodes.push(b);
       });
     });
+    const q0 = document.getElementById('cmdkInput').value.trim();
+    CmdK.ask = null;
     if (!nodes.length) nodes.push(el('div', 'cmdk-empty', 'ไม่พบ "' + q + '" — ลองคำอื่น เช่น เลขคดี ชื่อเว็บ หรือชื่อเมนู'));
+    if (q0 && typeof asAsk === 'function' && nsOn()) {          // หน้าตาใหม่: ถามผู้ช่วยต่อได้เสมอ
+      CmdK.ask = { run: () => asAsk(q0) };
+      const b = el('button', 'cmdk-it');
+      b.type = 'button';
+      b.setAttribute('role', 'option');
+      b.dataset.i = String(CmdK.view.length);
+      const txt = el('span');
+      txt.append(el('span', 't', 'ถามผู้ช่วย: “' + q0 + '”'), el('span', 's', 'ตอบพร้อมพาไปหน้า · Ctrl Enter'));
+      b.append(el('i', 'fas fa-wand-magic-sparkles'), txt);
+      b.addEventListener('click', () => cmdkRun(CmdK.ask));
+      CmdK.view.push(CmdK.ask);
+      nodes.push(b);
+    }
     list.replaceChildren(...nodes);
     cmdkMark();
   }

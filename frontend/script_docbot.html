@@ -90,7 +90,9 @@
   }
   if (window.visualViewport) { window.visualViewport.addEventListener('resize', dbFitKeyboard); window.visualViewport.addEventListener('scroll', dbFitKeyboard); }
   function dbOpen(text) {
+    if (typeof asDoc === 'function' && nsOn()) return asDoc(text);          // หน้าตาใหม่: อยู่ในแผงผู้ช่วย
     const box = dbEnsure();
+    if (box.parentNode !== document.body) document.body.append(box);
     box.hidden = false;
     document.body.classList.add('db-on');
     dbRelayout();
@@ -99,7 +101,7 @@
     setTimeout(() => DB.input.focus(), 30);
     if (text) dbHandle(text);
   }
-  function dbClose() { if (DB.el) DB.el.hidden = true; document.body.classList.remove('db-on'); dbRelayout(); const f = document.querySelector('.db-fab'); if (f) f.focus(); }
+  function dbClose() { if (typeof asOpen === 'function' && nsOn()) return asOpen(false); if (DB.el) DB.el.hidden = true; document.body.classList.remove('db-on'); dbRelayout(); const f = document.querySelector('.db-fab'); if (f) f.focus(); }
 
   function dbScroll() { DB.log.scrollTop = DB.log.scrollHeight; }
   function dbSay(text, cls) {

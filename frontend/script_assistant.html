@@ -1,0 +1,462 @@
+<script>
+  /* =====================================================================
+     รอบ 78 เฟส 6 — ผู้ช่วยทุกหน้า (ปุ่ม "ผู้ช่วย" บนแถบบน · Ctrl K แล้วถาม)
+     แท็บ "ถาม" = apiAssistantAsk: ตอบพร้อมที่มา · พาไปหน้า · เสนอแก้เป็นการ์ดให้กดยืนยัน (apiAssistantDo)
+     แท็บ "ทำเอกสาร" = ผู้ช่วยทำเอกสารเดิม (script_docbot) วางในแผงเดียวกัน
+     คำตอบวาดเป็น node ทั้งหมด ไม่ใช้ HTML จาก AI · บทสนทนาอยู่ในหน้านี้เท่านั้น หายเมื่อออกจากระบบหรือรีเฟรช
+     ===================================================================== */
+  const As = { items: [], src: { items: [], seq: 0, note: '' }, tab: 'ask', busy: false, seq: 0 };
+  const AS_FILES = 5;
+  const AS_VIEW = { overview: 'ภาพรวม', stage: 'ขั้นตอน', persons: 'บุคคล', places: 'สถานที่', accounts: 'บัญชี', letters: 'หนังสือ', docs: 'เอกสาร', report: 'รายงาน', buckets: 'ถังข้อมูล' };
+  const AS_ASK = {
+    caseDetail: ['สรุปคดีนี้', 'คดีนี้ยังขาดอะไร', 'งานไหนค้างอยู่'],
+    company: ['สรุปบริษัทนี้', 'ทำไมเสี่ยง', 'ยังขาดหลักฐานอะไร'],
+    companies: ['บริษัทไหนเสี่ยงสุด', 'บริษัทไหนยังไม่มีหัวหน้าคดี', 'หลักฐานของใครครบแล้ว'],
+    hr: ['วันนี้ใครเข้าเวร', '7 วันนี้มีภารกิจอะไร', 'เวรของฉันวันไหน'],
+    docs: ['หาแบบหมายเรียก', 'หนังสือภายนอกลงท้ายอย่างไร', 'ระเบียบเรื่องชั้นความลับ'],
+    home: ['งานค้างของฉัน', 'คดีไหนใกล้ครบกำหนด', 'วันนี้ใครเข้าเวร']
+  };
+
+  /* ---------- กำลังดูหน้าไหน ---------- */
+  function asCtx() {
+    const page = AppNav.page;
+    if (page === 'caseDetail') {
+      const d = Cases.detail && Cases.detail.caseData && Cases.detail.caseData.caseId === AppNav.caseId ? Cases.detail : null;
+      const c = d ? d.caseData : (Cases.list || []).find(x => x.caseId === AppNav.caseId) || {};
+      let missing = [];
+      try { if (d && c.isMember !== false) missing = nsTopicState(d).miss.map(x => x.topic.t); } catch (e) { missing = []; }
+      return { page: 'case', view: Cases.tab || 'overview', caseId: AppNav.caseId, label: c.caseName || '', missing: missing };
+    }
+    if (page === 'company') {
+      const doc = (typeof Co !== 'undefined' && Co.doc) || {};
+      return { page: 'company', companyId: doc.companyId || '', label: doc.name || 'บริษัท' };
+    }
+    const w = nsWhereNow();
+    const m = NsShell.NAV.find(x => x.k === w.main) || {};
+    const s = (m.sub || []).find(x => x.k === w.sub);
+    return { page: page, label: w.main === 'settings' ? 'ตั้งค่า' : [m.t, s && s.t].filter(Boolean).join(' › ') };
+  }
+  function asChips() {
+    const p = AppNav.page;
+    const w = nsWhereNow().main;
+    return AS_ASK[p] || AS_ASK[w === 'hr' || w === 'docs' ? w : 'home'];
+  }
+
+  /* ---------- แผง ---------- */
+  function asPanel() {
+    let box = document.getElementById('asPanel');
+    if (box) return box;
+    box = nsEl('aside');
+    box.id = 'asPanel';
+    box.hidden = true;
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', 'ผู้ช่วย');
+    const head = nsEl('div', 'as-h ns-pg');
+    const seg = nsEl('div', 'ns-seg');
+    seg.id = 'asTabs';
+    seg.setAttribute('role', 'group');
+    seg.setAttribute('aria-label', 'ผู้ช่วย');
+    [['ask', 'ถาม'], ['doc', 'ทำเอกสาร']].forEach(([k, t]) => {
+      const b = nsBtn('', () => (k === 'doc' ? asDoc() : asTab('ask')));
+      b.textContent = t;
+      b.dataset.k = k;
+      seg.append(b);
+    });
+    const fresh = nsBtn('ns-btn sm as-new', asNew);
+    fresh.append(nsIcon('plus', 'sm'), nsEl('span', '', 'ใหม่'));
+    const x = nsBtn('as-x', () => asOpen(false), 'ปิดผู้ช่วย');
+    x.append(nsIcon('x'));
+    head.append(nsIcon('spark'), seg, nsEl('span', 'ns-grow'), fresh, x);
+
+    const ask = nsEl('div', 'as-ask ns-pg');
+    const at = nsEl('div', 'as-at');
+    const log = nsEl('div', 'as-log');
+    log.setAttribute('aria-live', 'polite');
+    const sug = nsEl('div', 'as-sug pp-chips');
+    const files = nsEl('div', 'as-files');
+    const form = nsEl('form', 'as-form');
+    const pick = Object.assign(nsEl('input'), { type: 'file', multiple: true, hidden: true, accept: '.pdf,.docx,.xlsx,.csv,.txt,image/*' });
+    pick.addEventListener('change', () => { asAttach([...pick.files]); pick.value = ''; });
+    const clip = nsBtn('as-ib', () => pick.click(), 'แนบไฟล์');
+    clip.append(nsIcon('clip'));
+    const input = nsEl('textarea');
+    input.id = 'asInput';
+    input.rows = 1;
+    input.maxLength = 6000;
+    input.placeholder = 'ถามหรือสั่งงาน…';
+    input.dataset.voice = 'off';
+    input.setAttribute('aria-label', 'ถามหรือสั่งงาน');
+    const grow = () => { input.style.height = 'auto'; input.style.height = Math.min(140, input.scrollHeight) + 'px'; };
+    input.addEventListener('input', grow);
+    input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); asSubmit(); } });
+    const mic = nsBtn('as-ib', () => {
+      const rec = rbDictate(t => { input.value = (input.value + ' ' + t).trim(); grow(); });
+      mic.classList.toggle('rb-mic-on', !!rec);
+    }, 'พูดแทนพิมพ์');
+    mic.append(nsIcon('mic'));
+    const send = nsBtn('as-send', null, 'ส่ง');
+    send.id = 'asSendBtn';
+    send.append(nsIcon('send'));
+    send.addEventListener('click', asSubmit);
+    form.addEventListener('submit', e => { e.preventDefault(); asSubmit(); });
+    form.append(pick, clip, input, mic, send);
+    ask.append(at, log, sug, files, form);
+    const doc = nsEl('div', 'as-doc');
+    doc.hidden = true;
+    box.append(head, ask, doc);
+    document.getElementById('appContainer').append(box);
+    NsShell.nodes.push(box);
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Escape' || e.defaultPrevented || box.hidden || document.querySelector('.pp-ov, .swal2-container')) return;
+      const cmd = document.getElementById('cmdk');
+      if (cmd && !cmd.hidden) return;
+      if (box.contains(document.activeElement) || document.activeElement === document.body) asOpen(false);
+    });
+    if (window.visualViewport) { window.visualViewport.addEventListener('resize', asFit); window.visualViewport.addEventListener('scroll', asFit); }
+    return box;
+  }
+  const asPhone = () => window.matchMedia('(max-width: 767.98px)').matches;
+  // มือถือ: ยกแผ่นขึ้นเหนือแป้นพิมพ์
+  function asFit() {
+    const box = document.getElementById('asPanel');
+    const vv = window.visualViewport;
+    if (!box || box.hidden || !vv) return;
+    const kb = asPhone() ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
+    box.style.bottom = kb ? kb + 'px' : '';
+    box.style.maxHeight = kb ? Math.round(vv.height * 0.98) + 'px' : '';
+  }
+
+  function asOpen(open) {
+    if (open && !nsOn()) return;
+    const box = open ? asPanel() : document.getElementById('asPanel');
+    if (!box || box.hidden === !open) { if (open) asSync(); return; }
+    const had = box.contains(document.activeElement);
+    box.hidden = !open;
+    document.body.classList.toggle('as-on', !!open);
+    const btn = document.getElementById('nsAskBtn');
+    if (btn) btn.setAttribute('aria-expanded', String(!!open));
+    if (AppNav.page === 'convert' && typeof dbRelayout === 'function') dbRelayout();     // หน้ากระดาษคำนวณความกว้างใหม่
+    if (!open) { if (had && btn) btn.focus({ preventScroll: true }); return; }
+    nsMenu(false);
+    if (typeof ntOpen === 'function') ntOpen(false);
+    asTab(As.tab);
+    asDraw();
+    asFit();
+    if (!asPhone() && As.tab === 'ask') document.getElementById('asInput').focus({ preventScroll: true });
+  }
+  function asToggle() { const box = document.getElementById('asPanel'); asOpen(!box || box.hidden); }
+
+  function asTab(k) {
+    const box = asPanel();
+    As.tab = k;
+    box.querySelector('.as-ask').hidden = k !== 'ask';
+    box.querySelector('.as-doc').hidden = k !== 'doc';
+    box.querySelector('.as-new').hidden = k !== 'ask';
+    box.querySelectorAll('#asTabs button').forEach(b => { b.classList.toggle('is-on', b.dataset.k === k); b.setAttribute('aria-pressed', String(b.dataset.k === k)); });
+  }
+  // แท็บทำเอกสาร: ทำงานกับหน้า สร้าง/แปลง จึงพาไปหน้านั้นก่อน
+  async function asDoc(text) {
+    if (AppNav.page !== 'convert') {
+      await nsRun(['showPage', 'convert']);
+      if (AppNav.page !== 'convert') return;
+    }
+    const box = asPanel();
+    const chat = dbEnsure();
+    box.querySelector('.as-doc').append(chat);
+    chat.hidden = false;
+    document.body.classList.remove('db-on');
+    As.tab = 'doc';
+    asOpen(true);
+    asTab('doc');
+    if (!DB.log.children.length) dbGreet();
+    if (!asPhone()) DB.input.focus({ preventScroll: true });
+    if (text) dbHandle(text);
+  }
+
+  // เปลี่ยนหน้า: ป้าย "กำลังดู" และคำถามแนะนำตามไปด้วย
+  function asSync() {
+    const box = document.getElementById('asPanel');
+    if (!box) return;
+    if (!nsOn()) { if (!box.hidden) asOpen(false); return; }
+    if (box.hidden) return;
+    if (As.tab === 'doc' && AppNav.page !== 'convert') asTab('ask');
+    const c = asCtx();
+    const at = box.querySelector('.as-at');
+    at.replaceChildren(nsIcon('eye', 'sm'), nsEl('span', '', 'กำลังดู: ' + (c.label || 'หน้านี้') + (c.caseId && AS_VIEW[c.view] ? ' › ' + AS_VIEW[c.view] : '')));
+    const sug = box.querySelector('.as-sug');
+    const key = As.busy ? '' : asChips().join('|');
+    if (sug.dataset.key === key) return;
+    sug.dataset.key = key;
+    sug.replaceChildren(...(key ? asChips() : []).map(t => { const b = nsBtn('pp-chip', () => asAsk(t)); b.textContent = t; return b; }));
+  }
+
+  function asDraw() {
+    const box = document.getElementById('asPanel');
+    if (!box) return;
+    const log = box.querySelector('.as-log');
+    const kids = As.items.map(asItem);
+    if (!kids.length) kids.push(hrEmpty('ถามเรื่องคดี งาน เวร หรือระเบียบ', 'ตอบเท่าที่คุณมีสิทธิ์เห็น พร้อมที่มา', 'spark'));
+    if (As.busy) { const w = nsEl('div', 'as-wait'); w.append(nsEl('i'), nsEl('i'), nsEl('i'), nsEl('span', '', 'กำลังค้นข้อมูล…')); kids.push(w); }
+    log.replaceChildren(...kids);
+    asFilesDraw();
+    document.getElementById('asSendBtn').disabled = As.busy;
+    asSync();
+    const last = log.lastElementChild;
+    if (As.items.length && last) { const prev = log.children[log.children.length - 2]; log.scrollTop = As.busy || !prev ? log.scrollHeight : Math.max(0, prev.offsetTop - log.offsetTop - 8); }
+  }
+
+  /* ---------- ข้อความ → node ---------- */
+  const AS_INLINE = /\*\*([^*\n]+)\*\*|\[([^\[\]\n]{1,160})\]\(app:([^()\s]+)\)/g;
+  function asInline(node, text) {
+    let at = 0;
+    String(text).replace(AS_INLINE, (m, bold, label, path, i) => {
+      if (i > at) node.append(document.createTextNode(text.slice(at, i)));
+      if (bold) node.append(nsEl('b', '', bold));
+      else { const b = nsBtn('as-lk', () => asGo(path)); b.textContent = label; node.append(b); }
+      at = i + m.length;
+      return m;
+    });
+    if (at < text.length) node.append(document.createTextNode(text.slice(at)));
+    return node;
+  }
+  function asRich(text) {
+    const out = [];
+    const lines = String(text || '').replace(/\r/g, '').split('\n');
+    let list = null, go = null;
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i].trim();
+      const item = l.match(/^[-•*]\s+(.+)$/);
+      const link = l.match(/^(?:[-•*]\s+)?\[([^\[\]]+)\]\(app:([^()\s]+)\)$/);
+      if (!link) go = null;
+      if (!item || link) list = null;
+      if (!l) continue;
+      if (link) {
+        if (!go) { go = nsEl('div', 'as-gos'); out.push(go); }
+        const b = nsBtn('ns-btn sec sm as-go', () => asGo(link[2]));
+        b.append(nsEl('span', '', link[1]), nsIcon('chevr', 'sm'));
+        go.append(b);
+      } else if (/^\|.*\|$/.test(l)) {
+        const rows = [];
+        while (i < lines.length && /^\|.*\|$/.test(lines[i].trim())) { rows.push(lines[i].trim().slice(1, -1).split('|').map(x => x.trim())); i++; }
+        i--;
+        const t = nsEl('table');
+        rows.filter(r => !r.every(c => /^:?-+:?$/.test(c))).forEach((r, k) => { const tr = nsEl('tr'); r.forEach(c => tr.append(asInline(nsEl(k ? 'td' : 'th'), c))); t.append(tr); });
+        const wrap = nsEl('div', 'as-tb');
+        wrap.append(t);
+        out.push(wrap);
+      } else if (item) {
+        if (!list) { list = nsEl('ul'); out.push(list); }
+        list.append(asInline(nsEl('li'), item[1]));
+      } else out.push(asInline(nsEl('p'), l.replace(/^#+\s*/, '')));
+    }
+    return out;
+  }
+  const asPlainText = t => String(t || '').replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/\[([^\[\]\n]+)\]\(app:[^()\s]+\)/g, '$1');
+
+  function asItem(it) {
+    if (it.role === 'user') return nsEl('div', 'as-q', it.text);
+    const box = nsEl('div', 'as-a' + (it.error ? ' is-bad' : ''));
+    if (it.error) {
+      const b = nsBtn('ns-btn sec sm', () => { if (As.busy) return; const i = As.items.indexOf(it); const q = As.items[i - 1]; As.items.splice(i - 1, 2); asAsk(q.text); });
+      b.append(nsIcon('refresh', 'sm'), nsEl('span', '', 'ลองใหม่'));
+      box.append(nsEl('p', '', it.text), b);
+      return box;
+    }
+    box.append(...asRich(it.text));
+    if (it.cut) box.append(nsEl('p', 'as-note', 'คำตอบยาวเกินจึงถูกตัด พิมพ์ "ถามต่อ" เพื่ออ่านส่วนที่เหลือ'));
+    if ((it.proposals || []).length) box.append(asCard(it));
+    if ((it.sources || []).length) {
+      const s = nsEl('div', 'as-srcs');
+      it.sources.forEach(x => { const b = nsBtn('as-src', () => asGo(x.to)); b.append(nsIcon('link', 'sm'), nsEl('span', '', x.t)); s.append(b); });
+      box.append(s);
+    }
+    if (it.text) {
+      const act = nsEl('div', 'as-act');
+      const mk = (t, run) => { const b = nsBtn('', run); b.textContent = t; act.append(b); };
+      mk('คัดลอก', async () => { try { await navigator.clipboard.writeText(asPlainText(it.text)); Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1500, showConfirmButton: false, title: 'คัดลอกแล้ว' }); } catch (e) { hrCopy(asPlainText(it.text)); } });
+      mk('Word', () => asWord(it));
+      if (/^\|.*\|$/m.test(it.text)) mk('ตาราง CSV', () => asCsv(it));
+      box.append(act);
+    }
+    return box;
+  }
+
+  function asWord(it) {
+    const box = nsEl('div');
+    box.append(...asRich(it.text));
+    box.querySelectorAll('.as-gos').forEach(n => n.remove());
+    box.querySelectorAll('button').forEach(b => b.replaceWith(document.createTextNode(b.textContent)));
+    const html = '<html><head><meta charset="utf-8"><style>body{font-family:"TH SarabunIT๙","TH Sarabun New";font-size:16pt}table{border-collapse:collapse}td,th{border:1px solid #000;padding:2pt 6pt}</style></head><body>' + box.innerHTML + '</body></html>';
+    downloadBlob(new Blob(['\ufeff' + html], { type: 'application/msword' }), 'คำตอบผู้ช่วย.doc');
+  }
+  // ช่องที่ขึ้นต้นด้วย = + - @ ใส่ ' นำหน้า (ไม่ให้ Excel อ่านเป็นสูตร)
+  function asCsv(it) {
+    const rows = it.text.split('\n').map(l => l.trim()).filter(l => /^\|.*\|$/.test(l)).map(l => l.slice(1, -1).split('|').map(x => asPlainText(x.trim()))).filter(r => !r.every(c => /^:?-+:?$/.test(c)));
+    downloadBlob(new Blob(['\ufeff' + rows.map(r => r.map(c => '"' + (/^[=+@-]/.test(c) && !/^-?[\d,.]+$/.test(c) ? "'" : '') + c.replace(/"/g, '""') + '"').join(',')).join('\r\n')], { type: 'text/csv' }), 'ตารางผู้ช่วย.csv');
+  }
+
+  /* ---------- การ์ดเสนอแก้ ---------- */
+  function asCard(it) {
+    const list = it.proposals.filter(p => p.type !== 'doc');
+    const wrap = nsEl('div', 'as-card');
+    if (list.length) {
+      wrap.append(nsEl('h3', '', 'เสนอทำ ' + list.length + ' อย่าง'));
+      list.forEach(p => {
+        const r = p.result;
+        const row = nsEl('div', 'as-p' + (r ? (r.ok ? ' is-ok' : ' is-bad') : ''));
+        const ck = hrCheck(p.title, p.pick !== false);
+        ck.input.disabled = it.doing || it.no || !!(r && r.ok);
+        ck.input.addEventListener('change', () => { p.pick = ck.input.checked; });
+        row.append(ck);
+        if (p.where) row.append(nsEl('small', '', p.where));
+        p.rows.forEach(x => {
+          const l = nsEl('div', 'as-ch');
+          l.append(nsEl('span', '', x.label));
+          if (x.old) l.append(nsEl('s', '', x.old));
+          l.append(nsEl('ins', '', x.now || 'ว่าง'));
+          row.append(l);
+        });
+        if (r) {
+          const m = nsEl('div', 'as-r');
+          m.append(nsIcon(r.ok ? 'check' : 'alert', 'sm'), nsEl('span', '', r.message));
+          if (r.to) { const b = nsBtn('as-lk', () => asGo(r.to)); b.textContent = 'เปิดดู'; m.append(b); }
+          row.append(m);
+        }
+        wrap.append(row);
+      });
+      if (it.no) wrap.append(nsEl('small', '', 'ไม่ทำ'));
+      else if (list.some(p => !(p.result && p.result.ok))) {
+        const foot = nsEl('div', 'as-f');
+        const no = nsBtn('ns-btn sec sm', () => { it.no = true; asDraw(); });
+        no.textContent = 'ไม่ทำ';
+        const ok = nsBtn('ns-btn pri sm', () => asDo(it));
+        ok.textContent = it.doing ? 'กำลังบันทึก…' : 'ยืนยัน';
+        no.disabled = ok.disabled = !!it.doing;
+        foot.append(nsEl('small', '', 'ยังไม่บันทึกจนกว่าจะกดยืนยัน'), no, ok);
+        wrap.append(foot);
+      }
+    }
+    it.proposals.filter(p => p.type === 'doc').forEach(p => {
+      const b = nsBtn('ns-btn sec sm', () => asDoc(p.payload.text));
+      b.append(nsIcon('filetext', 'sm'), nsEl('span', '', 'เปิดทำเอกสาร'));
+      wrap.append(nsEl('p', '', (p.rows[0] || {}).now || ''), b);
+    });
+    return wrap;
+  }
+
+  async function asDo(it) {
+    if (it.doing || it.no) return;
+    const list = it.proposals.filter(p => p.type !== 'doc' && p.pick !== false && !(p.result && p.result.ok));
+    if (!list.length) return hrWarn('ติ๊กเลือกรายการก่อน');
+    it.doing = true;
+    asDraw();
+    let res;
+    try { res = await callApi('apiAssistantDo', { items: list.map(p => p.payload) }); } catch (e) { res = { success: false, message: (e && e.message) || 'บันทึกไม่สำเร็จ' }; }
+    it.doing = false;
+    list.forEach((p, i) => { p.result = res && res.success ? res.results[i] : { ok: false, message: (res && res.message) || 'บันทึกไม่สำเร็จ', to: '' }; });
+    asDraw();
+    // หน้าที่เปิดอยู่แสดงข้อมูลที่เพิ่งแก้: โหลดใหม่ (ไม่แตะถ้ามีฟอร์มเปิดค้าง)
+    if (list.some(p => p.result.ok) && ['caseDetail', 'dashboard', 'cases', 'inbox', 'home'].indexOf(AppNav.page) !== -1 && !Panels.stack.length && !document.querySelector('.pp-ov')) refreshCurrentPage();
+  }
+
+  /* ---------- ถาม ---------- */
+  function asHistory(list) {
+    return list.filter((it, i) => !it.error && !(list[i + 1] && list[i + 1].error)).map(it => {
+      const done = (it.proposals || []).filter(p => p.type !== 'doc').map(p => p.title + ': ' + (p.result ? (p.result.ok ? 'ยืนยันแล้ว บันทึกแล้ว' : 'บันทึกไม่ได้ ' + p.result.message) : it.no ? 'ผู้ใช้ไม่ทำ' : 'ยังไม่กดยืนยัน'));
+      return { role: it.role, text: [asPlainText(it.text), done.length ? '(รายการที่เสนอ: ' + done.join(' · ') + ')' : ''].filter(Boolean).join('\n') };
+    });
+  }
+  function asSubmit() {
+    const input = document.getElementById('asInput');
+    const q = input.value.trim();
+    if (!q || As.busy) return;
+    if (As.src.items.some(x => x.status === 'reading')) return hrWarn('รออ่านไฟล์แนบให้เสร็จก่อน');
+    input.value = '';
+    input.style.height = '';
+    asAsk(q);
+  }
+  async function asAsk(q) {
+    asOpen(true);
+    if (As.tab !== 'ask') asTab('ask');
+    if (As.busy) { document.getElementById('asInput').value = q; return; }
+    const seq = ++As.seq;
+    const history = asHistory(As.items);
+    As.items.push({ role: 'user', text: q });
+    As.busy = true;
+    asDraw();
+    let res;
+    try {
+      res = await callApi('apiAssistantAsk', { q: q, ctx: asCtx(), history: history, files: As.src.items.filter(x => x.status === 'ok').slice(0, AS_FILES).map(x => ({ name: x.name, text: x.text })) });
+    } catch (e) { res = { success: false, message: (e && e.message) || 'เชื่อมต่อไม่ได้' }; }
+    if (seq !== As.seq) return;                    // กด "ใหม่" หรือออกจากระบบไปแล้ว
+    As.busy = false;
+    if (res && res.success) As.items.push({ role: 'assistant', text: res.text || (res.proposals || []).map(p => p.title).join(' · '), cut: res.cut, sources: res.sources, proposals: res.proposals });
+    else As.items.push({ role: 'assistant', error: true, text: (res && res.message) || 'ตอบไม่ได้' });
+    asDraw();
+  }
+  function asNew() {
+    As.seq++;
+    Object.assign(As, { items: [], busy: false, src: { items: [], seq: 0, note: '' } });
+    asDraw();
+  }
+  function asStop() {          // ออกจากระบบ: ไม่ให้คนถัดไปเห็นบทสนทนา
+    asOpen(false);
+    asNew();
+    As.tab = 'ask';
+    const input = document.getElementById('asInput');
+    if (input) input.value = '';
+    if (typeof DB !== 'undefined' && DB.el) { DB.el.hidden = true; document.body.append(DB.el); DB.log.replaceChildren(); DB.quick.replaceChildren(); DB.input.value = ''; Object.assign(DB, { queue: [], ask: null, pending: '' }); }
+  }
+
+  /* ---------- ไฟล์แนบ (อ่านด้วยตัวเดียวกับตะกร้าแหล่งข้อมูล · ไม่ถูกเก็บลงคดี) ---------- */
+  async function asAttach(files) {
+    const src = As.src;
+    const room = AS_FILES - src.items.length;
+    if (files.length > room) hrWarn('แนบได้ไม่เกิน ' + AS_FILES + ' ไฟล์');
+    if (room > 0) await srcAddFiles(src, files.slice(0, room), () => { if (src === As.src) asFilesDraw(); });
+    if (src.note && src === As.src) { hrWarn(src.note); src.note = ''; }
+  }
+  function asFilesDraw() {
+    const box = document.querySelector('#asPanel .as-files');
+    if (!box) return;
+    box.replaceChildren(...As.src.items.map(x => {
+      const c = nsEl('span', 'as-file' + (x.status === 'error' ? ' is-bad' : ''));
+      const del = nsBtn('', () => { As.src.items = As.src.items.filter(y => y !== x); asFilesDraw(); }, 'เอา ' + x.name + ' ออก');
+      del.textContent = '×';
+      c.append(nsIcon('clip', 'sm'), nsEl('span', '', x.name + (x.status === 'reading' ? ' · กำลังอ่าน' : x.status === 'error' ? ' · ' + x.error : '')), del);
+      return c;
+    }));
+  }
+
+  /* ---------- พาไปหน้า ---------- */
+  function asOpenCase(id, view) {
+    if (AppNav.page !== 'caseDetail' || AppNav.caseId !== id) openCase(id);
+    goCase(view);
+  }
+  async function asOpenTpl(id) {
+    if (!dtFind(id)) return hrWarn('ไม่พบแบบนี้');
+    if (AppNav.page !== 'convert') showPage('convert');
+    if (await convConfirmLeave('เปิด "' + dtFind(id).title + '" หรือไม่?')) tplOpen(id);
+  }
+  function asGo(path) {
+    const p = String(path || '').split('/');
+    let go = null;
+    if (p[0] === 'page' && p.length === 2) {
+      const own = Object.keys(NsShell.PAGES).indexOf(p[1]) !== -1;
+      if (p[1] === 'cases') go = ['showCaseCat', ''];
+      else if (own || ['home', 'dashboard', 'companies', 'convert', 'endorse', 'forms', 'interview', 'unit', 'settings'].indexOf(p[1]) !== -1) go = ['showPage', p[1]];
+    } else if (p[0] === 'case' && Object.keys(AS_VIEW).indexOf(p[2]) !== -1) go = ['asOpenCase', p[1], p[2]];
+    else if (p[0] === 'company' && p[1]) go = ['openCompany', p[1]];
+    else if (p[0] === 'tpl' && p[1]) go = ['asOpenTpl', p[1]];
+    else if (p[0] === 'duty') go = ['hrOpen', 'duty', p[1]];
+    else if (p[0] === 'hr' && p[1] === 'inbox') go = ['hrOpen', 'inbox', p[2]];
+    if (!go) return;
+    if (asPhone()) asOpen(false);
+    nsRun(go);
+  }
+
+  {
+    const old = nsRender;
+    nsRender = function() { old(); nsSafe('ผู้ช่วย', asSync); };
+  }
+</script>

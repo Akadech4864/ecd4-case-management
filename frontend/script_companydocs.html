@@ -269,7 +269,7 @@
     if (isLetter) more.push(['fa-wand-magic-sparkles', 'AI เติมให้สมบูรณ์', () => cmdAiFillLetter(host)]);
     // รอบ 62: หนังสือภายใน — พิมพ์ข้อความยาวให้ระบบเติมแบบฟอร์ม · ตรวจหลักการเขียนหนังสือราชการ
     if (W && W.kind === 'memo') more.push(['fa-wand-magic-sparkles', 'พิมพ์ข้อความยาว → เติมแบบฟอร์ม', () => cmdMemoFromText(W.data, () => { Co.draftDirty = true; cmdRender(host); })]);
-    if (W && W.kind !== 'testimony') more.push(['fa-spell-check', 'ตรวจหลักการเขียน', () => cmdGovdocCheck(isLetter ? 'external' : 'internal', W.data)],
+    if (W && W.kind !== 'testimony') more.push(['fa-spell-check', 'ตรวจหลักการเขียน', () => cmdGovdocCheck(isLetter ? 'external' : 'internal', W.data, { obj: W.data, after: () => { Co.draftDirty = true; cmdRender(host); } })],
       ['fa-pen-nib', 'เกษียนหนังสือ', () => { Co.edOpen = true; cmdRender(host); setTimeout(() => { const p = document.querySelector('.cmd .ed-panel'); if (p) p.scrollIntoView({ behavior: 'smooth' }); }, 50); }]);
     if (!memo) more.push(['fa-rotate', 'จำหัวหนังสือนี้ไว้ใช้ฉบับต่อไป', () => { cmdSaveHead(W.data); Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1500, showConfirmButton: false, title: 'จำหัวหนังสือ / ผู้ลงนามแล้ว' }); }]);
     if (more.length) more.push('-');
@@ -764,7 +764,22 @@
       showError(error);
     }
   }
-  function cmdShowIssues(title, notes, issues, icon) {
+  // แก้คำในร่างทีละจุด: ทำเมื่อพบข้อความนั้นที่เดียวเท่านั้น → จำนวนที่แก้
+  function cmdFixText(obj, find, replace) {
+    const hits = [];
+    const walk = o => { if (o && typeof o === 'object') Object.keys(o).forEach(k => {
+      if (typeof o[k] !== 'string') return walk(o[k]);
+      if (/^data:/.test(o[k])) return;
+      for (let i = o[k].indexOf(find); i !== -1; i = o[k].indexOf(find, i + find.length)) hits.push([o, k, i]);
+    }); };
+    if (find) walk(obj);
+    if (hits.length !== 1) return 0;
+    const [o, k, i] = hits[0];
+    o[k] = o[k].slice(0, i) + replace + o[k].slice(i + find.length);
+    return 1;
+  }
+  // fix = { obj: ข้อมูลของร่างที่เปิดอยู่, before, after: วาดใหม่ } → มีปุ่ม "แก้ให้" ในจุดที่ระบุคำได้
+  function cmdShowIssues(title, notes, issues, icon, fix, foot) {
     const box = el('div', 'text-start small cmd-issues');
     if ((notes || []).length) {
       const ul = el('ul', 'mb-2');
@@ -773,21 +788,36 @@
     }
     if ((issues || []).length) {
       const ul = el('ul', 'mb-0');
-      issues.forEach(x => { const li = el('li'); li.append(el('b', '', x.where + ': '), document.createTextNode(x.msg)); ul.append(li); });
+      issues.forEach(x => { const li = el('li'); li.append(el('b', '', x.where + ': '), document.createTextNode(x.msg));
+        if (x.ref || x.source) li.append(el('span', 'cmd-ref', [x.ref, x.source].filter(Boolean).join(' · ')));
+        if (fix && x.find && x.replace) {
+          const b = el('button', 'btn btn-sm btn-outline-primary my-1', 'แก้ให้: ' + x.replace);
+          b.type = 'button';
+          b.addEventListener('click', () => {
+            if (fix.before) fix.before();
+            const ok = cmdFixText(fix.obj, x.find, x.replace);
+            b.disabled = true;
+            b.textContent = ok ? 'แก้แล้ว' : 'แก้เองบนกระดาษ (ไม่พบ หรือมีหลายแห่ง)';
+            if (ok) fix.after();
+          });
+          li.append(el('br'), b);
+        }
+        ul.append(li); });
       box.append(el('div', 'fw-bold mb-1', 'ตรวจตามหลักการเขียนหนังสือราชการ (' + issues.length + ' จุด)'), ul);
     } else {
       box.append(el('div', 'text-success', 'ไม่พบข้อควรปรับตามหลักการเขียนหนังสือราชการ'));
     }
+    if (foot) box.append(el('div', 'cmd-ref mt-2', foot));
     Swal.fire({ icon: icon || 'info', title: title, html: box, width: 700 });
   }
-  async function cmdGovdocCheck(kind, data) {
+  async function cmdGovdocCheck(kind, data, fix) {
     showLoader(true);
     try {
       const res = await callApi('apiGovdocCheck', kind === 'external' ? { kind: kind, data: data } : { kind: kind, header: data.header || {}, body: data.body || '', closing: data.closing || '' });
       showLoader(false);
       if (!res || !res.success) return showApiError(res, 'ตรวจไม่สำเร็จ');
       const issues = Array.isArray(res.issues) ? res.issues : [];
-      cmdShowIssues(res.message || (issues.length ? 'พบ ' + issues.length + ' จุดที่ควรแก้' : 'ไม่พบจุดที่ผิดหลักการเขียน'), [], issues, issues.length ? 'info' : 'success');
+      cmdShowIssues(res.message || (issues.length ? 'พบ ' + issues.length + ' จุดที่ควรแก้' : 'ไม่พบจุดที่ผิดหลักการเขียน'), [], issues, issues.length ? 'info' : 'success', fix, res.note);
     } catch (error) {
       showError(error);
     }

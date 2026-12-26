@@ -4,7 +4,7 @@
      เช็กจำนวนทุก 3 นาที เฉพาะตอนเปิดหน้าอยู่ · เช็กเบื้องหลังใช้ callServer (เซสชันหมดอายุ = เงียบ ไม่ดึงผู้ใช้ออกจากงานที่พิมพ์ค้าง)
      ===================================================================== */
   const Nt = { unread: 0, at: 0, timer: 0, items: null, who: '' };
-  const NT_ICON = { task: 'tasks', team: 'folder', signup: 'users', account: 'user', duty: 'shield', swap: 'swap', mission: 'calendar', meeting: 'users', report: 'filetext', inbox: 'inbox', bucket: 'db' };
+  const NT_ICON = { task: 'tasks', team: 'folder', signup: 'users', account: 'user', duty: 'shield', swap: 'swap', mission: 'calendar', meeting: 'users', report: 'filetext', inbox: 'inbox', bucket: 'db', handbook: 'book' };
 
   function ntStart() {
     const who = (currentUser && currentUser.userId) || '';
@@ -127,6 +127,7 @@
     if (l.view === 'buckets' && l.id) return nsRun(['bkOpenAt', l]);
     if (l.page === 'case' && l.id) return nsRun(['openCase', l.id]);
     if (l.page === 'users' && nsUser().admin) return nsRun(['showPage', 'users'], 'settings');
+    if (l.page === 'library') return hbOpen(l.id);
     if (l.page === 'settings') return nsGo('settings');
     if (['duty', 'missions', 'meetings', 'dutyreport', 'inbox'].indexOf(l.page) !== -1) return hrOpen(l.page, l.id, l.date, l.unit);
   }

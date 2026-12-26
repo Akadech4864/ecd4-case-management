@@ -1,0 +1,356 @@
+<script>
+  /* =====================================================================
+     รอบ 78 เฟส 6 — คู่มือ · ระเบียบ (เอกสาร › คู่มือ)
+     เชื่อมแหล่ง → อ่านทีละช่วง → ตรวจฉบับใหม่ (เดิม → ใหม่ พร้อมเลขข้อ) → อนุมัติ → ตัวตรวจ / AI ร่าง / ผู้ช่วย ใช้กฎนั้น
+     ผู้ดูแลแก้ได้ · คนอื่นค้นและอ่านได้
+     ===================================================================== */
+  const Hb = { data: null, error: '', view: 'home', id: '', kind: '', q: '', review: null, picks: {}, texts: {}, read: null, seq: 0 };
+  const HB_EVERY = [['day', 'ทุกวัน'], ['week', 'ทุกสัปดาห์'], ['off', 'ไม่ตรวจ']];
+  const HB_USE = { draft: 'AI ร่าง', check: 'ตัวตรวจ', ask: 'ผู้ช่วย' };
+  const HB_CH = { add: ['เพิ่ม', 'inf'], edit: ['แก้', 'warn'], gone: ['เลิกใช้', 'bad'] };
+  const HB_LOG = { add: 'อนุมัติใช้', edit: 'แก้', off: 'ปิด', on: 'เปิด', gone: 'เลิกใช้' };
+  const hbSrc = id => ((Hb.data && Hb.data.sources) || []).find(s => s.id === id);
+
+  function hbReset() { Object.assign(Hb, { data: null, error: '', view: 'home', id: '', kind: '', q: '', review: null, picks: {}, texts: {}, read: null, seq: Hb.seq + 1 }); }
+  async function loadLibraryPage() { hbDraw(); await hbLoad(); }
+  async function hbLoad() {
+    const seq = ++Hb.seq;
+    let res = null, rev = null, why = '';
+    try {
+      res = await callApi('apiHandbook');
+      if (seq === Hb.seq && res && res.success && Hb.view === 'review') rev = await callApi('apiHandbookReview', Hb.id);
+    } catch (e) { why = (e && e.message) || String(e); }
+    if (seq !== Hb.seq) return;
+    const bad = !res || !res.success ? res || {} : rev && !rev.success ? rev : null;
+    Hb.error = bad ? bad.message || why || 'โหลดไม่สำเร็จ' : why;
+    if (res && res.success) Hb.data = res;
+    if (rev && rev.success) { Hb.review = rev; rev.items.forEach(x => { if (Hb.picks[x.id] === undefined) Hb.picks[x.id] = !!x.sure; }); }
+    hbDraw();
+  }
+  function hbGo(view, id) {
+    Object.assign(Hb, { view: view, id: id || '', review: null, picks: {}, texts: {}, error: '' });
+    hbDraw();
+    if (view === 'review') return hbLoad();
+  }
+  // จากกระดิ่ง
+  function hbOpen(id) {
+    Object.assign(Hb, { view: id && nsUser().admin ? 'review' : 'home', id: id || '', review: null, picks: {}, texts: {} });
+    nsRun(['showPage', 'library']);
+  }
+
+  /* ---------- วาดหน้า ---------- */
+  function hbDraw() {
+    const page = document.getElementById('libraryPage');
+    if (!page) return;
+    const wrap = nsEl('div', 'pp-page hr-page hb');
+    const d = Hb.data;
+    if (Hb.error) wrap.append(hbHead('คู่มือ'), hrEmpty('เปิดไม่ได้', Hb.error, 'alert'), hbBtn('ลองใหม่', 'refresh', hbLoad));
+    else if (!d) wrap.append(hbHead('คู่มือ'), nsEl('p', 'ns-empty', 'กำลังโหลด…'));
+    else if (Hb.view === 'review') hbReviewView(wrap);
+    else if (Hb.view === 'src' && hbSrc(Hb.id)) hbSrcView(wrap, hbSrc(Hb.id));
+    else hbHome(wrap);
+    nsSwap(page, [wrap]);
+  }
+  function hbHead(title, sub, back, acts) {
+    const h = nsEl('div', 'ns-ph');
+    if (back) { const b = nsBtn('ns-btn sec sm', () => hbGo('home'), 'กลับ'); b.append(nsIcon('back', 'sm')); h.append(b); }
+    const t = nsEl('div', 'hr-ti');
+    t.append(nsEl('h1', '', title));
+    if (sub) t.append(nsEl('small', '', sub));
+    h.append(t, nsEl('span', 'ns-grow'), ...(acts || []).filter(Boolean));
+    return h;
+  }
+  function hbBtn(text, icon, run, cls) {
+    const b = nsBtn('ns-btn ' + (cls || 'sec sm'), run);
+    if (icon) b.append(nsIcon(icon, 'sm'));
+    b.append(nsEl('span', '', text));
+    return b;
+  }
+
+  function hbHome(wrap) {
+    const d = Hb.data;
+    const on = d.rules.filter(r => r.on).length;
+    wrap.append(hbHead('คู่มือ', d.sources.length + ' แหล่ง · ' + on + ' กฎ', false, [d.isAdmin ? hbBtn('เชื่อมแหล่ง', 'plus', hbAdd, 'yl') : null]));
+    d.sources.filter(s => s.wait || s.reading || s.state === 'new').forEach(s => {
+      if (!d.isAdmin) return;
+      const n = nsEl('div', 'bk-new');
+      const g = nsEl('div', 'ns-g');
+      g.append(nsEl('b', '', s.name), nsEl('div', '', (s.version ? 'มีฉบับใหม่' : 'ยังไม่ได้ตรวจ') + (s.wait ? ' · ' + s.wait + ' กฎรอตรวจ' : '')));
+      n.append(nsIcon('book'), g, hbBtn('ตรวจ', '', () => hbGo('review', s.id)));
+      wrap.append(n);
+    });
+    const tools = nsEl('div', 'hr-tools');
+    const find = nsEl('input', 'form-control hb-find');
+    find.type = 'search';
+    find.value = Hb.q;
+    find.dataset.nk = 'hb-find';
+    find.placeholder = 'ค้นกฎ เช่น คำลงท้าย';
+    find.setAttribute('aria-label', 'ค้นกฎ');
+    const body = nsEl('div', 'hb-body');
+    find.addEventListener('input', () => { Hb.q = find.value; hbBody(body); });
+    tools.append(find, hrChips([['', 'ทั้งหมด']].concat(Object.entries(d.kinds)), Hb.kind, k => { Hb.kind = k; hbDraw(); }), nsEl('span', 'ns-grow'));
+    if (d.isAdmin) tools.append(hbBtn('เพิ่มกฎเอง', '', () => hbRule('')), d.sources.some(s => s.via !== 'file') ? hbBtn('ตรวจฉบับใหม่', 'refresh', () => hbCheckNow('')) : '');
+    wrap.append(tools, body);
+    hbBody(body);
+  }
+  function hbBody(body) {
+    const d = Hb.data;
+    const words = Hb.q.toLowerCase().split(/\s+/).filter(Boolean);
+    const kind = x => !Hb.kind || x.kind === Hb.kind;
+    if (words.length) {
+      const hits = d.rules.filter(r => kind(r) && words.every(w => [r.text, r.ref, r.source, d.topics[r.topic]].join(' ').toLowerCase().indexOf(w) !== -1));
+      body.replaceChildren(hits.length ? hbRules(hits.slice(0, 80)) : hrEmpty('ไม่พบกฎนี้', 'ลองคำสั้นลง', 'search'));
+      return;
+    }
+    const list = d.sources.filter(kind);
+    const own = d.rules.filter(r => !r.sourceId && kind(r));
+    const grid = nsEl('div', 'bk-grid');
+    list.forEach(s => grid.append(hbCard(s)));
+    const kids = [];
+    if (list.length) kids.push(grid);
+    if (own.length) kids.push(nsEl('h2', 'hr-h', 'กฎที่เพิ่มเอง'), hbRules(own));
+    if (!kids.length) kids.push(hrEmpty('ยังไม่มีคู่มือ', d.isAdmin ? 'วางลิงก์ หรืออัปโหลดระเบียบที่หน่วยใช้' : 'ผู้ดูแลเป็นคนเชื่อม', 'book'));
+    body.replaceChildren(...kids);
+  }
+  function hbCard(s) {
+    const c = nsEl('section', 'ns-card bk-card');
+    if (s.wait) c.dataset.st = 'wait';
+    const h = nsEl('div', 'bk-h');
+    const g = nsEl('div', 'ns-g');
+    g.append(nsEl('b', '', s.name), nsEl('small', '', Hb.data.kinds[s.kind] + ' · ' + ({ drive: 'ไฟล์ใน Drive', link: 'เว็บ' }[s.via] || 'ไฟล์ที่อัปโหลด')));
+    h.append(nsIcon('book'), g);
+    const n = nsEl('div', 'bk-n');
+    n.append(nsEl('b', '', String(s.count)), document.createTextNode('กฎ'), hrBadge(s.state === 'error' ? 'เปิดไม่ได้' : s.wait ? 'รอตรวจ ' + s.wait : s.state === 'new' ? 'มีฉบับใหม่' : 'ปกติ', s.state === 'error' ? 'bad' : s.wait || s.state === 'new' ? 'warn' : 'ok'));
+    const m = nsEl('div', 'bk-m', s.error || (s.checkedAt ? 'ตรวจ ' + formatThaiStamp(s.checkedAt).replace(/:\d\d น\.$/, ' น.') : ''));
+    if (s.error) m.dataset.bad = '1';
+    const a = nsEl('div', 'hr-acts');
+    a.append(hbBtn('เปิด', '', () => hbGo('src', s.id)));
+    c.append(h, n, m, a);
+    return c;
+  }
+  function hbRules(list) {
+    const c = nsEl('section', 'ns-card hr-list');
+    list.forEach(r => {
+      const b = nsBtn('ns-li hb-r', () => hbRule(r.id));
+      const g = nsEl('span', 'ns-g');
+      g.append(nsEl('span', 't', r.text), nsEl('small', '', [r.ref, r.source, Hb.data.topics[r.topic]].filter(Boolean).join(' · ')));
+      b.append(g);
+      if (!r.on) b.append(hrBadge('ปิด'));
+      b.append(nsIcon('chevr', 'sm'));
+      c.append(b);
+    });
+    return c;
+  }
+
+  function hbSrcView(wrap, s) {
+    const d = Hb.data;
+    const rules = d.rules.filter(r => r.sourceId === s.id);
+    const link = s.url ? nsEl('a', 'ns-btn sec sm', 'เปิดต้นทาง') : null;
+    if (link) { link.href = s.url; link.target = '_blank'; link.rel = 'noopener'; }
+    wrap.append(hbHead(s.name, [d.kinds[s.kind], s.version ? 'ฉบับที่ ' + s.version : '', rules.length + ' กฎ'].filter(Boolean).join(' · '), true, [link, d.isAdmin ? hbBtn('ตั้งค่า', 'gear', () => hbSet(s)) : null]));
+    if (d.isAdmin && (s.wait || s.reading || s.state === 'new')) wrap.append(hbBtn('ตรวจฉบับใหม่', 'book', () => hbGo('review', s.id), 'pri'));
+    if (!rules.length) wrap.append(hrEmpty('ยังไม่มีกฎที่ใช้', d.isAdmin ? 'กฎมีผลเมื่ออนุมัติแล้ว' : '', 'book'));
+    Object.keys(d.topics).forEach(k => {
+      const l = rules.filter(r => r.topic === k);
+      if (l.length) wrap.append(nsEl('h2', 'hr-h', d.topics[k]), hbRules(l));
+    });
+  }
+
+  /* ---------- ตรวจฉบับใหม่ ---------- */
+  function hbReviewView(wrap) {
+    const s = hbSrc(Hb.id);
+    const R = Hb.review;
+    wrap.append(hbHead('ตรวจฉบับใหม่', s ? s.name : '', true));
+    const rd = Hb.read && Hb.read.id === Hb.id ? Hb.read : null;
+    if (rd && !rd.error) { wrap.append(hrEmpty('กำลังอ่าน ' + (rd.total ? rd.done + ' จาก ' + rd.total + ' ข้อ' : ''), 'ปิดหน้านี้ได้ กลับมาอ่านต่อได้', 'book')); return; }
+    if (!R) { wrap.append(nsEl('p', 'ns-empty', 'กำลังโหลด…')); return; }
+    const more = R.left > 0;
+    if (rd || more) {
+      const n = nsEl('div', 'bk-new');
+      const g = nsEl('div', 'ns-g');
+      g.append(nsEl('b', '', rd ? 'อ่านไม่สำเร็จ' : 'ยังอ่านไม่ครบ'), nsEl('div', '', rd ? rd.error : 'ให้ AI แจกแจงเป็นกฎทีละข้อ'));
+      n.append(nsIcon('book'), g, hbBtn('อ่านต่อ', '', () => hbReadAll(Hb.id), 'pri sm'), hbBtn('ไม่ใช้ AI', '', () => hbReadAll(Hb.id, true)));
+      wrap.append(n);
+    }
+    if (!R.items.length) { if (!rd && !more) wrap.append(hrEmpty('ไม่มีกฎรอตรวจ', 'เป็นฉบับล่าสุดแล้ว', 'check')); return; }
+    const list = nsEl('section', 'ns-card bk-list');
+    R.items.forEach(x => list.append(hbRow(x)));
+    const bar = nsEl('div', 'bk-bar');
+    const n = nsEl('span', 'ns-g');
+    const no = hbBtn('ไม่รับ', '', () => hbDecide(false));
+    const ok = hbBtn('อนุมัติ', '', () => hbDecide(true), 'yl');
+    Hb.count = () => { const k = R.items.filter(x => Hb.picks[x.id]).length; n.textContent = 'เลือก ' + k + ' จาก ' + R.items.length; ok.lastChild.textContent = 'อนุมัติ ' + k; ok.disabled = no.disabled = !k; };
+    const all = hrCheck('เลือกทั้งหมด', R.items.every(x => Hb.picks[x.id]));
+    all.input.addEventListener('change', () => { R.items.forEach(x => { Hb.picks[x.id] = all.input.checked; }); hbDraw(); });
+    bar.append(n, no, ok);
+    wrap.append(all, list, bar);
+    Hb.count();
+  }
+  function hbRow(x) {
+    const row = nsEl('div', 'bk-r hb-w');
+    const top = nsEl('div', 'bk-rt');
+    const ck = hrCheck([x.ref, Hb.review.topics[x.topic]].filter(Boolean).join(' · ') || 'กฎ', Hb.picks[x.id]);
+    ck.input.addEventListener('change', () => { Hb.picks[x.id] = ck.input.checked; Hb.count(); });
+    const ch = HB_CH[x.change] || HB_CH.add;
+    top.append(ck, hrBadge(ch[0], ch[1]));
+    if (x.conflict) top.append(hrBadge('ขัดกัน', 'bad'));
+    row.append(top);
+    const c = nsEl('div', 'bk-ch');
+    if (x.old) c.append(nsEl('s', '', x.old.text));
+    const now = nsEl('ins', '', Hb.texts[x.id] || x.text);
+    if (x.change !== 'gone') c.append(now);
+    row.append(c);
+    if (x.conflict) row.append(nsEl('small', 'bk-warn', 'ขัดกับกฎของหน่วย: ' + x.conflict.text + ' · อนุมัติแล้วกฎของหน่วยข้อนี้จะถูกปิด'));
+    if (x.note) row.append(nsEl('small', 'bk-warn', x.note));
+    if (x.page) row.append(nsEl('small', 'hb-pg', 'เรื่องหน้ากระดาษ: ผู้ช่วยใช้ตอบ ไม่เปลี่ยนแบบพิมพ์ Word'));
+    const a = nsEl('div', 'hr-acts');
+    if (x.original) a.append(hbBtn('ต้นฉบับ', '', () => hrSheet('ต้นฉบับ' + (x.ref ? ' · ' + x.ref : ''), [nsEl('div', 'hr-box hr-pre', x.original)])));
+    if (x.change !== 'gone') a.append(hbBtn('แก้ข้อความ', '', () => {
+      const t = hrArea(Hb.texts[x.id] || x.text, 4, { maxlength: 1000, 'aria-label': 'ข้อความกฎ' });
+      const sh = hrSheet('แก้ข้อความ', [t], [hrMain('ใช้ข้อความนี้', () => { if (!t.value.trim()) return hrWarn('พิมพ์กฎก่อน'); Hb.texts[x.id] = t.value.trim(); Hb.picks[x.id] = true; sh.close(); hbDraw(); })]);
+    }));
+    if (a.childNodes.length) row.append(a);
+    return row;
+  }
+  async function hbDecide(yes) {
+    const list = Hb.review.items.filter(x => Hb.picks[x.id]);
+    if (!list.length || Hb.busy) return;
+    if (!yes) { const r = await Swal.fire({ icon: 'question', title: 'ไม่รับ ' + list.length + ' กฎที่เลือก?', showCancelButton: true, confirmButtonText: 'ไม่รับ', cancelButtonText: 'กลับ' }); if (!r.isConfirmed) return; }
+    Hb.busy = true;
+    const id = Hb.id, left = Hb.review.left;
+    let res = null;
+    for (let i = 0; i < list.length; i += 30) {          // ส่งครั้งละ 30 ข้อ ไม่ให้คนอื่นรอบันทึกนาน
+      const part = list.slice(i, i + 30);
+      res = await ppCall('apiHandbookApprove', [id, yes ? { take: part.map(x => (Hb.texts[x.id] ? { id: x.id, text: Hb.texts[x.id] } : { id: x.id })) } : { skip: part.map(x => x.id) }], false);
+      if (!res) break;
+      part.forEach(x => { delete Hb.picks[x.id]; delete Hb.texts[x.id]; });
+    }
+    Hb.busy = false;
+    if (res) Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: (yes ? 'ใช้กฎ ' : 'ไม่รับ ') + list.length + ' ข้อแล้ว' });
+    if (Hb.id !== id || Hb.view !== 'review') return;
+    if (!res) return hbLoad();
+    if (!res.left && !left) Object.assign(Hb, { view: 'src', review: null });
+    await hbLoad();
+  }
+
+  // อ่านทีละช่วงจนครบ · หยุดกลางทาง = เซิร์ฟเวอร์จำไว้ อ่านต่อได้
+  async function hbReadAll(id, plain) {
+    if (Hb.read && !Hb.read.error) return;
+    const me = Hb.read = { id: id, done: 0, total: 0, error: '' };
+    if (Hb.view !== 'review' || Hb.id !== id) Object.assign(Hb, { view: 'review', id: id, review: null, picks: {}, texts: {} });
+    hbDraw();
+    for (let i = 0; i < 200; i++) {
+      let res;
+      try { res = await callApi('apiHandbookRead', id, { plain: !!plain }); } catch (e) { res = { success: false, message: (e && e.message) || 'เชื่อมต่อไม่ได้' }; }
+      if (Hb.read !== me) return;
+      if (!res || !res.success) { me.error = (res && res.message) || 'อ่านไม่สำเร็จ'; break; }
+      Object.assign(me, { done: res.done, total: res.total });
+      if (!res.left) { Hb.read = null; break; }
+      hbDraw();
+    }
+    await hbLoad();
+  }
+
+  /* ---------- เชื่อม · ตั้งค่า · กฎ ---------- */
+  function hbAdd() {
+    const f = { kind: 'guide', every: 'week', file: null };
+    const url = ppField('ลิงก์', '', { type: 'url', placeholder: 'เว็บ หรือ Google Drive', inputmode: 'url' });
+    const name = ppField('ชื่อ', '', { maxlength: 120, placeholder: 'ไม่ใส่ = ใช้ชื่อไฟล์' });
+    const text = hrArea('', 4, { 'aria-label': 'ข้อความคู่มือ' });
+    const adv = nsEl('details', 'bk-adv');
+    adv.append(nsEl('summary', '', 'หรือวางข้อความ'), text);
+    const pick = Object.assign(nsEl('input'), { type: 'file', hidden: true, accept: '.pdf,.docx,.txt,image/*' });
+    const up = hbBtn('เลือกไฟล์', 'upload', () => pick.click());
+    pick.addEventListener('change', () => { f.file = pick.files[0] || null; up.lastChild.textContent = f.file ? f.file.name : 'เลือกไฟล์'; });
+    const unit = hrField('กอง', hrSelect(Hb.data.units.map(u => [u.unitId, u.name]), Hb.data.unitId));
+    unit.hidden = true;
+    const kinds = nsEl('div');
+    const drawKinds = () => { kinds.replaceChildren(hrSeg(Object.entries(Hb.data.kinds), f.kind, k => { f.kind = k; unit.hidden = k !== 'unit'; drawKinds(); }, 'ชนิด')); };
+    drawKinds();
+    const every = hrField('ตรวจฉบับใหม่', hrSelect(HB_EVERY, 'week'));
+    const sh = hrSheet('เชื่อมแหล่ง', [url, up, pick, adv, kinds, unit, name, every], [nsEl('small', '', 'ยังไม่มีผลจนกว่าจะอนุมัติกฎ'), hrMain('เชื่อม', async () => {
+      const form = { name: name.input.value.trim(), kind: f.kind, unitId: unit.input.value, every: every.input.value };
+      if (f.file) {
+        if (f.file.size > 10 * 1024 * 1024) return hrWarn('ไฟล์ใหญ่เกิน 10 MB');
+        Object.assign(form, { fileName: f.file.name, mimeType: srcMimeOf(f.file), base64: await readFileBase64(f.file) });
+      } else if (url.input.value.trim()) form.url = url.input.value.trim();
+      else if (text.value.trim()) form.text = text.value.trim();
+      else return hrWarn('วางลิงก์ หรือเลือกไฟล์ก่อน');
+      const res = await ppCall('apiHandbookAdd', [form]);
+      if (!res) return;
+      sh.close();
+      await hbReadAll(res.sourceId);
+    })]);
+  }
+  async function hbCheckNow(id) {
+    const res = await ppCall('apiHandbookCheck', [id]);
+    if (res) await hbLoad();
+  }
+  function hbSet(s) {
+    const name = ppField('ชื่อ', s.name, { maxlength: 120 });
+    const every = hrField('ตรวจฉบับใหม่', hrSelect(HB_EVERY, s.every));
+    every.hidden = s.via === 'file';
+    const del = hrSide('เลิกใช้แหล่งนี้', async () => {
+      const r = await Swal.fire({ icon: 'warning', title: 'เลิกใช้แหล่งนี้?', text: 'กฎ ' + s.count + ' ข้อจากแหล่งนี้จะไม่มีผลอีก', showCancelButton: true, confirmButtonText: 'เลิกใช้', cancelButtonText: 'กลับ' });
+      if (!r.isConfirmed || !(await ppCall('apiHandbookRemove', [s.id]))) return;
+      sh.close();
+      hbGo('home');
+      await hbLoad();
+    }, 'btn-outline-danger');
+    const sh = hrSheet('ตั้งค่า', [name, every], [del, hrMain('บันทึก', async () => {
+      const f = { name: name.input.value.trim() };
+      if (s.via !== 'file') f.every = every.input.value;
+      if (!(await ppCall('apiHandbookSet', [s.id, f]))) return;
+      sh.close();
+      await hbLoad();
+    })]);
+  }
+
+  // กฎ 1 ข้อ · id ว่าง = เพิ่มเอง
+  async function hbRule(id) {
+    const info = id ? await ppCall('apiHandbookRuleInfo', [id], false) : { rule: { text: '', ref: '', topic: 'content', good: '', bad: '', uses: ['draft', 'check', 'ask'], on: true, kind: 'unit' }, log: [], isAdmin: true, topics: Hb.data.topics };
+    if (!info) return;
+    const r = info.rule;
+    const kids = [];
+    if (id) kids.push(nsEl('small', 'pp-hint', [r.source, r.ref].filter(Boolean).join(' · ')));
+    if (!info.isAdmin) {
+      kids.push(nsEl('div', 'hr-box hr-pre', r.text));
+      [['ถูก', r.good, 'ok'], ['ผิด', r.bad, 'bad']].forEach(([t, v, tone]) => { if (v) { const p = nsEl('p', 'hb-ex'); p.append(hrBadge(t, tone), document.createTextNode(' ' + v)); kids.push(p); } });
+    }
+    const E = {};
+    if (info.isAdmin) {
+      const field = (k, label, rows, max) => { E[k] = hrArea(r[k], rows, { maxlength: max }); kids.push(hrField(label, E[k])); };
+      field('text', 'กฎ', 3, 1000);
+      E.ref = ppField('อ้างอิง', r.ref, { maxlength: 60, placeholder: 'เช่น ข้อ 12' });
+      E.topic = hrField('เรื่อง', hrSelect(Object.entries(info.topics), r.topic));
+      kids.push(E.ref, E.topic);
+      if (!id) {
+        E.kind = hrField('ชนิด', hrSelect([['unit', 'ของหน่วย'], ['guide', 'คู่มือ (ทุกหน่วย)']], 'unit'));
+        E.unit = hrField('กอง', hrSelect(Hb.data.units.map(u => [u.unitId, u.name]), Hb.data.unitId));
+        kids.push(E.kind, E.unit);
+      }
+      field('good', 'ตัวอย่างที่ถูก', 1, 300);
+      field('bad', 'ตัวอย่างที่ผิด', 1, 300);
+      kids.push(nsEl('h3', 'hr-h', 'ใช้ที่ไหน'));
+      E.uses = Object.keys(HB_USE).map(k => { const c = hrCheck(HB_USE[k], r.uses.indexOf(k) !== -1); c.k = k; kids.push(c); return c; });
+      const lock = () => E.uses.forEach(c => { c.input.disabled = E.topic.input.value === 'page' && c.k !== 'ask'; if (c.input.disabled) c.input.checked = false; });
+      E.topic.input.addEventListener('change', lock);
+      lock();
+      E.on = hrCheck('เปิดใช้กฎนี้', r.on);
+      if (id) kids.push(E.on);
+    }
+    if (r.original) kids.push(nsEl('h3', 'hr-h', 'ต้นฉบับ'), nsEl('div', 'hr-box hr-pre', r.original));
+    if (info.log.length) {
+      kids.push(nsEl('h3', 'hr-h', 'ประวัติ'));
+      info.log.forEach(l => kids.push(nsEl('p', 'pp-hint', [HB_LOG[l.kind] || l.kind, l.by, formatThaiStamp(l.at)].filter(Boolean).join(' · ') + (l.kind === 'edit' ? '\nเดิม: ' + l.old : ''))));
+    }
+    const sh = hrSheet(id ? 'กฎ' : 'เพิ่มกฎเอง', kids, info.isAdmin ? [hrMain('บันทึก', async () => {
+      const f = { text: E.text.value.trim(), ref: E.ref.input.value.trim(), topic: E.topic.input.value, good: E.good.value.trim(), bad: E.bad.value.trim(), uses: E.uses.filter(c => c.input.checked).map(c => c.k) };
+      if (!f.text) return hrWarn('พิมพ์กฎก่อน');
+      if (id) f.on = E.on.input.checked; else Object.assign(f, { kind: E.kind.input.value, unitId: E.unit.input.value });
+      if (!(await ppCall('apiHandbookRule', [id, f]))) return;
+      sh.close();
+      if (AppNav.page === 'library') await hbLoad();
+    })] : null, true);
+  }
+</script>

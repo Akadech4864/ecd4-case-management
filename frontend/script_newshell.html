@@ -58,10 +58,10 @@
       { k: 'home', t: 'หน้าแรก', ic: 'home', fa: 'fa-house', kw: 'home เริ่มต้น สรุป', go: ['showPage', 'home'] },
       { k: 'cases', t: 'คดี', ic: 'folder', fa: 'fa-folder-open', kw: 'case', go: ['showCaseCat', ''], sub: [
         { k: 'all', t: 'ทั้งหมด', kw: 'คดีทั้งหมด รายการคดี', go: ['showCaseCat', ''], count: '' },
+        { k: 'big', t: 'คดีสำคัญ', kw: 'ลิงก์คดี เว็บของคดี คดีใหญ่', go: ['showPage', 'bigcases'] },
         { k: 'general', t: 'อาญาทั่วไป', kw: 'คดีอาญาทั่วไป ฉ้อโกง ร้องทุกข์', go: ['showCaseCat', 'general'], count: 'general' },
         { k: 'gambling', t: 'เว็บพนัน', kw: 'คดีเว็บพนัน พนันออนไลน์', go: ['showCaseCat', 'gambling'], count: 'gambling' },
-        { k: 'nominee', t: 'นอมินี', kw: 'คดีนอมินี นิติบุคคล บริษัท ต่างด้าว', go: ['showPage', 'companies'], count: 'nominee' },
-        { k: 'big', t: 'คดีสำคัญ', kw: 'ลิงก์คดี เว็บของคดี คดีใหญ่', go: ['showPage', 'bigcases'] }
+        { k: 'nominee', t: 'นอมินี', kw: 'คดีนอมินี นิติบุคคล บริษัท ต่างด้าว', go: ['showPage', 'companies'], count: 'nominee' }
       ] },
       { k: 'invest', t: 'งานสืบสวน', ic: 'target', fa: 'fa-crosshairs', kw: 'สืบสวน โทรศัพท์ เบส', go: ['showPage', 'phone'], sub: [
         { k: 'phone', t: 'วิเคราะห์โทรศัพท์', kw: 'เบสโทรศัพท์ เบสนอน เสา พิกัด CDR voice data IMEI IMSI', go: ['showPage', 'phone'] },
@@ -544,6 +544,12 @@
       box.dataset.nsAt = s.on;
       nsCenterIn(box, box.querySelector('.is-on'));
     });
+    nsSubMore();
+  }
+  // มือถือ: ยังมีเมนูย่อยเลยขอบขวา → ขอบจางบอกว่าเลื่อนได้
+  function nsSubMore() {
+    const box = document.getElementById('nsSub');
+    if (box) box.dataset.more = box.scrollWidth - box.clientWidth - box.scrollLeft > 6 ? '1' : '0';
   }
 
   function nsDrawTop() {
@@ -868,6 +874,9 @@
     top.append(back, mlogo, host, subT, nsEl('div', 'ns-grow'), search, ask, theme, reload, help, bell, avatar);
     const chips = only(nsEl('div'));
     chips.id = 'nsSub';
+    chips.addEventListener('scroll', nsSubMore, { passive: true });
+    window.addEventListener('resize', nsSubMore);
+    if (typeof MutationObserver === 'function') new MutationObserver(nsSubMore).observe(chips, { childList: true, subtree: true, characterData: true });   // ตัวเลขจำนวนคดีมาทีหลัง
     chips.setAttribute('role', 'navigation');
     chips.setAttribute('aria-label', 'เมนูย่อย');
     mainCol.prepend(top, chips);

@@ -401,9 +401,10 @@
     html[data-shell="new"] #nsTop .ns-grow { display: none; }
     html[data-shell="new"] #nsTop .crumbs > :not(:last-child) { display: none; }
     html[data-shell="new"] #nsTop .crumb { max-width: 100%; font-size: 1rem; }
-    html[data-shell="new"][data-ns-subs="1"] #nsSub { display: flex; gap: 6px; padding: 0 12px 8px; overflow-x: auto; scrollbar-width: none; font: 500 0.8125rem/1 var(--ns-font); -webkit-font-smoothing: antialiased; }
+    html[data-shell="new"][data-ns-subs="1"] #nsSub { display: flex; gap: 4px; padding: 0 12px 8px; overflow-x: auto; scrollbar-width: none; font: 500 0.8125rem/1 var(--ns-font); -webkit-font-smoothing: antialiased; }
+    html[data-shell="new"] #nsSub[data-more="1"] { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent); }
     html[data-shell="new"] #nsSub .ns-chip { display: inline-flex; align-items: center; min-height: 44px; flex: none; }
-    html[data-shell="new"] #nsSub .ns-chip > span { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px; border-radius: 999px; background: rgba(255, 255, 255, .12); color: #FFFFFF; white-space: nowrap; }
+    html[data-shell="new"] #nsSub .ns-chip > span { display: inline-flex; align-items: center; gap: 5px; height: 34px; padding: 0 11px; border-radius: 999px; background: rgba(255, 255, 255, .12); color: #FFFFFF; white-space: nowrap; }
     html[data-shell="new"] #nsSub .ns-chip.is-on > span { background: var(--ns-acc); color: var(--ns-acc-ink); font-weight: 600; }
     html[data-shell="new"] #nsSub .sb-count { all: unset; font-size: 0.75rem; opacity: .8; font-variant-numeric: tabular-nums; }
     html[data-shell="new"] #nsSub .sb-count:empty { display: none; }

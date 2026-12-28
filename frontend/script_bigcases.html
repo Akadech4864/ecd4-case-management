@@ -42,7 +42,7 @@
     wrap.append(h);
     if (Bc.error) wrap.append(hrEmpty('เปิดไม่ได้', Bc.error, 'alert'), hbBtn('ลองใหม่', 'refresh', loadBigCasesPage));
     else if (!d) wrap.append(nsEl('p', 'ns-empty', 'กำลังโหลด…'));
-    else if (!d.items.length) wrap.append(hrEmpty('ยังไม่มีลิงก์', d.isAdmin ? 'กด "เพิ่มลิงก์" แล้ววางลิงก์เว็บของคดี' : 'ผู้ดูแลเป็นคนเพิ่มและเลือกว่าใครเห็น', 'link'));
+    else if (!d.items.length) wrap.append(hrEmpty('ยังไม่มีลิงก์', d.isAdmin ? 'กด "เพิ่มลิงก์" ใส่ชื่อคดีและลิงก์เว็บ แล้วแตะชื่อคดีเพื่อเปิดได้เลย' : 'ผู้ดูแลเป็นคนเพิ่มและเลือกว่าใครเห็น', 'link'));
     else {
       const grid = nsEl('div', 'bk-grid');
       d.items.forEach((x, i) => grid.append(bcCard(x, i, d)));

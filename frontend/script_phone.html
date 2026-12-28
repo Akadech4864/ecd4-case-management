@@ -250,9 +250,9 @@
     const dates = a.ev.length ? telDay(PhoneEngine.dayOf(a.ev[0].t)) + ' – ' + telDay(PhoneEngine.dayOf(a.ev[a.ev.length - 1].t)) : '';
     sub.textContent = [Tel.num, a.who[0] && a.who[0].name, dates, telN(a.ev.length) + ' รายการ', Tel.ds.dup ? 'ตัดซ้ำทั้งชุด ' + telN(Tel.ds.dup) : ''].filter(Boolean).join(' · ');
     const geo = nsEl('small', 'bk-m', Tel.geo); geo.id = 'telGeo'; geo.setAttribute('role', 'status');
-    wrap.append(sub, hrSeg([['sleep', 'เบสนอน'], ['life', 'พฤติกรรม'], ['walk', 'จุดเดินเบส'], ['map', 'แผนที่'], ['talk', 'คู่สนทนา'], ['rows', 'รายการ']], Tel.tab, k => { Tel.tab = k; telDraw(); }, 'มุมมอง'), geo);
+    wrap.append(sub, hrSeg([['sleep', 'เบสนอน'], ['life', 'พฤติกรรม'], ['walk', 'จุดเดินเบส'], ['route', 'เส้นทาง'], ['map', 'แผนที่'], ['talk', 'คู่สนทนา'], ['rows', 'รายการ']], Tel.tab, k => { Tel.tab = k; telDraw(); }, 'มุมมอง'), geo);
     if (Tel.ds.badId || Tel.ds.badTime) wrap.append(nsEl('p', 'pp-hint', [Tel.ds.badId ? 'IMSI/IMEI ไม่ครบหลัก ' + telN(Tel.ds.badId) + ' รายการ (ไฟล์เคยถูกบันทึกด้วย Excel ใช้ไฟล์ต้นฉบับจะครบ)' : '', Tel.ds.badTime ? 'อ่านเวลาไม่ได้ ' + telN(Tel.ds.badTime) + ' บรรทัด' : ''].filter(Boolean).join(' · ')));
-    ({ sleep: telSleep, life: telLife, walk: telWalk, map: telMapTab, talk: telTalk, rows: telRows })[Tel.tab](wrap, a);
+    ({ sleep: telSleep, life: telLife, walk: telWalk, route: telRoute, map: telMapTab, talk: telTalk, rows: telRows })[Tel.tab](wrap, a);
   }
 
   /* ---------- เบสนอน ---------- */
@@ -377,7 +377,14 @@
     th.append(h); t.append(th, b); box.append(t);
     return box;
   }
+  // เส้นทางตามวันเวลา (phoneroute.html) — ใส่หน้าก่อน แล้ววาดใน telMaps เพราะต้องรู้ความกว้างจริง
+  function telRoute(wrap) { const h = nsEl('div'); h.id = 'telRoute'; wrap.append(h); }
   function telMaps() {
+    const way = document.getElementById('telRoute');
+    if (way) {
+      Tel.map = PhoneRoute.view(way, { ev: telA().ev, at: i => telPt(Tel.ds.sites[i]), name: i => [Tel.ds.sites[i].name, PhoneEngine.placeText(Tel.ds.sites[i])], state: Tel.way = Tel.way || {}, leaflet: () => (typeof L === 'undefined' ? Promise.reject(new Error('no map')) : Promise.resolve(L)) });
+      return;
+    }
     const host = document.getElementById('telMap');
     if (!host) return;
     if (typeof L === 'undefined') return host.replaceChildren(nsEl('p', 'ns-empty', 'โหลดแผนที่ไม่สำเร็จ'));

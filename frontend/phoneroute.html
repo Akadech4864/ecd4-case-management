@@ -1,0 +1,225 @@
+<script>
+  /* ================= รอบ 98: เส้นทางตามวันเวลา (แผนที่เลขลำดับ + แถบเลื่อนด้วยนิ้ว) =================
+     ใช้ร่วมกับเว็บของคดี (คัดลอกทั้งก้อน) จึงไม่พึ่งฟังก์ชันอื่นของระบบ
+     จุด = เสาที่เครื่องใช้ · เส้น = ลำดับเวลา ไม่ใช่ทางที่เดินจริง · ช่วงไม่มีข้อมูลต้องบอก ห้ามเดาตำแหน่งระหว่างจุด */
+  const PhoneRoute = (function() {
+    const DAY = 86400, SWING = 600, QUIET = 1800, MON = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+    const LV = { tam: 'กลางตำบล', amp: 'กลางอำเภอ', prov: 'กลางจังหวัด' };
+    const two = n => String(n).padStart(2, '0');
+    const dm = d => { const x = new Date(d * DAY * 1000); return x.getUTCDate() + ' ' + MON[x.getUTCMonth()]; };
+    const dmy = d => dm(d) + ' ' + String(new Date(d * DAY * 1000).getUTCFullYear() + 543).slice(-2);
+    const hm = t => { const s = ((t % DAY) + DAY) % DAY; return two(Math.floor(s / 3600)) + ':' + two(Math.floor(s / 60) % 60); };
+    const dayOf = t => Math.floor(t / DAY);
+    const long = s => { const m = Math.round(s / 60), h = Math.floor(m / 60); return h >= 24 ? Math.floor(h / 24) + ' วัน ' + (h % 24) + ' ชม.' : h ? h + ' ชม.' + (m % 60 ? ' ' + (m % 60) + ' นาที' : '') : m + ' นาที'; };
+    function km(a, b) {
+      const r = x => x * Math.PI / 180, h = Math.sin(r(b[0] - a[0]) / 2) ** 2 + Math.cos(r(a[0])) * Math.cos(r(b[0])) * Math.sin(r(b[1] - a[1]) / 2) ** 2;
+      return 12742 * Math.asin(Math.sqrt(h));
+    }
+
+    /* เหตุการณ์ (เรียงเวลา) → จุดแวะ · เสาที่สลับไปกลับภายใน 10 นาที = จุดเดียว เก็บจำนวนและชื่อเสาไว้ครบ */
+    function stops(ev, at) {
+      const out = [];
+      const top = o => Object.keys(o).sort((a, b) => o[b] - o[a])[0];
+      const put = (x, e, k) => { x.n++; x.last = e.t; x.to = Math.max(x.to, e.t, e.e || 0); x.tw[e.s] = (x.tw[e.s] || 0) + 1; x.at[k] = (x.at[k] || 0) + 1; x.k = top(x.at); const u = x.uses[x.uses.length - 1], b = Math.max(e.t, e.e || 0); if (u && e.t - u[1] <= QUIET) u[1] = Math.max(u[1], b); else x.uses.push([e.t, b]); };
+      const join = (x, y) => { x.n += y.n; x.last = Math.max(x.last, y.last); x.to = Math.max(x.to, y.to); ['tw', 'at'].forEach(f => Object.keys(y[f]).forEach(k => { x[f][k] = (x[f][k] || 0) + y[f][k]; })); x.k = top(x.at); const l = x.uses.concat(y.uses).sort((a, b) => a[0] - b[0]); x.uses = []; l.forEach(q => { const u = x.uses[x.uses.length - 1]; if (u && q[0] - u[1] <= QUIET) u[1] = Math.max(u[1], q[1]); else x.uses.push(q.slice()); }); };
+      const key = {};
+      ev.forEach(e => {
+        if (!(e.s >= 0)) return;
+        if (key[e.s] === undefined) { const p = at(e.s); key[e.s] = p ? p[0].toFixed(4) + ',' + p[1].toFixed(4) : 's' + e.s; }
+        const k = key[e.s], a = out[out.length - 1];
+        if (a && (a.k === k || (a.at[k] && e.t - a.last <= SWING))) return put(a, e, k);
+        for (let j = out.length - 2; j >= 0 && e.t - out[j].last <= SWING; j--) if (out[j].at[k]) { out.splice(j + 1).forEach(y => join(out[j], y)); return put(out[j], e, k); }
+        const x = { from: e.t, to: e.t, last: e.t, n: 0, tw: {}, at: {}, uses: [], k };
+        put(x, e, k);
+        out.push(x);
+      });
+      const L = [];
+      out.forEach(x => { const a = L[L.length - 1]; if (a && a.k === x.k) join(a, x); else L.push(x); });
+      return L.map((x, i) => {
+        const tw = Object.keys(x.tw).map(Number).sort((a, b) => x.tw[b] - x.tw[a]), s = tw.find(q => key[q] === x.k);
+        const end = L[i + 1] ? Math.min(x.to, L[i + 1].from) : x.to;
+        return { no: i + 1, s, k: x.k, p: at(s) || null, from: x.from, to: end, n: x.n, towers: tw, uses: x.uses.map(u => [u[0], Math.min(u[1], end)]) };
+      });
+    }
+
+    // เวลานี้อยู่ที่จุดไหน · leg = กำลังอยู่ระหว่างจุด i กับจุดถัดไป (ไม่มีข้อมูล) · quiet = จุดเดิม แต่ไม่ได้ใช้เครื่องนานเท่านี้
+    function where(list, t) {
+      let i = -1;
+      while (i + 1 < list.length && list[i + 1].from <= t) i++;
+      const u = i >= 0 ? list[i].uses : [], j = u.findIndex(q => q[0] > t);
+      return { i, leg: i >= 0 && i + 1 < list.length && t > list[i].to ? 1 : 0, quiet: j > 0 && t > u[j - 1][1] ? u[j][0] - u[j - 1][1] : 0 };
+    }
+
+    const CSS = '.rt{--rl:var(--ns-line2,var(--line,#D3D9E3));--rm:var(--ns-ink3,var(--mut,#5B6B7F));--rs:var(--ns-surface,var(--card,#fff));display:flex;flex-direction:column;gap:12px}'
+      + '.rt button,.rt input{font:inherit;color:inherit}.rt-top{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.rt-top b{min-width:9.5em;text-align:center;font-weight:600}'
+      + '.rt .rt-b{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;padding:0 12px;border:1px solid var(--rl);border-radius:12px;background:var(--rs);cursor:pointer}.rt-b:disabled{opacity:.35;cursor:default}.rt-b[aria-pressed="true"]{background:#FFD403;border-color:#FFD403;color:#00264D;font-weight:600}.rt-g{display:flex;gap:6px}'
+      + '.rt-top input{min-height:44px;font-size:16px;padding:0 10px;border:1px solid var(--rl);border-radius:12px;background:var(--rs)}'
+      + '.rt-map{height:min(46vh,480px);min-height:280px;border:1px solid var(--rl);border-radius:16px;overflow:hidden;z-index:0;display:grid;place-items:center}'
+      + '.rt-pan{border:1px solid var(--rl);border-radius:16px;background:var(--rs);padding:12px}.rt-hd{display:flex;gap:10px;align-items:center}.rt-no{flex:none;min-width:40px;height:40px;padding:0 10px;border-radius:20px;display:grid;place-items:center;background:#FFD403;color:#00264D;font-weight:700;font-size:16px;white-space:nowrap}.rt-now{flex:1;min-width:0;min-height:4.2em;display:flex;flex-direction:column;justify-content:center;line-height:1.4}.rt-now b{font-weight:600}.rt-now small{color:var(--rm);font-size:14px;overflow-wrap:anywhere}'
+      + '.rt-bar{position:relative;height:76px;margin:6px 14px 0;touch-action:none;cursor:pointer;user-select:none;-webkit-user-select:none}.rt-bar:focus-visible{outline:2px solid #0B57D0;outline-offset:6px;border-radius:8px}.rt-bar>*{position:absolute;pointer-events:none}'
+      + '.rt-tr{left:0;right:0;top:34px;height:6px;border-radius:3px;background:var(--rl)}.rt-s{top:30px;height:14px;min-width:4px;border-radius:3px;background:#3F83F1}.rt-s.rt-late{background:#8492A6}.rt-n{top:6px;transform:translateX(-50%);font-size:12px;line-height:18px;color:var(--rm)}.rt-d{top:54px;transform:translateX(-50%);font-size:12px;line-height:18px;color:var(--rm);white-space:nowrap}.rt-m{top:24px;height:26px;border-left:1px solid var(--rl)}'
+      + '.rt-h{top:22px;width:30px;height:30px;margin-left:-15px;border-radius:50%;background:#FFD403;border:3px solid #00264D;box-shadow:0 1px 5px rgba(0,0,0,.35)}'
+      + '.rt-pin{display:grid;place-items:center;width:auto!important;height:26px!important;min-width:26px;padding:0 6px;margin:0!important;border-radius:13px;background:#00264D;color:#fff;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4);font:700 13px/1 sans-serif;white-space:nowrap;translate:-50% -50%}.rt-pin.rt-late{background:#fff;color:#5B6B7F;border-color:#8492A6}.rt-pin.rt-on{background:#FFD403;color:#00264D;border-color:#00264D;font-size:16px;height:34px!important;min-width:34px;border-radius:17px;z-index:9999!important}'
+      + '.rt-arw{width:14px!important;height:14px!important;margin:-7px 0 0 -7px!important;pointer-events:none!important}.rt-arw i{display:block;width:0;height:0;border:6px solid transparent;border-left:11px solid #0B57D0;border-right:0;margin:1px}.rt-arw.rt-late i{border-left-color:#8492A6}.rt-arw.rt-on i{border-left-color:#D9480F}.rt-arw.rt-hid{display:none}'
+      + '.rt-hint{margin:0;color:var(--rm);font-size:14px}.rt-list{border:1px solid var(--rl);border-radius:16px;background:var(--rs);overflow:hidden}.rt .rt-row{display:flex;gap:10px;align-items:center;width:100%;min-height:52px;padding:8px 12px;border:0;border-bottom:1px solid var(--rl);background:none;text-align:left;cursor:pointer}.rt .rt-row:last-child{border-bottom:0}.rt-row[aria-current="true"]{box-shadow:inset 4px 0 #FFD403}.rt-row>i{flex:none;min-width:30px;font-style:normal;font-weight:700;text-align:center}.rt-row>span{flex:1;min-width:0}.rt-row b{display:block;font-weight:600;overflow-wrap:anywhere}.rt-row small{display:block;color:var(--rm);font-size:14px}'
+      + '@media (max-width:640px){.rt-map{height:44vh;min-height:260px}.rt-top b{flex:1;min-width:0}.rt-top .rt-g{width:100%}.rt-g .rt-b[data-rt-span]{flex:1}}';
+
+    const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
+    const btn = (text, label, on) => { const b = el('button', 'rt-b', text); b.type = 'button'; if (label) b.setAttribute('aria-label', label); b.addEventListener('click', on); return b; };
+
+    /* o = { ev: [{t, e?, s}] เรียงเวลา · at(s) → [lat, lng, ระดับ] | null · name(s) → [ชื่อเสา, สถานที่] · leaflet() → Promise<L> · state: จำช่วงที่ดู } */
+    function view(host, o) {
+      const ev = o.ev.filter(e => e.s >= 0), st = o.state, days = Array.from(new Set(ev.map(e => dayOf(e.t))));
+      let map = null, dead = false, draw = null, list = [], t = 0, frame = 0;
+      const kill = () => { if (map) { try { map.remove(); } catch (e) { /* ถูกถอดไปแล้ว */ } map = null; } draw = null; };
+      const remove = () => { dead = true; kill(); host.replaceChildren(); };
+      if (!days.length) { host.replaceChildren(el('p', 'rt-hint', 'ไม่มีข้อมูลเสาของเบอร์นี้')); return { remove }; }
+      if (!st.span) st.span = 3;
+      if (days.indexOf(st.end) === -1) st.end = days[days.length - 1];
+
+      function render() {
+        kill();
+        const d0 = st.end - st.span + 1, T0 = d0 * DAY, T1 = (st.end + 1) * DAY, i = days.indexOf(st.end);
+        list = stops(ev.filter(e => e.t >= T0 && e.t < T1), o.at);
+        const root = el('div', 'rt'), css = el('style'), top = el('div', 'rt-top'), seg = el('div', 'rt-g'), go = d => { st.end = d; render(); };
+        css.textContent = CSS;
+        const before = days.filter(d => d < d0).pop(), first = days.find(d => d > st.end), after = first === undefined ? undefined : days.filter(d => d >= first && d < first + st.span).pop();
+        const prev = btn('‹', 'ช่วงก่อนหน้า', () => go(before)), next = btn('›', 'ช่วงถัดไป', () => go(after));
+        prev.dataset.rt = 'prev'; next.dataset.rt = 'next'; prev.disabled = before === undefined; next.disabled = after === undefined;
+        [1, 3, 7].forEach(n => { const b = btn(n + ' วัน', '', () => { st.span = n; render(); }); b.dataset.rtSpan = n; b.setAttribute('aria-pressed', String(st.span === n)); seg.append(b); });
+        const pick = Object.assign(el('input'), { type: 'date', value: new Date(st.end * DAY * 1000).toISOString().slice(0, 10), min: new Date(days[0] * DAY * 1000).toISOString().slice(0, 10), max: new Date(days[days.length - 1] * DAY * 1000).toISOString().slice(0, 10) });
+        pick.setAttribute('aria-label', 'ไปวันที่');
+        pick.addEventListener('change', () => { const d = Math.floor(Date.parse(pick.value) / 864e5); if (!isNaN(d)) go(days.filter(x => x <= d).pop() || days[0]); });
+        top.append(prev, el('b', '', st.span === 1 ? dmy(st.end) : dm(d0) + ' – ' + dmy(st.end)), next, seg, pick);
+
+        const box = el('div', 'rt-map'), pan = el('div', 'rt-pan'), hd = el('div', 'rt-hd'), no = el('div', 'rt-no'), now = el('div', 'rt-now'), bar = el('div', 'rt-bar'), knob = el('div', 'rt-h');
+        const head = el('b'), l1 = el('small'), l2 = el('small');
+        now.append(head, l1, l2);
+        const step = d => { const w = where(list, t), j = Math.max(0, Math.min(list.length - 1, d > 0 ? w.i + 1 : w.leg ? w.i : w.i - 1)); set(list[j].from); };
+        const back = btn('◀', 'จุดก่อนหน้า', () => step(-1)), fwd = btn('▶', 'จุดถัดไป', () => step(1));
+        back.dataset.rt = 'back'; fwd.dataset.rt = 'fwd';
+        hd.append(no, now, back, fwd);
+
+        /* แถบวันเวลา */
+        const pc = x => ((x - T0) / (T1 - T0) * 100) + '%', W = () => bar.getBoundingClientRect().width || 340;
+        bar.tabIndex = 0;
+        [['role', 'slider'], ['aria-label', 'เลื่อนวันเวลา'], ['aria-valuemin', T0], ['aria-valuemax', T1]].forEach(([k, v]) => bar.setAttribute(k, v));
+        bar.append(el('div', 'rt-tr'));
+        const mark = (cls, x, text) => { const n = el('div', cls, text); n.style.left = pc(x); bar.append(n); return n; };
+        for (let d = d0; d <= st.end; d++) { if (d > d0) mark('rt-m', d * DAY); if (st.span > 1) mark('rt-d', (d + 0.5) * DAY, dm(d)); }
+        if (st.span === 1) [0, 6, 12, 18, 24].forEach(h => mark('rt-d', T0 + h * 3600, two(h) + ':00'));
+        const segs = [];
+        list.forEach((x, j) => x.uses.forEach(u => { const n = mark('rt-s', u[0]); n.style.width = ((u[1] - u[0]) / (T1 - T0) * 100) + '%'; segs.push([n, j]); }));
+        bar.append(knob);
+        pan.append(hd, bar);
+        const rows = list.map((x, j) => {
+          const r = el('button', 'rt-row'), g = el('span'), nm = o.name(x.s), a = list[j - 1];
+          r.type = 'button';
+          const same = dayOf(x.from) === dayOf(x.to);
+          g.append(el('b', '', nm[1] || nm[0]), el('small', '', dmy(dayOf(x.from)) + ' ' + hm(x.from) + (x.to - x.from >= 60 ? '–' + (same ? '' : dm(dayOf(x.to)) + ' ') + hm(x.to) : '') + ' · ' + x.n + ' ครั้ง' + (a && a.p && x.p ? ' · ห่างจุดก่อนราว ' + Math.round(km(a.p, x.p)) + ' กม.' : '')),
+            el('small', '', 'เสา ' + nm[0] + (x.towers.length > 1 ? ' และอีก ' + (x.towers.length - 1) + ' เสา' : '') + (x.p ? '' : ' · ยังไม่มีพิกัด')));
+          r.append(el('i', '', String(x.no)), g);
+          r.addEventListener('click', () => { set(x.from); if (box.scrollIntoView) box.scrollIntoView({ block: 'center', behavior: 'smooth' }); });
+          return r;
+        });
+        const table = el('div', 'rt-list'); table.append(...rows);
+        const lv = Array.from(new Set(list.map(x => x.p && LV[x.p[2]]).filter(Boolean)));
+        root.append(css, top, box, pan, el('p', 'rt-hint', 'เส้นโยงตามลำดับเวลา ไม่ใช่ทางที่เดินจริง' + (lv.length ? ' · บางจุดใช้พิกัด' + lv.join(' / ') : '') + ' · เสาที่สลับกันใน 10 นาทีนับเป็นจุดเดียว'), table);
+        host.replaceChildren(root);
+
+        /* เลขบนแถบ: ใส่เท่าที่ไม่ทับกัน (ตัวที่เลือกอยู่ดูที่วงเลขด้านบน) */
+        let edge = -99;
+        list.forEach(x => { const px = (x.from - T0) / (T1 - T0) * W(); if (px - edge < 20) return; edge = px; mark('rt-n', x.from, String(x.no)); });
+        bar.append(knob);
+
+        const paint = () => {
+          frame = 0;
+          const w = where(list, t), x = list[w.i], y = w.leg ? list[w.i + 1] : null;
+          no.textContent = !x ? '–' : y ? x.no + ' → ' + y.no : String(x.no);
+          head.textContent = dmy(dayOf(t)) + ' ' + hm(t) + ' น.';
+          if (!x) { l1.textContent = 'ยังไม่มีข้อมูลในช่วงนี้'; l2.textContent = ''; }
+          else if (y) { l1.textContent = 'ไม่มีข้อมูล ' + long(y.from - x.to) + (x.p && y.p ? ' · สองจุดห่างราว ' + Math.round(km(x.p, y.p)) + ' กม.' : ''); l2.textContent = (o.name(x.s)[1] || o.name(x.s)[0]) + ' → ' + (o.name(y.s)[1] || o.name(y.s)[0]); }
+          else { const nm = o.name(x.s); l1.textContent = nm[1] || nm[0]; l2.textContent = w.quiet ? 'ไม่มีการใช้เครื่อง ' + long(w.quiet) + ' ก่อนและหลังใช้ที่จุดนี้' : 'เสา ' + nm[0] + (w.i === list.length - 1 && t > x.to ? ' · รายการสุดท้ายของช่วงนี้ ' + hm(x.to) : ''); }
+          knob.style.left = pc(t);
+          bar.setAttribute('aria-valuenow', Math.round(t));
+          bar.setAttribute('aria-valuetext', head.textContent + ' จุด ' + no.textContent + ' ' + l1.textContent);
+          back.disabled = w.i < 1 && !w.leg; fwd.disabled = w.i >= list.length - 1;
+          segs.forEach(([n, j]) => n.classList.toggle('rt-late', j > w.i));
+          rows.forEach((r, j) => { if (j === w.i && !y) r.setAttribute('aria-current', 'true'); else r.removeAttribute('aria-current'); });
+          if (draw) draw(w);
+        };
+        const set = x => { t = st.t = Math.max(T0, Math.min(T1 - 1, x)); if (!frame) frame = requestAnimationFrame(() => { if (!dead && root.parentNode) paint(); else frame = 0; }); };
+        let held = false;
+        const move = e => {
+          const r = bar.getBoundingClientRect(), w = r.width || 340, px = Math.max(0, Math.min(w, e.clientX - r.left));
+          let x = T0 + px / w * (T1 - T0), best = 7;
+          list.forEach(q => { const d = Math.abs((q.from - T0) / (T1 - T0) * w - px); if (d < best) { best = d; x = q.from; } });   // ใกล้จุดไหน ดูดเข้าจุดนั้น
+          set(x);
+        };
+        bar.addEventListener('pointerdown', e => { if (e.button) return; held = true; try { bar.setPointerCapture(e.pointerId); } catch (x) { /* ไม่มีก็ยังเลื่อนได้ */ } move(e); });
+        bar.addEventListener('pointermove', e => { if (held) move(e); });
+        ['pointerup', 'pointercancel'].forEach(k => bar.addEventListener(k, () => { held = false; }));
+        bar.addEventListener('keydown', e => {
+          if (e.key === 'ArrowRight' || e.key === 'ArrowUp') step(1); else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') step(-1); else if (e.key === 'Home') set(list[0].from); else if (e.key === 'End') set(list[list.length - 1].from); else return;
+          e.preventDefault();
+        });
+        t = st.t >= T0 && st.t < T1 ? st.t : list[list.length - 1].from;
+        paint();
+        o.leaflet().then(L => { if (!dead && box.isConnected) { draw = mapOn(L, box, set); draw(where(list, t)); } }).catch(() => { if (!dead) box.replaceChildren(el('p', 'rt-hint', 'โหลดแผนที่ไม่สำเร็จ แถบเวลาและรายการยังใช้ได้')); });
+      }
+
+      function mapOn(L, box, set) {
+        box.style.display = 'block';
+        const M = map = L.map(box, { scrollWheelZoom: false });
+        const pts = list.filter(x => x.p).map(x => [x.p[0], x.p[1]]);
+        if (pts.length) M.fitBounds(pts, { padding: [36, 36], maxZoom: 14 }); else M.setView([13.75, 100.5], 6);
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, referrerPolicy: 'strict-origin-when-cross-origin', attribution: '&copy; OpenStreetMap' }).addTo(M);
+        const tip = s => { const n = el('span'), nm = o.name(s); n.textContent = nm[0] + (nm[1] ? ' · ' + nm[1] : ''); return n; };
+        /* เส้น: โค้งเล็กน้อยไปทางเดียวกันเสมอ ขาไปกับขากลับจึงไม่ทับกัน */
+        const seen = {}, legs = {};
+        for (let j = 1; j < list.length; j++) {
+          const a = list[j - 1], b = list[j];
+          if (!a.p || !b.p) continue;
+          const k = a.k + '>' + b.k, rep = Math.min(5, seen[k] = (seen[k] || 0) + 1) - 1;
+          const A = M.project([a.p[0], a.p[1]], 10), B = M.project([b.p[0], b.p[1]], 10), f = 0.12 + rep * 0.07;
+          const C = { x: (A.x + B.x) / 2 + (B.y - A.y) * f * 2, y: (A.y + B.y) / 2 - (B.x - A.x) * f * 2 };
+          const line = [];
+          for (let q = 0; q <= 12; q++) { const u = q / 12, v = 1 - u; line.push(M.unproject(L.point(v * v * A.x + 2 * u * v * C.x + u * u * B.x, v * v * A.y + 2 * u * v * C.y + u * u * B.y), 10)); }
+          const deg = Math.atan2(B.y - A.y, B.x - A.x) * 180 / Math.PI;
+          legs[j] = { line: L.polyline(line, { weight: 3, color: '#0B57D0', opacity: 0.85 }).on('click', () => set(a.to + 1 < b.from ? (a.to + b.from) / 2 : b.from)).addTo(M),
+            arw: L.marker(line[6], { interactive: false, keyboard: false, icon: L.divIcon({ className: 'rt-arw', html: '<i style="transform:rotate(' + deg.toFixed(1) + 'deg)"></i>', iconSize: [14, 14] }) }).addTo(M), len: Math.hypot(B.x - A.x, B.y - A.y) };
+        }
+        const pins = {};
+        list.forEach((x, j) => {
+          if (!x.p) return;
+          if (!pins[x.k]) pins[x.k] = { idx: [], m: L.marker([x.p[0], x.p[1]], { keyboard: false, icon: L.divIcon({ className: 'rt-pin', html: '', iconSize: null }) }).bindTooltip(tip(x.s)).on('click', () => { const l = pins[x.k].idx, i = where(list, t).i; set(list[l.find(q => q > i) === undefined ? l[0] : l.find(q => q > i)].from); }).addTo(M) };
+          pins[x.k].idx.push(j);
+        });
+        const size = () => Object.values(legs).forEach(g => { const n = g.arw.getElement(); if (n) n.classList.toggle('rt-hid', g.len * Math.pow(2, M.getZoom() - 10) < 46); });
+        M.on('zoomend', size); size();
+        return w => {
+          Object.keys(legs).forEach(q => {
+            const j = Number(q), s = w.leg && j === w.i + 1 ? 'on' : j <= w.i ? 'done' : 'late', g = legs[j];
+            if (g.s === s) return;
+            g.s = s;
+            g.line.setStyle(s === 'on' ? { color: '#D9480F', weight: 5, opacity: 1, dashArray: '8 8' } : s === 'done' ? { color: '#0B57D0', weight: 3, opacity: 0.85, dashArray: null } : { color: '#8492A6', weight: 2, opacity: 0.45, dashArray: null });
+            const n = g.arw.getElement();
+            if (n) { n.classList.toggle('rt-late', s === 'late'); n.classList.toggle('rt-on', s === 'on'); }
+          });
+          Object.values(pins).forEach(p => {
+            const n = p.m.getElement(), on = !w.leg && p.idx.indexOf(w.i) !== -1;
+            if (!n) return;
+            const nos = p.idx.map(j => list[j].no);
+            n.textContent = on ? String(list[w.i].no) : nos.length > 3 ? nos.slice(0, 2).join(',') + ' +' + (nos.length - 2) : nos.join(',');
+            n.classList.toggle('rt-on', on); n.classList.toggle('rt-late', !on && p.idx[0] > w.i);
+          });
+          const x = list[w.i];
+          if (x && x.p && !w.leg && !M.getBounds().contains([x.p[0], x.p[1]])) M.panTo([x.p[0], x.p[1]]);
+        };
+      }
+      render();
+      return { remove };
+    }
+    return { stops, at: where, view, km };
+  })();
+</script>

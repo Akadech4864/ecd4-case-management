@@ -161,6 +161,32 @@
   }
 
   /* ---------- วาดหน้า ---------- */
+  function walkSetCase(id) {
+    Object.assign(Walk, { caseId: id, data: null, pick: '', sig: '', zone: '', planId: '', view: null, edit: null });
+    if (id) walkLoad(); else walkDraw();
+  }
+  // ยังไม่เลือกคดี: แตะคดีจากรายการได้เลย คดีที่เคยเดินอยู่บนสุด
+  function walkPickCase(wrap) {
+    const l = Walk.home.cases.slice().sort((a, b) => (b.last || 0) - (a.last || 0)), list = nsEl('section', 'ns-card hr-list walk-cs');
+    const draw = q => {
+      const hit = l.filter(c => !q || c.name.toLowerCase().indexOf(q) !== -1);
+      list.replaceChildren(...(hit.length ? hit.map(c => {
+        const b = nsBtn('ns-li', () => walkSetCase(c.id)), g = nsEl('span', 'ns-g');
+        g.append(nsEl('b', '', c.name), nsEl('small', '', c.rounds ? c.rounds + ' รอบ · ล่าสุด ' + walkD(c.last) : 'ยังไม่มีรอบเดิน'));
+        b.append(nsIcon('folder'), g, nsIcon('chevr'));
+        return b;
+      }) : [nsEl('p', 'ns-empty', 'ไม่พบ')]));
+    };
+    wrap.append(nsEl('h2', 'hr-h', 'เลือกคดี'));
+    if (!l.some(c => c.rounds)) wrap.append(nsEl('p', 'pp-hint', 'ยังไม่มีผลเดินเบส แตะคดี แล้วกด "เริ่มเดิน" หรือ "นำเข้าไฟล์"'));
+    if (l.length > 8) {
+      const f = Object.assign(nsEl('input', 'form-control'), { type: 'search', placeholder: 'ค้นชื่อคดี' });
+      f.setAttribute('aria-label', 'ค้นชื่อคดี'); f.addEventListener('input', () => draw(f.value.trim().toLowerCase()));
+      wrap.append(f);
+    }
+    draw('');
+    wrap.append(list);
+  }
   function walkDraw() {
     const page = document.getElementById('walkPage');
     if (!page) return;
@@ -175,10 +201,10 @@
     else if (!Walk.home.cases.length) wrap.append(hrEmpty('ยังไม่มีคดี', 'เดินเบสเก็บเข้าคดี ต้องเป็นทีมของคดีก่อน', 'folder'));
     else {
       const bar = nsEl('div', 'walk-bar');
-      if (Walk.home.cases.length > 1) {
+      if (Walk.caseId && Walk.home.cases.length > 1) {
         const s = hrSelect([['', 'เลือกคดี']].concat(Walk.home.cases.map(c => [c.id, c.name])), Walk.caseId);
         s.setAttribute('aria-label', 'คดี'); s.disabled = !!Walk.live;
-        s.addEventListener('change', () => { Object.assign(Walk, { caseId: s.value, data: null, pick: '', sig: '', zone: '', planId: '', view: null, edit: null }); if (Walk.caseId) walkLoad(); else walkDraw(); });
+        s.addEventListener('change', () => walkSetCase(s.value));
         bar.append(s);
       }
       if (ready) {
@@ -194,8 +220,8 @@
         q.addEventListener('change', () => { Walk.sig = q.value; Walk.zone = ''; walkLayers(true); walkLists(); });
         bar.append(s, q);
       }
-      wrap.append(bar);
-      if (!Walk.caseId) wrap.append(hrEmpty('เลือกคดีก่อน', '', 'folder'));
+      if (Walk.caseId) wrap.append(bar);
+      if (!Walk.caseId) walkPickCase(wrap);
       else if (!Walk.data) wrap.append(nsEl('p', 'ns-empty', 'กำลังโหลด…'));
       else walkBody(wrap);
     }

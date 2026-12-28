@@ -1,10 +1,16 @@
 <script>
+  // ปุ่มในกล่องแจ้งเตือนเป็นภาษาไทยทุกจุดที่ไม่ได้ตั้งชื่อปุ่มเอง
+  if (window.Swal && Swal.mixin) window.Swal = Swal.mixin({ confirmButtonText: 'ตกลง', cancelButtonText: 'ยกเลิก', closeButtonAriaLabel: 'ปิด' });
+
   /* ================= API: เรียกฟังก์ชันฝั่ง server + เก็บ Session ================= */
   const SESSION_STORAGE_KEY = 'ccib1_session';
 
   // เก็บเฉพาะ token (ไม่เก็บรหัสผ่าน) จดจำฉันไว้ = localStorage, ไม่จดจำ = sessionStorage (ปิดแท็บแล้วหาย)
+  // เบราว์เซอร์ปิดกั้นที่เก็บข้อมูล = จำในหน่วยความจำแทน (ใช้งานได้จนกว่าจะปิดหน้า)
   const AppSession = {
+    memory: null,
     get() {
+      if (this.memory) return this.memory;
       try {
         return JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) || sessionStorage.getItem(SESSION_STORAGE_KEY) || 'null');
       } catch (e) {
@@ -15,9 +21,12 @@
       this.clear();
       try {
         (session.rememberMe ? localStorage : sessionStorage).setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
-      } catch (e) {}
+      } catch (e) {
+        this.memory = session;
+      }
     },
     clear() {
+      this.memory = null;
       try {
         localStorage.removeItem(SESSION_STORAGE_KEY);
         sessionStorage.removeItem(SESSION_STORAGE_KEY);
@@ -75,9 +84,20 @@
 
   // ใช้กับ api ที่ต้อง Login (Module ถัดไป): ใส่ token เป็นค่าแรกให้อัตโนมัติ
   // ถ้า Session หมดอายุจะพากลับหน้า Login, ถ้ายังไม่ได้ตั้งรหัสใหม่จะพาไปหน้าเปลี่ยนรหัส
-  async function callApi(functionName, ...args) {
-    const result = await callServer(functionName, AppSession.token(), ...args);
-    if (result && result.code === 'SESSION') {
+  // คำสั่งที่ไม่ใช่การอ่าน ถ้าเหมือนกันทุกค่าและยังไม่ตอบกลับ = ส่งครั้งเดียว (กดซ้ำ/กด Enter ค้างไม่เกิดรายการซ้ำ)
+  const ApiInFlight = new Map();
+  function callApi(functionName, ...args) {
+    if (/^api(Get|List|Load|Read|Search|Find)/.test(functionName)) return callApiOnce(functionName, args);
+    const key = functionName + JSON.stringify(args);
+    if (!ApiInFlight.has(key)) ApiInFlight.set(key, callApiOnce(functionName, args).finally(() => ApiInFlight.delete(key)));
+    return ApiInFlight.get(key);
+  }
+
+  async function callApiOnce(functionName, args) {
+    const token = AppSession.token();
+    const result = await callServer(functionName, token, ...args);
+    // คำตอบของการเข้าระบบครั้งก่อนที่มาช้า ต้องไม่เตะคนที่เพิ่งเข้าระบบใหม่ออก
+    if (result && result.code === 'SESSION' && AppSession.token() === token) {
       AppSession.clear();
       if (typeof asStop === 'function') { asStop(); hbReset(); }          // คนถัดไปที่เครื่องนี้ต้องไม่เห็นบทสนทนาเดิม
       showLogin();
@@ -86,6 +106,13 @@
       showChangePassword(true);
     }
     return result;
+  }
+
+  // ค่าตอนเปิดฟอร์มของช่องที่ส่งไป (form.base): หลังบ้านใช้แยกว่าช่องไหนคนนี้แก้จริง
+  function pickBase(form, opened) {
+    const base = {};
+    Object.keys(form).forEach(k => { if (k !== 'base' && k in opened) base[k] = opened[k] === null ? '' : opened[k]; });
+    return base;
   }
 
   function showLoader(isVisible) {

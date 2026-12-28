@@ -95,6 +95,9 @@
 
   /* ================= รายละเอียดคดี ================= */
   async function loadCaseDetail() {
+    const caseId = AppNav.caseId;
+    const run = Cases.loadRun = {};
+    const stale = () => Cases.loadRun !== run || AppNav.caseId !== caseId;   // เปิดคดีอื่นไปแล้ว: ผลที่มาช้าต้องไม่ทับ
     const header = document.getElementById('caseHeader');
     if (!Cases.detail || Cases.detail.caseData.caseId !== AppNav.caseId) {
       header.replaceChildren(el('div', 'empty-state', 'กำลังโหลดข้อมูลคดี...'));
@@ -105,7 +108,8 @@
     try {
       // แท็บเส้นเงิน: ขอผัง (และบัญชีที่เปิดหน้าต่างค้าง) มาพร้อมกันในการเรียกเดียว
       const wantChart = Cases.tab === 'accounts';
-      const result = await callApi('apiGetCase', AppNav.caseId, { withChart: wantChart, flowAccountId: wantChart && Flow.accountId ? Flow.accountId : '' });
+      const result = await callApi('apiGetCase', caseId, { withChart: wantChart, flowAccountId: wantChart && Flow.accountId ? Flow.accountId : '' });
+      if (stale()) return;
       if (!result || !result.success) {
         showApiError(result, 'เปิดคดีไม่สำเร็จ');
         if (result && result.code === 'INVALID') showPage('cases');
@@ -118,9 +122,9 @@
       renderCaseDetail();
       if (typeof refreshStepWorkspace === 'function') refreshStepWorkspace();
     } catch (error) {
-      showError(error);
+      if (!stale()) showError(error);
     } finally {
-      page.classList.remove('is-refreshing');
+      if (Cases.loadRun === run) page.classList.remove('is-refreshing');
     }
   }
 
@@ -360,22 +364,27 @@
     fillSelect('cfSource', Cases.lookups.sources.map(s => [s, s]), c.source || '', '— ไม่ระบุ —');
     document.getElementById('cfSourceDetail').value = c.sourceDetail || '';
     fillSelect('cfStatus', Cases.lookups.caseStatuses.map(s => [s, s]), c.status || Cases.lookups.caseStatuses[0]);
-    fillSelect('cfLead', Cases.lookups.users.map(u => [u.userId, u.name]), c.leadId || myId);
+    // หัวหน้า/สมาชิกเดิมที่ถูกระงับแล้วต้องยังอยู่ในฟอร์ม ไม่งั้นกดบันทึกแล้วหายไปเงียบ ๆ
+    const users = Cases.lookups.users;
+    const known = id => users.some(u => u.userId === id);
+    const oldName = (id, i) => ((c.teamNames || []).length === (c.teamIds || []).length && c.teamNames[i]) || 'ผู้ใช้เดิม';
+    fillSelect('cfLead', users.map(u => [u.userId, u.name]).concat(c.leadId && !known(c.leadId) ? [[c.leadId, (c.leadName || 'ผู้ใช้เดิม') + ' (ปิดบัญชีแล้ว)']] : []), c.leadId || myId);
     document.getElementById('cfLead').disabled = !isAdmin;
     document.getElementById('cfStart').value = c.startDate || '';
     document.getElementById('cfDeadline').value = c.deadline || '';
     document.getElementById('cfNote').value = c.note || '';
     document.getElementById('cfDeleteBtn').classList.toggle('d-none', isNew || !isAdmin);
     setStars(c.difficulty || 0);
-    renderTeamPicker(c.teamIds || []);
+    renderTeamPicker(c.teamIds || [], (c.teamIds || []).map((id, i) => ({ userId: id, name: oldName(id, i) + ' (ปิดบัญชีแล้ว)' })).filter(u => !known(u.userId)));
+    Cases.formBase = isNew ? null : JSON.parse(JSON.stringify(c));
 
     showPage('caseForm');
     caseWizardShow(1);
   }
 
-  function renderTeamPicker(selectedIds) {
+  function renderTeamPicker(selectedIds, gone) {
     const picker = document.getElementById('cfTeam');
-    picker.replaceChildren(...Cases.lookups.users.map(u => {
+    picker.replaceChildren(...Cases.lookups.users.concat(gone || []).map(u => {
       const label = el('label', 'team-option');
       const input = el('input', 'form-check-input me-2');
       input.type = 'checkbox';
@@ -420,8 +429,9 @@
       deadline: value('cfDeadline'),
       note: value('cfNote')
     };
+    if (form.caseId && Cases.formBase && Cases.formBase.caseId === form.caseId) form.base = pickBase(form, Cases.formBase);
     if (!form.caseName.trim()) {
-      Swal.fire({ icon: 'warning', title: 'กรุณาใส่ชื่อเว็บไซต์ / ชื่อคดี' });
+      Swal.fire({ icon: 'warning', title: 'กรุณาใส่' + document.getElementById('cfNameLabel').textContent.replace(/\s*\(.*$/, '') });
       return;
     }
     showLoader(true);
@@ -431,6 +441,7 @@
       if (!result || !result.success) return showApiError(result, 'บันทึกคดีไม่สำเร็จ');
       Swal.fire({ icon: 'success', title: result.message, timer: 1500, showConfirmButton: false });
       Cases.editingCaseId = '';
+      if (!form.caseId) callApi('apiListCases').then(r => { if (r && r.success) { Cases.list = r.cases; renderSbCaseCounts(); } }, () => {});   // ตัวเลขในเมนูหมวดคดี
       if (AppNav.caseId === result.caseId) showPage('caseDetail');
       else openCase(result.caseId);
     } catch (error) {
@@ -528,7 +539,9 @@
     document.getElementById('tfAssignee').closest('.col-12').classList.toggle('d-none', fromStep);
     const obst = document.getElementById('tfObstacle');
     obst.classList.toggle('d-none', fromStep);
-    obst.previousElementSibling.classList.toggle('d-none', fromStep);
+    // ปุ่มไมค์ห่อช่องนี้ด้วย .voice-wrap (Chrome) → หาป้ายจาก for ไม่ใช่พี่น้องก่อนหน้า
+    if (obst.closest('.voice-wrap')) obst.closest('.voice-wrap').classList.toggle('d-none', fromStep);
+    document.querySelector('label[for="tfObstacle"]').classList.toggle('d-none', fromStep);
     bootstrap.Modal.getOrCreateInstance(document.getElementById('taskModal')).show();
   }
 

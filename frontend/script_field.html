@@ -927,6 +927,10 @@
     const d = Field.data;
     Field.kind = kind;
     Field.editing = item || null;
+    // ค่าล่าสุดจากระบบ (item อาจมีค่าที่พิมพ์ค้างไว้ปนมา จึงใช้เป็นค่าตอนเปิดไม่ได้)
+    const idKey = isPerson ? 'personId' : 'placeId';
+    const fromSys = item && ((isPerson ? d.persons : d.places) || []).find(x => x[idKey] === item[idKey]);
+    Field.base = fromSys ? JSON.parse(JSON.stringify(fromSys)) : null;
     Field.presetType = presetType || '';
     const isNew = !item;
     const v = item || prefill || {};
@@ -1099,6 +1103,8 @@
       : { placeId: v.placeId || '', name: val('fdName'), type: val('fdType'), address: val('fdAddress'), lat: val('fdLat'), lng: val('fdLng'), mapUrl: val('fdMap'),
         status: val('fdStatus'), detail: val('fdDetail'), personIds: picked('fdPersons'), accountIds: picked('fdAccounts'), court: val('fdCourt'), ...readPlaceModule5() };
     if (!(isPerson ? form.fullName : form.name).trim()) return Swal.fire({ icon: 'warning', title: isPerson ? 'กรุณาใส่ชื่อ-นามสกุล' : 'กรุณาใส่ชื่อสถานที่' });
+    if (isPerson) form.idCard = form.idCard.replace(/\D/g, '');
+    if (Field.base && Field.base[isPerson ? 'personId' : 'placeId'] === (form.personId || form.placeId)) form.base = pickBase(form, Field.base);
     showLoader(true);
     try {
       const res = await callApi(isPerson ? 'apiSavePerson' : 'apiSavePlace', Field.caseId, form);

@@ -12,15 +12,17 @@
     // ข้อมูลคดีโหลดใหม่ (บันทึก/แก้แล้ว) = โหลดทะเบียนใหม่ด้วย
     if (!force && IpReg.data && IpReg.caseId === caseId && IpReg.detailRef === Cases.detail) return IpReg.data;
     if (IpReg.loading && IpReg.caseId === caseId) return IpReg.loading;
+    if (IpReg.caseId !== caseId) Object.assign(IpReg, { data: null, detailRef: null });
     IpReg.caseId = caseId;
-    IpReg.loading = callApi('apiGetIpRegister', caseId).then(res => {
-      IpReg.loading = null;
+    const run = IpReg.loading = callApi('apiGetIpRegister', caseId).then(res => {
+      if (IpReg.loading === run) IpReg.loading = null;
       if (!res || !res.success) throw new Error(res ? res.message : 'โหลดทะเบียน IP ไม่สำเร็จ');
+      if (IpReg.caseId !== caseId) return res;
       IpReg.data = res;
       IpReg.detailRef = Cases.detail;
       return res;
-    }, err => { IpReg.loading = null; throw err; });
-    return IpReg.loading;
+    }, err => { if (IpReg.loading === run) IpReg.loading = null; throw err; });
+    return run;
   }
 
   const IP_STATUS_CHIP = { 'ยังไม่ขอ': '', 'ขอแล้ว รอผล': 'part', 'ได้รับข้อมูลแล้ว': 'ok' };

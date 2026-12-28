@@ -774,6 +774,13 @@
       renderConverter();
     });
   }
+  // ใส่ผลของ AI เฉพาะช่องที่ยังเหมือนตอนส่งไป · คืนรายชื่อช่องที่ AI เติมจริง
+  function tplMergeAi(now, sent, res) {
+    const same = (a, b) => JSON.stringify(a == null ? '' : a) === JSON.stringify(b == null ? '' : b);
+    const kept = [];
+    Object.keys(res || {}).forEach(k => { if (same(now[k], sent[k])) now[k] = res[k]; else kept.push(k); });
+    return keys => (keys || []).filter(k => kept.indexOf(k) === -1);
+  }
   // ในตัวกรอกแม่แบบ: ให้ AI เติมช่องจากคำสั่ง (คงค่าที่กรอกไว้)
   async function tplAiFill() {
     const T = Conv.tpl;
@@ -785,13 +792,14 @@
       confirmButtonText: '<i class="fas fa-wand-magic-sparkles me-1"></i>เติมช่อง', cancelButtonText: 'ยกเลิก',
       inputValidator: v => (!String(v || '').trim() ? 'พิมพ์ข้อเท็จจริงก่อน' : undefined) });
     if (!r.isConfirmed) return;
+    const sent = JSON.parse(JSON.stringify(T.data || {}));
     showLoader(true);
     try {
-      const res = await callApi('apiAiDraftTemplate', { prompt: String(r.value).trim(), id: T.id, data: T.data });
+      const res = await callApi('apiAiDraftTemplate', { prompt: String(r.value).trim(), id: T.id, data: sent });
       showLoader(false);
       if (!res || !res.success) return showApiError(res, 'AI เติมช่องไม่สำเร็จ');
-      T.data = res.data;
-      T.ai = (res.aiKeys || []).slice();   // รอบ 73: ช่องที่ AI เติมมีพื้นเหลืองจนกว่าจะแก้
+      if (Conv.tpl !== T) return;   // เปิดเอกสารอื่นไปแล้ว
+      T.ai = tplMergeAi(T.data, sent, res.data)(res.aiKeys);   // รอบ 73: ช่องที่ AI เติมมีพื้นเหลืองจนกว่าจะแก้
       if (typeof dsActive === 'function' && dsActive()) dsActive().ai[T.id] = T.ai;
       Conv.note = docAiNote(res);
       renderConverter();

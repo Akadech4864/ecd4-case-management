@@ -8,13 +8,17 @@
   function rbToast(icon, title) { Swal.fire({ toast: true, position: 'top', icon: icon, timer: 2200, showConfirmButton: false, titleText: String(title || '') }); }   // titleText = ข้อความล้วน (ชื่อหน่วยงาน/เอกสารไม่ถูกตีความเป็น HTML)
 
   // ก่อนเริ่มเอกสารใหม่ / ล้าง: เอกสารที่ยังไม่บันทึก → ถาม
-  async function convConfirmLeave(action) {
-    if (Conv.type === 'template') return tplConfirmLeave(action);
-    if (!Conv.doc && !Conv.ext) return true;
+  function convUnsaved() {
+    if (Conv.type === 'template') return !!(Conv.tpl && Conv.tplDirty && tplHasValues());
+    if (!Conv.doc && !Conv.ext) return false;
     rbHistCheck();
     const H = RB.hist;
     const clean = Conv.savedId && H.saved != null && H.list[H.at] === H.saved;
-    if (clean || (!Conv.savedId && H.list.length <= 1)) return true;
+    return !(clean || (!Conv.savedId && H.list.length <= 1));
+  }
+  async function convConfirmLeave(action) {
+    if (Conv.type === 'template') return tplConfirmLeave(action);
+    if (!convUnsaved()) return true;
     const r = await Swal.fire({ icon: 'question', title: Conv.savedId ? 'มีส่วนที่ยังไม่บันทึก' : 'ยังไม่ได้บันทึกเอกสารนี้', text: action,
       showDenyButton: true, showCancelButton: true, confirmButtonText: 'บันทึก แล้วไปต่อ', denyButtonText: 'ไปต่อโดยไม่บันทึก', cancelButtonText: 'อยู่หน้านี้' });
     if (r.isDismissed) return false;

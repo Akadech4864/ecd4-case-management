@@ -1441,7 +1441,7 @@
   function caseWizardGo(delta) {
     const next = Math.min(3, Math.max(1, Shell.wizardStep + delta));
     if (delta > 0 && Shell.wizardStep === 1 && !document.getElementById('cfName').value.trim()) {
-      Swal.fire({ icon: 'warning', title: 'กรุณาใส่ชื่อเว็บไซต์ / ชื่อคดี' });
+      Swal.fire({ icon: 'warning', title: 'กรุณาใส่' + document.getElementById('cfNameLabel').textContent.replace(/\s*\(.*$/, '') });
       return;
     }
     caseWizardShow(next);

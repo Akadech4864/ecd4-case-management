@@ -7,7 +7,7 @@
   const HR_NEED = ['เข้าเวร', 'สรุปก่อนออกเวร', 'ปิดรายงานประจำวัน'];
 
   const hrMine = m => m.people.some(p => p.s === hrMe());
-  const hrOver = m => m.end < Hr.data.now;
+  const hrOver = m => m.end < hrNow();
   const hrEndOf = m => (m.end > m.start ? m.end : m.end + '~');
   const hrLeadText = m => (m.kind === 'ประชุม' ? 'ประธาน' : 'หัวหน้า');
   // คนในรายการที่มีเวรเวลาเดียวกัน [{ s, d }]
@@ -28,7 +28,7 @@
     const b = nsBtn('hr-mi' + (m.status === 'ยกเลิก' ? ' is-off' : ''), () => hrMission(m.id));
     b.dataset.nk = 'm:' + m.id;
     const day = m.start.slice(0, 10);
-    const now = !hrOver(m) && m.start <= Hr.data.now && !m.status;
+    const now = !hrOver(m) && m.start <= hrNow() && !m.status;
     const today = day === hrToday();
     const t = nsEl('span', 'ns-g');
     t.append(nsEl('span', 't', m.kind === 'ลา' || HR_SELF.indexOf(m.kind) !== -1 ? m.title + (m.people.length ? ' · ' + m.people.map(p => hrShort(p.s)).join(', ') : '') : m.title));
@@ -247,7 +247,7 @@
     const self = HR_SELF.indexOf(m.kind) !== -1;
     const secret = m.kind === 'ลา' && !m.can && !hrMine(m);
     const tags = nsEl('div', 'hr-tags');
-    tags.append(hrTag(m.kind), hrTag(m.status || (hrOver(m) ? 'ผ่านแล้ว' : m.start <= Hr.data.now ? 'กำลังทำ' : hrSoon(m.start.slice(0, 10))), m.status === 'เสร็จ' ? 'ok' : m.status ? '' : 'warn'));
+    tags.append(hrTag(m.kind), hrTag(m.status || (hrOver(m) ? 'ผ่านแล้ว' : m.start <= hrNow() ? 'กำลังทำ' : hrSoon(m.start.slice(0, 10))), m.status === 'เสร็จ' ? 'ok' : m.status ? '' : 'warn'));
     if (hrMine(m)) tags.append(hrTag('มีคุณ', 'y'));
     const facts = nsEl('div', 'hr-facts');
     facts.append(hrFact('calendar', 'เวลา', hrWhen(m), m.status === 'ยกเลิก' || hrOver(m) || self ? null : hrBtn('ns-btn sec sm', '', 'ลงปฏิทิน', () => hrIcs(m))));
@@ -612,7 +612,7 @@
     const side0 = r.side || (live && hrType(live.typeId).side) || Hr.rSide || Hr.data.sides[0];
     let kind = r.kind || hrMissing(day0, side0)[0] || 'ระหว่างเวร';
     const files = (r.files || []).slice();
-    const f = { date: ppField('วันที่', day0, { type: 'date' }), side: hrField('งาน', hrSelect(Hr.data.sides.map(s => [s, s]), side0)), time: ppField('เวลา', r.time || Hr.data.now.slice(11), { type: 'time' }), title: ppField('หัวข้อ', r.title, { maxlength: 200, placeholder: 'เช่น สอบปากคำ นาย ก.' }), detail: hrField('รายละเอียด', hrArea(r.detail, 5, { maxlength: 10000 }), true) };
+    const f = { date: ppField('วันที่', day0, { type: 'date' }), side: hrField('งาน', hrSelect(Hr.data.sides.map(s => [s, s]), side0)), time: ppField('เวลา', r.time || hrNow().slice(11), { type: 'time' }), title: ppField('หัวข้อ', r.title, { maxlength: 200, placeholder: 'เช่น สอบปากคำ นาย ก.' }), detail: hrField('รายละเอียด', hrArea(r.detail, 5, { maxlength: 10000 }), true) };
     f.title.classList.add('is-wide');
     const nums = Hr.data.reportCounts.map(c => { const x = ppField(c[1], (r.counts || {})[c[0]] || '', { type: 'number', min: 0, inputmode: 'numeric' }); x.k = c[0]; return x; });
     const cases = hrCaseSelect(r);

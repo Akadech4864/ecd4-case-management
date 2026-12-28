@@ -276,7 +276,7 @@
   }
 
   function nsRun(go, hint) {
-    if (typeof nsCoDraft === 'function' && nsCoDraft()) return nsCoLeaveOk().then(ok => { if (ok) nsRun(go, hint); });
+    if (typeof nsCoUnsaved === 'function' && nsCoUnsaved()) return nsCoExitOk().then(ok => { if (ok) nsRun(go, hint); });
     nsDrawer(false);
     nsMenu(false);
     if (typeof closeAllPanels === 'function' && typeof Panels !== 'undefined' && Panels.stack.length) closeAllPanels();

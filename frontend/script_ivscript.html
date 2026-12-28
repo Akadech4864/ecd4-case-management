@@ -78,7 +78,7 @@
       { say: 'ขออ่านบันทึกให้ฟังทั้งหมด ถ้าถูกต้องให้ลงชื่อทุกแผ่น' + (att.length ? ' — ผู้ร่วมฟังทุกคนลงชื่อด้วย' : '') },
       { say: 'ขอบคุณมาก' + p + (child ? ' หนูเก่งมากนะ' : '') + ' ถ้านึกอะไรเพิ่มได้ติดต่อเจ้าหน้าที่ได้ตลอด' }] });
     // บทพูดที่ AI เรียบเรียง (ถ้ามี)
-    const ai = IvScript.ai && IvScript.aiFor === (R.id || 'new') + ':' + kind ? IvScript.ai : null;
+    const ai = IvScript.ai && (IvScript.aiRec === R || (R.id && IvScript.aiFor === R.id)) && IvScript.aiKind === kind ? IvScript.ai : null;
     if (ai) {
       const of = k => phases.find(x => x.key === k).items;
       if (ai.opening) of('intro').unshift({ say: ai.opening, ai: true });
@@ -161,7 +161,8 @@
       showLoader(false);
       if (!res || !res.success) return showApiError(res, 'AI เรียบเรียงไม่สำเร็จ');
       IvScript.ai = res;
-      IvScript.aiFor = (R.id || 'new') + ':' + R.kind;
+      Object.assign(IvScript, { aiFor: R.id || '', aiRec: R, aiKind: R.kind });   // ฉบับใหม่ที่ยังไม่มีรหัสเทียบด้วยตัวฉบับ ไม่ใช่คำว่า "ใหม่"
+      if (Iv.rec !== R) return;
       Iv.tab = 'script';
       ivRenderWork();
     } catch (error) { showError(error); }

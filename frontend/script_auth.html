@@ -9,6 +9,8 @@
     document.getElementById('registerForm').addEventListener('submit', handleRegister);
     document.getElementById('changePasswordForm').addEventListener('submit', handleChangePassword);
     document.querySelectorAll('.btn-toggle-pw').forEach(button => button.addEventListener('click', togglePasswordVisibility));
+    setTimeout(UserState.snapshot, 0);   // หลังทุกไฟล์ตั้งค่าเริ่มต้นเสร็จ
+    window.addEventListener('beforeunload', e => { if (currentUser && unsavedWork().length) { e.preventDefault(); e.returnValue = ''; } });
     restoreSession();
   });
 
@@ -33,9 +35,11 @@
       if (result.mustChangePassword) showChangePassword(true);
       else showApp();
     } catch (error) {
-      AppSession.clear();
+      // ติดต่อเซิร์ฟเวอร์ไม่ได้ ไม่ใช่หมดอายุ → เก็บการเข้าระบบไว้ ให้ลองใหม่
+      showLoader(false);
       showLogin();
-      showError(error);
+      const r = await Swal.fire({ icon: 'error', title: 'ติดต่อเซิร์ฟเวอร์ไม่ได้', text: 'การเข้าระบบเดิมยังอยู่ ตรวจอินเทอร์เน็ตแล้วลองใหม่', confirmButtonText: 'ลองใหม่', showCancelButton: true, cancelButtonText: 'ปิด' });
+      if (r && r.isConfirmed && !currentUser && AppSession.token() === token) { showLoader(true); return restoreSession(); }
     }
   }
 
@@ -60,10 +64,62 @@
   }
 
   // ข้อมูลของคนเดิมที่ค้างในหน้า: ล้างเมื่อออกจากระบบ หรือเมื่อคนอื่นเข้าสู่ระบบต่อ (เช่น เซสชันหมดอายุ)
+  // ค่าเริ่มต้นของตัวแปรประจำหน้าเก็บไว้ตอนเปิดเว็บ แล้วคืนค่าเดิมทั้งชุด (หน้าที่มีตัวล้างของตัวเองอยู่แล้วไม่อยู่ในรายการ)
+  const UserState = {
+    first: null,
+    all: () => ({ Bait, BoxMap, Bk, NsAuto, MoneyChart, CmdK, Co, Conv, PH, Edo, ER, Field, FieldMapView, HubSel, FieldOps, Fig, Flow, StmtImport, Dest, FlowEdit, FormEd,
+      Intake, IpReg, Iv, IvDoc, IvLive, IvScript, Net, NsHome, OD, PhotoThumbs, Register, Report, ExportState, ReportSamples, StepView, UD, Units, UserAdmin }),
+    copy(v) {
+      if (Array.isArray(v)) return v.map(UserState.copy);
+      if (v instanceof Set) return new Set(v);
+      if (v instanceof Map) return new Map(v);
+      if (!v || typeof v !== 'object' || v.nodeType || Object.values(v).some(x => typeof x === 'function')) return v;
+      return Object.keys(v).reduce((o, k) => { o[k] = UserState.copy(v[k]); return o; }, {});
+    },
+    snapshot() {
+      if (UserState.first) return;
+      const all = UserState.all();
+      UserState.first = Object.keys(all).reduce((o, k) => { o[k] = Object.keys(all[k]).reduce((p, x) => { p[x] = UserState.copy(all[k][x]); return p; }, {}); return o; }, {});
+    },
+    restore() {
+      if (!UserState.first) return;
+      const all = UserState.all();
+      Object.keys(all).forEach(k => {
+        const now = all[k];
+        const was = UserState.first[k];
+        Object.keys(now).forEach(x => {
+          const v = now[x];
+          if (/timer/i.test(x)) clearTimeout(v);
+          if (/^(seq|gen)$/.test(x)) { now[x] = v + 1; return; }                    // เลขรุ่น: เดินหน้าเสมอ คำตอบเก่าจะได้ไม่ตรง
+          if (v && typeof v.clear === 'function' && !(v instanceof Set) && !(v instanceof Map)) { v.clear(); return; }   // กล่องเลือกไฟล์
+          if (x in was) now[x] = UserState.copy(was[x]); else delete now[x];
+        });
+      });
+    }
+  };
+  // งานที่กรอกค้างและยังไม่ได้บันทึก (ใช้ถามก่อนออกจากระบบ/ปิดหน้า)
+  function unsavedWork() {
+    const out = [];
+    if (Iv.rec && Iv.dirty) out.push('คำให้การ');
+    if (Co.doc && Co.dirty) out.push('ข้อมูลบริษัท');
+    if (FormEd.doc && FormEd.dirty) out.push('แบบ ส.56');
+    if (convUnsaved()) out.push('หนังสือที่กำลังร่าง');
+    if (Edo.pending) out.push('การเกษียนหนังสือ');
+    return out;
+  }
   let lastUserId = '';
   function clearUserState() {
     lastUserId = '';
     try { sessionStorage.removeItem('ccib1_bait_draft'); } catch (e) {}
+    UserState.restore();
+    Object.assign(DB, { queue: [], ask: null, asked: 0, total: 0, pending: '', busy: false });
+    DS_SRC = null;
+    ['caseHeader', 'registerPane', 'placesPane', 'personsPane', 'fieldOpsPane', 'reportPane', 'ivBody', 'intakeBody', 'edoBody', 'convBody', 'convSaved', 'formsBody', 'coListBody', 'coBody', 'unitBody',
+      'formEditBody', 'fieldModalBody', 'destBody', 'flowEditBody', 'proposalBody', 'caseChart', 'caseFlow'].forEach(id => { const n = document.getElementById(id); if (n) n.replaceChildren(); });
+    const paste = document.getElementById('convPaste');
+    if (paste) paste.value = '';
+    if (document.getElementById('convBody')) renderConverter();
+    edoRender();
     resetDashboard();
     resetCases();
     ppReset();
@@ -230,6 +286,13 @@
 
   /* ================= ออกจากระบบ ================= */
   function logout() {
+    if (IvLive.on) return Swal.fire({ icon: 'warning', title: 'กำลังสอบปากคำแบบสดอยู่', text: 'กดหยุดก่อนออกจากระบบ' });
+    const left = currentUser || AppSession.token() ? unsavedWork() : [];
+    if (!left.length) return logoutNow();
+    return Swal.fire({ icon: 'warning', title: 'มีงานที่ยังไม่บันทึก', text: left.join(' · ') + ' — ออกจากระบบตอนนี้ส่วนที่แก้ค้างไว้จะหาย', showCancelButton: true, confirmButtonText: 'ออกโดยไม่บันทึก', cancelButtonText: 'อยู่ต่อ', focusCancel: true })
+      .then(r => { if (r.isConfirmed) logoutNow(); });
+  }
+  function logoutNow() {
     const token = AppSession.token();
     AppSession.clear();
     currentUser = null;

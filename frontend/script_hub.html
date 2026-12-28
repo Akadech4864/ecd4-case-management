@@ -161,7 +161,9 @@
 
     // สถานะการอ่านเป็นข้อความ
     const status = el('div', 'd-flex flex-wrap align-items-center gap-2 mt-2');
-    if (d.textStatus === 'อ่านแล้ว') {
+    if (d.waiting) {
+      status.append(el('span', 'report-badge is-ai', '⏳ รอยืนยันที่โหมดอัตโนมัติของคดี'));
+    } else if (d.textStatus === 'อ่านแล้ว') {
       status.append(el('span', 'report-badge is-human', '✓ อ่านเป็นข้อความแล้ว' + (d.documentType ? ' · ' + d.documentType : '')));
     } else if (d.textStatus === 'รออ่าน') {
       status.append(el('span', 'report-badge is-ai', '⏳ รอ AI อ่าน'));
@@ -262,10 +264,11 @@
     showLoader(true);
     try {
       for (const p of items) {
-        const result = await callApi('apiUploadHubDocument', {
+        let result = null;
+        try { result = await callApi('apiUploadHubDocument', {
           kind: kind, caseId: Cases.detail.caseData.caseId, category: p.category,
           fileName: p.file.name, mimeType: p.file.type || mimeFromName(p.file.name), base64: await readFileBase64(p.file)
-        });
+        }); } catch (error) { result = { message: (error && error.message) || String(error) }; }
         if (result && result.success) uploaded.push({ attachmentId: result.attachmentId, fileName: p.file.name });
         else failed.push(p.file.name + ': ' + (result ? result.message : 'ไม่สำเร็จ'));
       }

@@ -546,6 +546,20 @@
     return typeof Co !== 'undefined' && AppNav.page === 'company' && Co.mode === 'docs' && !!Co.draftDirty;
   }
 
+  // ออกจากหน้าบริษัท: ร่างหนังสือ หรือข้อมูลบริษัทที่แก้ค้าง (สลับแท็บในหน้าเดิมข้อมูลยังอยู่ ไม่ต้องถาม)
+  function nsCoUnsaved() {
+    return nsCoDraft() || (typeof Co !== 'undefined' && AppNav.page === 'company' && !!Co.dirty);
+  }
+  async function nsCoExitOk() {
+    if (!nsCoUnsaved()) return true;
+    if (nsCoDraft() && !(await nsCoLeaveOk())) return false;
+    if (!Co.dirty) return true;
+    const r = await Swal.fire({ icon: 'question', title: 'ยังไม่ได้บันทึกข้อมูลบริษัท', text: 'ออกจากหน้านี้โดยไม่บันทึก?', showCancelButton: true, confirmButtonText: 'ออก', cancelButtonText: 'อยู่ต่อ' });
+    if (!r.isConfirmed) return false;
+    Co.dirty = false;
+    return true;
+  }
+
   async function nsCoLeaveOk() {
     if (!nsCoDraft()) return true;
     const r = await Swal.fire({ icon: 'question', title: 'ยังไม่ได้บันทึกร่าง', text: 'ออกจากหน้านี้โดยไม่บันทึกร่าง?', showCancelButton: true, confirmButtonText: 'ออกโดยไม่บันทึก', cancelButtonText: 'อยู่ต่อ' });

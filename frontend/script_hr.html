@@ -40,7 +40,12 @@
     const d = new Date();
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   }
-  const hrToday = () => (Hr.data ? Hr.data.today : hrLocalDay());
+  // เวลาของเซิร์ฟเวอร์ตอนโหลด + เวลาที่ผ่านไปตั้งแต่โหลด (เปิดหน้าค้างไว้ป้าย "อยู่เวร" ต้องไม่ค้าง)
+  function hrNow() {
+    const t = Date.parse(String(Hr.data.now).replace(' ', 'T') + ':00Z');
+    return isNaN(t) ? Hr.data.now : new Date(t + (Hr.at ? Math.max(0, Date.now() - Hr.at) : 0)).toISOString().slice(0, 16).replace('T', ' ');
+  }
+  const hrToday = () => (Hr.data ? (Hr.data.now ? hrNow().slice(0, 10) : Hr.data.today) : hrLocalDay());
   const hrDay = () => Hr.day || hrToday();
   const hrMonth = () => Hr.month || hrDay().slice(0, 7);
   function hrMonthAdd(month, n) {
@@ -79,7 +84,7 @@
     return { from: d.date + ' ' + t.start, to: (t.end <= t.start ? hrAdd(d.date, 1) : d.date) + ' ' + t.end };
   }
   // กำลังอยู่เวรนี้ตอนนี้ (รวมเวรข้ามคืนที่เริ่มเมื่อวาน)
-  const hrLive = d => { const s = hrSpan(d); return s.from <= Hr.data.now && s.to > Hr.data.now; };
+  const hrLive = d => { const s = hrSpan(d); const now = hrNow(); return s.from <= now && s.to > now; };
   const hrDutyBadge = d => (hrLive(d) ? hrBadge('อยู่เวร', 'ok') : hrBadge(hrSoon(d.date), d.date === hrToday() ? 'warn' : ''));
   // เวรที่ชนกับช่วงเวลานี้
   function hrOnDuty(staffId, from, to) {
@@ -555,7 +560,7 @@
 
   function hrDutyDay() {
     const day = hrDay();
-    const now = Hr.data.now;
+    const now = hrNow();
     const box = nsEl('section', 'ns-card hr-list');
     const types = Hr.data.types.filter(t => !t.off || Hr.data.duties.some(d => d.date === day && d.typeId === t.id && d.staffIds.length));
     types.forEach(t => {

@@ -9,7 +9,9 @@
      รอบ 71 ขั้น 3: หน้า "สร้าง / แปลงเอกสาร" — 3 ทางเข้า (จากไฟล์/ข้อความ · คลังแบบฟอร์ม · ให้ AI ร่าง) → ตัวแก้เดียว + Action Bar เดียว (script_docpage)
        Conv.type = 'internal' | 'external' | 'template' (ตัวกรอกแม่แบบจากคลัง: Conv.tpl = { id, data, title })
      ไม่เก็บไฟล์หรือข้อความไว้ในระบบ (ยกเว้นกด "บันทึก" = เอกสารที่เคยทำ) */
-  const Conv = { doc: null, ext: null, tpl: null, type: 'internal', fileName: '', timer: 0, extDigits: 'thai', savedId: '', savedFile: false, tab: 'file', entryOpen: false };
+  // gen = เลขประจำฉบับที่เปิดอยู่ เปลี่ยนทุกครั้งที่เปิด/เริ่มฉบับอื่น (ทุกทางต้องตั้ง savedId ใหม่) → ผลบันทึกที่มาช้าไม่ไปลงฉบับอื่น
+  const Conv = { doc: null, ext: null, tpl: null, type: 'internal', fileName: '', timer: 0, extDigits: 'thai', gen: 0, sid: '', savedFile: false, tab: 'file', entryOpen: false };
+  Object.defineProperty(Conv, 'savedId', { get() { return this.sid; }, set(v) { this.sid = v; this.gen++; } });
   const CONV_TABS = [['file', 'fa-file-import', 'จากไฟล์ / ข้อความ'], ['library', 'fa-table-cells-large', 'คลังแบบฟอร์ม'], ['ai', 'fa-wand-magic-sparkles', 'ให้ AI ร่าง']];
   const CONV_TARGETS = [['auto', 'ตรวจชนิดให้อัตโนมัติ'], ['internal', 'บันทึกข้อความ (หนังสือภายใน)'], ['external', 'หนังสือภายนอก'], ['report', 'รายงานการสืบสวน (4 หัวข้อ)']];
   // รอบ 62: หนังสือภายในมีเฉพาะ ส่วนราชการ ที่ วันที่ เรื่อง เรียน (อ้างถึง/สิ่งที่ส่งมาด้วยเขียนในเนื้อหา)
@@ -50,24 +52,30 @@
   }
   // บันทึกฉบับนี้ (ปุ่มบันทึก · ดาวน์โหลด Word · พิมพ์) — quiet = ไม่แจ้งเตือน
   // รอบ 73: กันบันทึกซ้อน (กด Ctrl+S ค้าง · กดบันทึกสองครั้ง · ดาวน์โหลด zip ระหว่างบันทึก) — ระหว่างรอ server จำไว้แล้วบันทึกซ้ำอีกครั้งเดียวหลังเสร็จ
+  // ผู้ที่รอผล (เช่น "บันทึกแล้วไปต่อ") ได้คำตอบหลังรอบสุดท้ายเสร็จ
   function convSave(quiet) {
-    if (Conv._saving) { Conv._saveAgain = true; return Conv._saving; }
-    Conv._saving = convSaveNow(quiet).finally(() => {
-      Conv._saving = null;
-      if (Conv._saveAgain) { Conv._saveAgain = false; convSave(true); }
-    });
+    const what = () => (typeof dsActive === 'function' && dsActive()) || Conv.gen;   // ชุดเอกสาร: ย้ายไปฉบับอื่นในชุดเดิม = ยังเป็นงานเดียวกัน
+    if (Conv._saving) { Conv._saveAgain = what(); return Conv._saving; }
+    Conv._saving = (async () => {
+      try {
+        let q = quiet;
+        do { Conv._saveAgain = -1; await convSaveNow(q); q = true; } while (Conv._saveAgain === what());
+      } finally { Conv._saving = null; }
+    })();
     return Conv._saving;
   }
   async function convSaveNow(quiet) {
     if (typeof dsActive === 'function' && dsActive()) return dsSave(quiet);   // รอบ 73 ขั้น 4: บันทึกทั้งชุดเป็นรายการเดียว
     const snap = typeof rbSnap === 'function' ? rbSnap() : null;   // รอบ 73: สถานะ "บันทึกแล้ว" ในแถบเมนู
+    const gen = Conv.gen;
     if (Conv.type === 'template' && Conv.tpl) {
       const T = Conv.tpl;
       const tid = await odSave({ id: Conv.savedId, page: 'convert', kind: 'template', title: String(T.title || '').trim() || dtFind(T.id).title,
         data: { type: 'template', tpl: T.id, values: T.data, title: T.title } }, quiet);
       if (!tid) return;
+      if (Conv.gen !== gen) return convRenderSaved();   // เปิดฉบับอื่นไปแล้ว
       const first = !Conv.savedId;
-      Conv.savedId = tid;
+      Conv.sid = tid;
       Conv.tplDirty = false;
       if (typeof rbMarkSaved === 'function') rbMarkSaved(snap);
       convRenderSaved();
@@ -80,8 +88,9 @@
     const id = await odSave({ id: Conv.savedId, page: 'convert', kind: Conv.type, title: title, orig: Conv.orig, hasFile: Conv.savedFile,
       data: { type: Conv.type, doc: Conv.doc, ext: Conv.ext, extDigits: Conv.extDigits, endorse: Conv.endorse || [], fileName: Conv.fileName } }, quiet);
     if (!id) return;
+    if (Conv.gen !== gen) return convRenderSaved();   // เปิดฉบับอื่นไปแล้ว
     const first = !Conv.savedId;
-    Conv.savedId = id;
+    Conv.sid = id;
     if (Conv.orig) Conv.savedFile = true;
     if (typeof rbMarkSaved === 'function') rbMarkSaved(snap);
     convRenderSaved();
@@ -90,7 +99,8 @@
 
   function loadConverterPage() {
     const host = document.getElementById('convBody');
-    if (!host || host.dataset.ready) return;
+    if (!host) return;
+    if (host.dataset.ready) return convRenderSaved();
     host.dataset.ready = '1';
     const input = document.getElementById('convFile');
     input.addEventListener('change', () => { if (input.files[0]) convReadFile(input.files[0]); input.value = ''; });
@@ -133,6 +143,7 @@
     if (file.size > 10 * 1024 * 1024) return Swal.fire({ icon: 'warning', title: 'ไฟล์ใหญ่เกิน 10 MB' });
     const mime = file.type || mimeFromName(file.name);
     if (!/wordprocessingml|pdf|^image\//.test(mime)) return Swal.fire({ icon: 'warning', title: 'รองรับไฟล์ Word (.docx), PDF และภาพ', text: 'ไฟล์ .doc แบบเก่าให้เปิดใน Word แล้วบันทึกเป็น .docx ก่อน' });
+    if (!(await convConfirmLeave('เปิดไฟล์ "' + file.name + '" หรือไม่?'))) return;
     showLoader(true);
     try {
       const b64 = await readFileBase64(file);
@@ -151,6 +162,7 @@
   async function convReadText() {
     const text = document.getElementById('convPaste').value.trim();
     if (!text) return Swal.fire({ icon: 'warning', title: 'วางข้อความก่อน' });
+    if (!(await convConfirmLeave('แยกข้อความที่วางเป็นฉบับใหม่หรือไม่?'))) return;
     const picked = document.querySelector('input[name="convPasteMode"]:checked');
     const mode = picked ? picked.value : 'auto';
     showLoader(true);
@@ -173,7 +185,7 @@
     const h = Conv.type === 'external' ? (Conv.ext || {}) : ((Conv.doc || {}).header || {});
     return 'd:' + (h.subject || '') + ':' + (h.docNumber || h.no || '');
   }
-  function convEdAll() { try { return JSON.parse(localStorage.getItem('ed_saved') || '{}') || {}; } catch (e) { return {}; } }
+  function convEdAll() { return edStoreAll(); }
   function convEdSave() {
     if (Conv.savedId) { clearTimeout(Conv.saveTimer); Conv.saveTimer = setTimeout(() => convSave(true), 2500); }
     try {
@@ -181,7 +193,7 @@
       const k = convEdKey();
       if ((Conv.endorse || []).length) all[k] = { at: Date.now(), list: Conv.endorse }; else delete all[k];
       const keep = Object.keys(all).sort((a, b) => all[b].at - all[a].at).slice(0, 40);
-      localStorage.setItem('ed_saved', JSON.stringify(keep.reduce((o, x) => { o[x] = all[x]; return o; }, {})));
+      localStorage.setItem(edStoreName(), JSON.stringify(keep.reduce((o, x) => { o[x] = all[x]; return o; }, {})));
     } catch (e) { /* ไม่มี storage */ }
   }
   function convEdRestore() {

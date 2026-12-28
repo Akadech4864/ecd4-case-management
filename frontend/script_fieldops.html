@@ -115,6 +115,7 @@
   /* ---------- 2) บันทึกเหตุการณ์ ---------- */
   function startFieldLog(type, placeId, personId) {
     FieldOps.editing = null;
+    FieldOps.gps = null;
     FieldOps.type = type;
     FieldOps.preset = { placeId: placeId || '', personId: personId || '' };
     renderFieldOps();
@@ -166,7 +167,7 @@
       place.name = 'placeId';
       place.append(new Option('— ไม่ระบุสถานที่ —', ''));
       d.places.forEach(p => place.append(new Option(p.name + (p.isTarget ? ' (เป้าหมาย)' : ''), p.placeId)));
-      place.value = preset.placeId || (d.places.find(p => p.isTarget) || {}).placeId || '';
+      place.value = e || 'logAt' in preset ? preset.placeId || '' : preset.placeId || (d.places.find(p => p.isTarget) || {}).placeId || '';   // แก้ของเดิม/สลับชนิด: คงที่ผู้ใช้เลือก
       grid.append(field('วันเวลา *', at), field('สถานที่', place));
       if (type === 'จับกุม' || type === 'แจ้งข้อกล่าวหา / แจ้งสิทธิ' || type === 'นำส่งพนักงานสอบสวน' || preset.personId) {
         const person = el('select', 'form-select');
@@ -243,7 +244,7 @@
     save.type = 'submit';
     btns.append(save);
     if (e) {
-      const cancel = actionButton('btn-link text-secondary', '', 'ยกเลิก', () => { FieldOps.editing = null; FieldOps.preset = null; renderFieldOps(); });
+      const cancel = actionButton('btn-link text-secondary', '', 'ยกเลิก', () => { FieldOps.editing = null; FieldOps.preset = null; FieldOps.gps = null; renderFieldOps(); });
       cancel.type = 'button';
       btns.append(cancel);
     }
@@ -272,16 +273,11 @@
     try {
       const res = await callApi('apiSaveFieldLog', FieldOps.caseId, payload);
       if (!res || !res.success) { showLoader(false); return showApiError(res, 'บันทึกไม่สำเร็จ'); }
-      const failed = [];
-      for (const p of photos) {
-        const up = await callApi('apiUploadAttachment', { caseId: FieldOps.caseId, refType: 'FIELD_LOG', refId: res.logId, fileName: p.file.name,
-          mimeType: p.file.type || 'image/jpeg', base64: await readFileBase64(p.file) });
-        if (!up || !up.success) failed.push(p.file.name);
-      }
+      const failed = await uploadEach(photos.map(p => p.file), { caseId: FieldOps.caseId, refType: 'FIELD_LOG', refId: res.logId });
       showLoader(false);
       Object.assign(FieldOps, { editing: null, preset: null, gps: null });
-      Swal.fire({ toast: true, position: 'top', icon: failed.length ? 'warning' : 'success', timer: 1600, showConfirmButton: false,
-        title: failed.length ? 'บันทึกแล้ว แต่ส่งภาพไม่สำเร็จ: ' + failed.join(', ') : res.message + (photos.length ? ' · ภาพ ' + photos.length + ' รูป' : '') });
+      Swal.fire({ toast: true, position: 'top', icon: failed.length ? 'warning' : 'success', timer: failed.length ? 8000 : 1600, showConfirmButton: false,
+        title: failed.length ? 'บันทึกแล้ว แต่ส่งภาพไม่สำเร็จ: ' + failed.join(', ') + ' · กดแก้ไขแล้วแนบอีกครั้ง' : res.message + (photos.length ? ' · ภาพ ' + photos.length + ' รูป' : '') });
       await loadFieldOpsPane(true);
     } catch (error) {
       showError(error);
@@ -324,7 +320,7 @@
       }
       if (l.canManage) {
         const acts = el('div', 'd-flex gap-2 mt-1');
-        acts.append(actionButton('btn-sm btn-link link-accent px-0', 'fa-pen', 'แก้ไข', () => { FieldOps.editing = l; FieldOps.type = l.logType; renderFieldOps(); const f = document.getElementById('foForm'); if (f) scrollCenterTo(f); }),
+        acts.append(actionButton('btn-sm btn-link link-accent px-0', 'fa-pen', 'แก้ไข', () => { FieldOps.editing = l; FieldOps.gps = null; FieldOps.type = l.logType; renderFieldOps(); const f = document.getElementById('foForm'); if (f) scrollCenterTo(f); }),
           actionButton('btn-sm btn-link text-danger px-0', 'fa-trash', 'ลบ', () => deleteFieldLog(l)));
         li.append(acts);
       }

@@ -144,6 +144,7 @@
     if (doc.title.indexOf(from.title) === 0) doc.title = to.title + doc.title.slice(from.title.length);
     doc.formType = type;
     doc.formId = '';
+    doc.rev = '';
     doc.canDelete = false;
     FormEd.dirty = true;
     renderFormEditor();
@@ -166,8 +167,9 @@
   }
 
   async function formLeaveOk() {
-    if (!FormEd.doc || !FormEd.dirty || AppNav.page !== 'formEdit') return true;
+    if (!FormEd.doc || !FormEd.dirty) return true;
     const ok = await Swal.fire({ icon: 'question', title: 'ยังไม่ได้บันทึกแบบฟอร์มนี้', text: 'ออกโดยไม่บันทึก?', showCancelButton: true, confirmButtonText: 'ออกเลย', cancelButtonText: 'กลับไปบันทึก' });
+    if (!ok.isConfirmed && AppNav.page !== 'formEdit') showPage('formEdit');
     return ok.isConfirmed;
   }
 
@@ -906,15 +908,29 @@
     return true;
   }
 
+  // คนอื่นบันทึกฉบับนี้ไปหลังเราเปิด: ไม่ทับกัน ให้เลือกเอง
+  async function formClash(doc) {
+    const r = await Swal.fire({ icon: 'warning', title: 'มีคนแก้แบบฟอร์มนี้ไปแล้ว', text: 'ส่วนที่พิมพ์ไว้ยังอยู่ในหน้านี้ เลือกว่าจะทำอย่างไร',
+      confirmButtonText: 'เก็บของฉันเป็นฉบับใหม่', showDenyButton: true, denyButtonText: 'เปิดฉบับล่าสุด (ทิ้งที่แก้)', showCancelButton: true, cancelButtonText: 'ไว้ก่อน' });
+    if (FormEd.doc !== doc) return;
+    if (r.isDenied) { FormEd.dirty = false; return openFormDoc(doc.formId); }
+    if (!r.isConfirmed) return;
+    Object.assign(doc, { formId: '', rev: '', canDelete: false, title: String(doc.title || '').replace(/ \(ฉบับแก้ไขอีกชุด\)$/, '') + ' (ฉบับแก้ไขอีกชุด)' });
+    return formSave();
+  }
+
   async function formSave() {
     const doc = FormEd.doc;
+    const sent = JSON.stringify([doc.title, doc.data]);
     showLoader(true);
     try {
-      const res = await callApi('apiSaveFormDoc', { formId: doc.formId, formType: doc.formType, caseId: doc.caseId, title: doc.title, data: doc.data });
+      const res = await callApi('apiSaveFormDoc', { formId: doc.formId, rev: doc.rev || '', formType: doc.formType, caseId: doc.caseId, title: doc.title, data: doc.data });
       showLoader(false);
+      if (res && res.code === 'CONFLICT') return formClash(doc);
       if (!res || !res.success) return showApiError(res, 'บันทึกไม่สำเร็จ');
       doc.formId = res.formId;
-      FormEd.dirty = false;
+      doc.rev = res.rev || '';
+      if (FormEd.doc === doc) FormEd.dirty = JSON.stringify([doc.title, doc.data]) !== sent;
       Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: res.message });
     } catch (error) {
       showError(error);

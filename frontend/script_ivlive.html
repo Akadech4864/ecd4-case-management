@@ -194,6 +194,22 @@
     ivLiveEvent(m.t, m.d || {});
   });
 
+  // เปลี่ยนไปฉบับอื่น: บทสนทนา ผลวิเคราะห์ และไฟล์แนบของคนเดิมต้องไม่ตามไป
+  function ivResetLive() {
+    Object.assign(IvLive, { pending: '', carry: '', interim: '', lines: [], used: 0, askedLive: [], next: [], missing: [], aiAt: 0, aiAdded: 0, err: '', total: 0,
+      evFiles: [], evLinks: [], promptOpen: false, evOpen: false, promptBusy: false, promptRes: null, rev: null, revTab: 'map' });
+  }
+  async function ivLeaveLiveOk() {
+    if (IvLive.on) { Swal.fire({ icon: 'warning', title: 'กำลังสอบปากคำแบบสดอยู่', text: 'กดหยุดก่อน' }); return false; }
+    if (!Iv.rec) return true;
+    const lost = IvLive.oneShot && IvLive.lines.length > (IvLive.used || 0);
+    if (!lost && !IvLive.uploads && !ivFailedOf().length) return true;
+    const r = await Swal.fire({ icon: 'question', title: lost ? 'ยังไม่ได้นำบทสนทนาลงคำให้การ' : 'ไฟล์เสียงยังส่งไม่ครบ',
+      text: lost ? 'ออกตอนนี้ข้อความที่ถอดเสียงไว้จะหาย (ไฟล์เสียงที่ส่งแล้วยังอยู่)' : 'ออกตอนนี้ช่วงเสียงที่ยังส่งไม่สำเร็จจะหาย', showCancelButton: true, confirmButtonText: 'ออกเลย', cancelButtonText: 'อยู่ต่อ' });
+    if (r.isConfirmed) ivFailedDrop();
+    return !!r.isConfirmed;
+  }
+
   function ivWarnLeave(e) { if (IvLive.on) { e.preventDefault(); e.returnValue = ''; } }
 
   async function ivLiveStart(forcePopup) {
@@ -282,19 +298,24 @@
     IvLive.pending = '';
     IvLive.lastSent = Date.now();
     ivLiveStatus('AI กำลังเรียบเรียง...');
+    const R = Iv.rec;
+    const refs = (R.data.qa || []).slice();
     try {
-      const res = await callApi('apiInterviewLive', Iv.rec.id, { text: text || ' ', carry: IvLive.carry, asked: ivAskedList().concat(IvLive.askedLive || []), kind: Iv.rec.kind, topicIds: ivTopicIds(Iv.rec), open: ivOpenQuestions(), prompts: Iv.rec.data.prompts || [] });
-      if (!res || !res.success) { IvLive.pending = (text + ' ' + IvLive.pending).trim(); IvLive.err = res ? res.message : 'AI ไม่ตอบ'; ivLiveStatus(IvLive.err); return; }
-      IvLive.carry = final ? '' : res.carry || '';
-      if (final && res.carry) res.qa.push({ q: '(ช่วงท้ายที่ยังไม่ครบ)', a: res.carry });
-      ivMergeAi(res);
+      const res = await callApi('apiInterviewLive', R.id, { text: text || ' ', carry: IvLive.carry, asked: ivAskedList().concat(IvLive.askedLive || []), kind: Iv.rec.kind, topicIds: ivTopicIds(Iv.rec), open: ivOpenQuestions(), prompts: Iv.rec.data.prompts || [] });
+      const here = Iv.rec === R;
+      if (!res || !res.success) { if (!here) return; IvLive.pending = (text + ' ' + IvLive.pending).trim(); IvLive.err = res ? res.message : 'AI ไม่ตอบ'; ivLiveStatus(IvLive.err); return; }
+      if (here) IvLive.carry = final ? '' : res.carry || '';
+      if ((final || !here) && res.carry) res.qa.push({ q: '(ช่วงท้ายที่ยังไม่ครบ)', a: res.carry });
+      ivMergeInto(R, res, refs);
+      if (!here) { await ivSave(true, R); return; }
       IvLive.aiAdded += res.qa.length + (res.fill || []).length;
       IvLive.aiAt = Date.now();
       if (res.next && res.next.length) IvLive.next = res.next;
       IvLive.missing = res.missing || [];
-      await ivSave(true);
-      ivRenderWork();
+      await ivSave(true, R);
+      if (ivShown(R)) ivRenderWork();
     } catch (error) {
+      if (Iv.rec !== R) return;
       IvLive.pending = (text + ' ' + IvLive.pending).trim();
       IvLive.err = String(error && error.message || error);
       ivLiveStatus('AI ผิดพลาด จะลองใหม่: ' + IvLive.err);
@@ -307,25 +328,55 @@
 
   // เสียงแต่ละช่วง: เก็บขึ้นระบบ (หลักฐาน) · โหมดไม่มีถอดเสียงทันที = ให้ AI ถอดทันที
   async function ivLiveAudio(blob, seconds) {
+    const R = Iv.rec;
+    if (!R) return;
+    const who = currentUser && currentUser.userId;
     IvLive.uploads++;
     try {
-      const no = (Iv.rec.audio || []).length + 1;
-      const up = await ivUploadBlob(blob, 'คำให้การ ' + (Iv.rec.data.person.name || '') + ' ช่วง ' + no + '.mp3', seconds, null, true);
+      const no = (R.audio || []).length + 1;
+      const name = 'คำให้การ ' + (R.data.person.name || '') + ' ช่วง ' + no + '.mp3';
+      const up = await ivUploadBlob(blob, name, seconds, null, true, R);
+      if ((currentUser && currentUser.userId) !== who) return;   // ออกจากระบบ/เปลี่ยนคนไประหว่างส่ง: ไม่ค้างเสียงไว้ให้คนถัดไป
+      if (!up) (IvLive.failed = IvLive.failed || []).push({ blob, seconds, name, rec: R });   // เสียงคือหลักฐาน: เก็บไว้ให้ส่งใหม่/ดาวน์โหลด
       if (up && IvLive.mode === 'audio') {
-        const res = await callApi('apiProcessTestimonyAudio', Iv.rec.id, up.fileId, { guide: ivGuideForAi(), open: ivOpenQuestions() });
+        const refs = (R.data.qa || []).slice();
+        const ask = Iv.rec === R ? { guide: ivGuideForAi(), open: ivOpenQuestions() } : ivWithRec(R, () => ({ guide: '', open: ivOpenQuestions() }));
+        const res = await callApi('apiProcessTestimonyAudio', R.id, up.fileId, ask);
         if (res && res.success) {
-          ivMergeAi(res);
-          IvLive.aiAdded += res.qa.length;
-          IvLive.aiAt = Date.now();
-          if (res.followUps && res.followUps.length) IvLive.next = res.followUps.map(q => ({ q, why: '' }));
-          Iv.rec.audio = res.audio;
-          await ivSave(true);
+          ivMergeInto(R, res, refs);
+          R.audio = res.audio;
+          if (Iv.rec === R) {
+            IvLive.aiAdded += res.qa.length;
+            IvLive.aiAt = Date.now();
+            if (res.followUps && res.followUps.length) IvLive.next = res.followUps.map(q => ({ q, why: '' }));
+          }
+          await ivSave(true, R);
         }
       }
     } finally {
-      IvLive.uploads--;
-      ivRenderWork();
+      IvLive.uploads = Math.max(0, IvLive.uploads - 1);
+      if (ivShown(R)) ivRenderWork();
     }
+  }
+  // ช่วงเสียงที่ส่งไม่สำเร็จ: ส่งใหม่ หรือดาวน์โหลดเก็บเอง
+  // เสียงที่ค้างเป็นของคำให้การฉบับไหน แสดงและส่งใหม่ได้เฉพาะฉบับนั้น
+  function ivFailedOf() {
+    return (IvLive.failed || []).filter(x => x.rec === Iv.rec || (Iv.rec && x.rec.id && x.rec.id === Iv.rec.id));
+  }
+  function ivFailedDrop() {
+    const mine = ivFailedOf();
+    IvLive.failed = (IvLive.failed || []).filter(x => mine.indexOf(x) === -1);
+  }
+  function ivFailedAudio() {
+    const list = ivFailedOf();
+    if (!list.length) return null;
+    const box = el('div', 'app-notice is-warning mt-2');
+    box.append(el('b', '', 'เสียง ' + list.length + ' ช่วงยังไม่ได้ส่งเข้าระบบ '),
+      actionButton('btn-sm btn-warning', 'fa-rotate-right', 'ส่งใหม่', () => { ivFailedDrop(); list.forEach(x => ivLiveAudio(x.blob, x.seconds)); ivRenderWork(); }),
+      actionButton('btn-sm btn-outline-secondary ms-1', 'fa-download', 'ดาวน์โหลดเก็บไว้', () => list.forEach(x => {
+        const a = el('a'); a.href = URL.createObjectURL(x.blob); a.download = x.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      })));
+    return box;
   }
 
   function ivLiveTranscript() {
@@ -410,6 +461,7 @@
   }
 
   async function ivLivePromptRun(askAi) {
+    const R = Iv.rec;
     const inp = document.getElementById('ivLivePromptInp');
     const txt = String(inp && inp.value || '').trim();
     if (!txt) return Swal.fire({ toast: true, position: 'top', icon: 'info', timer: 2000, showConfirmButton: false, title: 'พิมพ์ข้อมูลใหม่หรือคำสั่งถึง AI ก่อนครับ' });
@@ -424,19 +476,23 @@
     IvLive.promptBusy = true;
     ivRenderWork();
     try {
+      const refs = (R.data.qa || []).slice();
       const recent = IvLive.lines.slice(-15).map(l => '[' + ivClock(l.t) + '] ' + l.text).join('\n');
       const res = await callApi('apiInterviewLivePrompt', Iv.rec.id || '', {
         prompt: txt, prompts: Iv.rec.data.prompts, kind: Iv.rec.kind, topicIds: ivTopicIds(Iv.rec),
         caseId: Iv.rec.caseId, companyId: Iv.rec.companyId, qa: Iv.rec.data.qa || [], recent
       });
+      if (Iv.rec !== R) return;   // เปิดฉบับอื่นไปแล้ว
       if (!res || !res.success) { showApiError(res, 'AI สร้างคำถามไม่สำเร็จ'); }
       else {
+        (res.edit || []).forEach(x => { x.row = refs[x.i]; });
         IvLive.promptRes = res;
         Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2500, showConfirmButton: false, title: res.message || 'AI เสนอคำถามเพิ่มแล้ว' });
       }
     } catch (error) { showError(error); }
+    if (Iv.rec !== R) return;
     IvLive.promptBusy = false;
-    ivRenderWork();
+    if (ivShown(R)) ivRenderWork();
   }
 
   async function ivLiveAnalyzeAll() {
@@ -477,6 +533,8 @@
         if (f.size > 10 * 1024 * 1024) continue;
         evFiles.push({ fileName: f.name, mimeType: f.type || (/\.docx$/i.test(f.name) ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : 'text/plain'), base64: await readFileBase64(f) });
       }
+      const qaNow = (R.data.qa || []).slice();
+      const usedLines = IvLive.lines.length;
       const res = await callApi('apiInterviewAnalyzeAll', R.id || '', {
         transcript, qa: R.data.qa || [], kind: R.kind, topicIds: ivTopicIds(R),
         caseId: R.caseId, companyId: R.companyId, prompts: R.data.prompts || [],
@@ -489,15 +547,16 @@
       const c = Swal.getHtmlContainer(); if (c) c.innerHTML = renderProg();
       await new Promise(z => setTimeout(z, 260));
       Swal.close();
+      if (Iv.rec !== R) return Swal.fire({ icon: 'info', title: 'เปิดคำให้การฉบับอื่นแล้ว', text: 'ผลวิเคราะห์ของฉบับเดิมไม่ได้นำมาใส่ในฉบับนี้' });
       // เตรียมข้อมูลสำหรับหน้าตรวจผล 4 แท็บ (รวมเอกสารมอบครั้งถัดไป)
-      const qaNow = R.data.qa || [];
       const docsNext = (res.docsNext || []).map(d => Object.assign({}, d, { on: true }));
       IvLive.rev = {
+        rec: R, usedLines,
         summary: res.summary || '',
         evSummary: res.evSummary || '',
-        mapped: (res.mapped || []).filter(m => m.found && qaNow[m.i]).map(m => {
+        mapped: (res.mapped || []).filter(m => m.found && (R.data.qa || []).indexOf(qaNow[m.i]) !== -1).map(m => {
           const prev = String(qaNow[m.i].a || '').trim();
-          return Object.assign({}, m, { q: qaNow[m.i].q, prev, hasManual: !!prev, on: !prev });
+          return Object.assign({}, m, { row: qaNow[m.i], q: qaNow[m.i].q, prev, hasManual: !!prev, on: !prev });
         }),
         extraQa: (res.extraQa || []).map(x => Object.assign({}, x, { on: true })),
         evQuestions: (res.evQuestions || []).map(x => Object.assign({}, x, { on: true })),
@@ -615,10 +674,12 @@
       didOpen: () => { const c = Swal.getHtmlContainer(); if (c) bind(c); }
     }).then(r => {
       if (!r.isConfirmed) return;
+      if (Iv.rec !== rev.rec) return;
+      IvLive.used = rev.usedLines;
       const D = Iv.rec.data;
       D.qa = D.qa || [];
       let nAns = 0, nAdd = 0;
-      rev.mapped.forEach(m => { if (m.on && m.answer.trim() && D.qa[m.i]) { D.qa[m.i].a = ivNormAnswer(m.answer); D.qa[m.i]._new = true; nAns++; } });
+      rev.mapped.forEach(m => { if (m.on && m.answer.trim() && D.qa.indexOf(m.row) !== -1) { m.row.a = ivNormAnswer(m.answer); m.row._new = true; nAns++; } });
       rev.extraQa.forEach(x => { if (x.on && x.q.trim() && x.a.trim()) { D.qa.push({ q: x.q.trim(), a: ivNormAnswer(x.a), _new: true }); nAns++; } });
       const tail = rev.evQuestions.filter(x => x.on && x.q.trim()).concat(rev.followUps.filter(x => x.on && x.q.trim()));
       const closeIdx = D.qa.findIndex(q => /โกรธ|เคือง|ปิดการสอบ|ให้การเพิ่มเติม/.test(q.q || ''));
@@ -700,7 +761,7 @@
       const info = el('span', 'small text-secondary', (IvLive.oneShot ? 'อัดต่อเนื่อง (ไม่ต้องกดเปลี่ยนข้อ)' : 'เติมสดทุก 25 วิ') + (IvLive.uploads ? ' · กำลังส่งเสียง' : ''));
       top.append(stopAi, time, meter, info);
       if (IvLive.oneShot) top.append(actionButton('btn-sm btn-outline-secondary', 'fa-pause', 'หยุดอย่างเดียว', () => ivLiveStop(false)));
-      else top.append(actionButton('btn-sm btn-outline-warning', 'fa-bolt', 'ประมวลผลตอนนี้', () => ivLiveFlush()));
+      else top.append(actionButton('btn-sm btn-outline-warning', 'fa-bolt', 'ประมวลผลตอนนี้', () => (IvLive.pending.trim() || IvLive.busy ? ivLiveFlush() : Swal.fire({ toast: true, position: 'top', icon: 'info', timer: 2200, showConfirmButton: false, title: 'ยังไม่มีคำพูดใหม่ให้เรียบเรียง' }))));
     }
     card.append(top);
 
@@ -751,12 +812,13 @@
           r2.append(t2, addB); prRes.append(r2);
         });
         (IvLive.promptRes.edit || []).forEach(e2 => {
-          if (!R.data.qa[e2.i]) return;
+          const at = R.data.qa.indexOf(e2.row);
+          if (at === -1) return;
           const r2 = el('div', 'iv-next-q');
           const t2 = el('div', 'iv-next-txt');
-          t2.append(el('b', 'small text-warning', 'แก้ข้อ ' + (e2.i + 1) + ': '), document.createTextNode(e2.q));
+          t2.append(el('b', 'small text-warning', 'แก้ข้อ ' + (at + 1) + ': '), document.createTextNode(e2.q));
           const okB = el('button', 'iv-mini', 'ใช้ถ้อยคำใหม่'); okB.type = 'button';
-          okB.addEventListener('click', () => { R.data.qa[e2.i].q = e2.q; ivMarkDirty(); ivRenderWork(); });
+          okB.addEventListener('click', () => { e2.row.q = e2.q; ivMarkDirty(); ivRenderWork(); });
           r2.append(t2, okB); prRes.append(r2);
         });
         pbox.append(prRes);
@@ -855,6 +917,8 @@
       }
     }
     // เสียงที่บันทึก (สำรองใน Google Drive 7 วันแล้วลบอัตโนมัติ) + เครื่องมืออื่น
+    const failed = ivFailedAudio();
+    if (failed) card.append(failed);
     const more = el('details', 'iv-more');
     more.append(el('summary', 'small', 'ไฟล์เสียง ' + (R.audio || []).length + ' ช่วง (สำรอง Drive 7 วันแล้วลบอัตโนมัติ) · นำเข้าเสียง · AI จากที่จด'));
     const segs = el('div', 'iv-segs');
@@ -926,15 +990,16 @@
     return g ? g.qs.map(q => q.q) : [];
   }
 
-  async function ivUploadBlob(blob, name, seconds, marks, quiet) {
-    if (!Iv.rec.id) { const ok = await ivSave(true); if (!ok) return null; }
+  async function ivUploadBlob(blob, name, seconds, marks, quiet, rec) {
+    const R = rec || Iv.rec;
+    if (!R.id) { const ok = await ivSave(true, R); if (!ok) return null; }
     if (blob.size > 10 * 1024 * 1024) { Swal.fire({ icon: 'warning', title: 'ไฟล์เสียงใหญ่เกิน 10 MB', text: 'ตัดไฟล์เป็นช่วงสั้นลง' }); return null; }
     const type = blob.type || (/\.m4a$/i.test(name) ? 'audio/x-m4a' : /\.wav$/i.test(name) ? 'audio/wav' : 'audio/mpeg');
     try {
       const base64 = await readFileBase64(blob);
-      const res = await callApi('apiUploadTestimonyAudio', Iv.rec.id, { fileName: name, mimeType: type, base64, seconds: Math.round(seconds || 0) });
+      const res = await callApi('apiUploadTestimonyAudio', R.id, { fileName: name, mimeType: type, base64, seconds: Math.round(seconds || 0) });
       if (!res || !res.success) { if (!quiet) showApiError(res, 'ส่งไฟล์เสียงไม่สำเร็จ'); else IvLive.err = 'ส่งเสียงไม่สำเร็จ: ' + (res && res.message); return null; }
-      Iv.rec.audio = res.audio;
+      R.audio = res.audio;
       return res;
     } catch (error) {
       if (!quiet) showError(error); else IvLive.err = 'ส่งเสียงไม่สำเร็จ';
@@ -957,25 +1022,30 @@
   }
 
   async function ivProcessAudio() {
-    const todo = (Iv.rec.audio || []).filter(a => !a.done);
+    const R = Iv.rec;
+    const todo = (R.audio || []).filter(a => !a.done);
     if (!todo.length) return;
     Iv.busy = true;
+    let done = 0;
     try {
       for (let i = 0; i < todo.length; i++) {
+        if (Iv.rec !== R) break;
         showLoader(true);
-        const res = await callApi('apiProcessTestimonyAudio', Iv.rec.id, todo[i].id, { guide: ivGuideForAi(), open: ivOpenQuestions() });
+        const refs = (R.data.qa || []).slice();
+        const res = await callApi('apiProcessTestimonyAudio', R.id, todo[i].id, { guide: ivGuideForAi(), open: ivOpenQuestions() });
         if (!res || !res.success) { showLoader(false); showApiError(res, 'AI ถอดเสียงไม่สำเร็จ'); break; }
-        ivMergeAi(res);
-        Iv.rec.audio = res.audio;
-        await ivSave(true);
+        ivMergeInto(R, res, refs);
+        R.audio = res.audio;
+        await ivSave(true, R);
+        done++;
       }
       showLoader(false);
-      Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2600, showConfirmButton: false, title: 'AI เติมถาม/ตอบแล้ว — ตรวจกับเสียงจริง' });
+      if (done) Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2600, showConfirmButton: false, title: 'AI เติมถาม/ตอบแล้ว — ตรวจกับเสียงจริง' });
     } catch (error) {
       showError(error);
     } finally {
       Iv.busy = false;
-      ivRenderWork();
+      if (ivShown(R)) ivRenderWork();
     }
   }
 
@@ -983,14 +1053,17 @@
     const r = await Swal.fire({ title: 'AI เรียบเรียงจากที่จด', input: 'textarea', inputPlaceholder: 'พิมพ์/วางถ้อยคำหรือบันทึกย่อที่ได้จากการสอบปากคำ (AI เรียบเรียงเป็นถาม/ตอบ ข้าฯ ไม่แต่งเพิ่ม)',
       inputAttributes: { rows: 8 }, width: 720, showCancelButton: true, confirmButtonText: 'เรียบเรียง', cancelButtonText: 'ยกเลิก' });
     if (!r.isConfirmed || !r.value) return;
+    const R = Iv.rec;
+    const refs = (R.data.qa || []).slice();
     showLoader(true);
     try {
       const res = await callApi('apiAiTestimonyFromNotes', Iv.rec.id || '', r.value, { guide: ivGuideForAi(), kind: Iv.rec.kind, topicId: Iv.rec.topicId, open: ivOpenQuestions() });
       showLoader(false);
       if (!res || !res.success) return showApiError(res, 'AI เรียบเรียงไม่สำเร็จ');
-      ivMergeAi(res);
+      ivMergeInto(R, res, refs);
+      if (Iv.rec !== R) return ivSave(true, R);
       ivMarkDirty();
-      ivRenderWork();
+      if (ivShown(R)) ivRenderWork();
     } catch (error) {
       showError(error);
     }

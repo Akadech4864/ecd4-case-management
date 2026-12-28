@@ -295,7 +295,8 @@
     const n = Number(String(v == null ? '' : v).replace(/[,\s]/g, ''));
     return isFinite(n) && n > 0 ? n : 0;
   }
-  function nomRound(n) { return Math.round(n * 100) / 100; }
+  // ปัดลงเสมอ: 49.999% ต้องไม่กลายเป็น 50% (เส้นแบ่งตามกฎหมาย)
+  function nomRound(n) { return Math.floor(n * 100 + 1e-6) / 100; }
 
   // คนต่างด้าว ม.4: บุคคลไม่มีสัญชาติไทย · นิติบุคคลไม่ได้จดทะเบียนในไทย · นิติบุคคลไทยที่ต่างด้าวถือ ≥50% (ม.4(3)(4))
   function nomIsThaiNationality(n) { return /^(ไทย|thai|thailand|ประเทศไทย)$/i.test(String(n || '').trim()); }
@@ -308,6 +309,8 @@
     }
     return !!nat && !nomIsThaiNationality(nat);
   }
+  // สัญชาติยังไม่กรอก = ยังไม่รู้ (ไม่ใช่ "ไม่ใช่ต่างด้าว")
+  function nomNatUnknown(p) { return !!p && p.kind !== 'นิติบุคคล' && !String(p.nationality || '').trim(); }
   function nomHasRole(p, role) { return (p.roles || []).indexOf(role) !== -1; }
 
   // กุญแจบุคคลสำหรับตรวจข้ามบริษัท: เลขบัตร/พาสปอร์ต ถ้ามี · ไม่มีใช้ชื่อ (ตัดคำนำหน้า ช่องว่าง)
@@ -340,6 +343,7 @@
       voteForeignPct: votesKnown && totalVotes ? nomRound(alienVotes / totalVotes * 100) : null,
       partnership: partnership, alienManager: alienManager,
       anyAlien: (people || []).some(nomIsAlien),
+      unknown: holders.some(nomNatUnknown), anyUnknown: (people || []).some(nomNatUnknown),
       layered: holders.filter(p => p.kind === 'นิติบุคคล' && !nomIsAlien(p) && nomNum(p.juristicForeignPct) > 0).map(p => p.name)
     };
   }
@@ -367,13 +371,14 @@
 
   // ผลตรวจอัตโนมัติของพิรุธ (true = พบ · false = ไม่พบ · null = ข้อมูลยังไม่พอ)
   function nomAutoFlag(code, company, people, sh, cross) {
-    if (code === 'F01') return sh.foreignPct == null ? null : (sh.foreignPct >= 40 && sh.foreignPct < 50);
-    if (code === 'F02') return sh.holders ? sh.layered.length > 0 : null;
+    if (code === 'F01') return sh.foreignPct == null || (sh.unknown && sh.foreignPct < 40) ? null : (sh.foreignPct >= 40 && sh.foreignPct < 50);
+    if (code === 'F02') return !sh.holders || (sh.unknown && !sh.layered.length) ? null : sh.layered.length > 0;
     if (code === 'F03') return (people || []).some(p => nomHasRole(p, 'ผู้ถือหุ้น') && !nomIsAlien(p) && p.nominee) ? true : null;
     if (code === 'F09') {
       const signers = (people || []).filter(p => nomHasRole(p, 'ผู้มีอำนาจลงนาม') || nomHasRole(p, 'ผู้บริหาร / ผู้จัดการ'));
       if (!signers.length) return null;
-      return sh.foreignPct != null && sh.foreignPct >= 50 ? false : signers.some(nomIsAlien);
+      if (sh.foreignPct != null && sh.foreignPct >= 50) return false;
+      return signers.some(nomIsAlien) ? true : signers.some(nomNatUnknown) ? null : false;
     }
     if (code === 'F10') {
       if (!cross || !sh.anyAlien) return null;
@@ -389,7 +394,8 @@
     }
     if (code === 'F11') {
       if (sh.voteForeignPct == null || sh.foreignPct == null) return null;
-      return sh.voteForeignPct >= 50 && sh.foreignPct < 50;
+      if (sh.foreignPct >= 50) return false;
+      return sh.voteForeignPct >= 50 ? true : sh.unknown ? null : false;
     }
     return null;
   }
@@ -471,7 +477,7 @@
     const elNoPermit = permit === 'none' ? 'd' : permit ? 'x' : '';
     const alienDirect = (sh.foreignPct != null && sh.foreignPct >= 50) || (sh.partnership && sh.alienManager);
     const strongReal = found.filter(f => NOM_STRONG.indexOf(f.code) !== -1 && NOM_FLAGS.find(x => x.code === f.code).el.indexOf('real') !== -1);
-    const noForeigner = !sh.anyAlien && !found.length && sh.holders > 0;
+    const noForeigner = !sh.anyAlien && !sh.anyUnknown && !found.length && sh.holders > 0;
     const elReal = isFound('F21') ? 'd' : strongReal.length || found.some(f => f.code === 'F09') ? 'w' : noForeigner ? 'x' : '';
     const elFront = isFound('F03') && (isFound('F21') || isFound('F17')) ? 'd' : found.some(f => NOM_FLAGS.find(x => x.code === f.code).el.indexOf('front') !== -1) ? 'w' : noForeigner ? 'x' : '';
     const elAlien = alienDirect ? 'd' : elReal === 'd' ? 'd' : elReal === 'w' ? 'w' : noForeigner ? 'x' : '';

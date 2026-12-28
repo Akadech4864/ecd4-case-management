@@ -427,6 +427,7 @@
       detail: value('bfDetail'),
       extra: Bait.extra ? Bait.extra.read() : null
     };
+    if (e) form.base = pickBase(form, e);
     if (!form.eventAt) {
       Swal.fire({ icon: 'warning', title: 'กรุณาระบุวันเวลา' });
       return;
@@ -441,14 +442,7 @@
         eventId = result.eventId;
         Bait.lastType = Bait.type;
       }
-      const failed = [];
-      for (const file of files) {
-        const result = await callApi('apiUploadAttachment', {
-          caseId: form.caseId, refType: 'BAIT_EVENT', refId: eventId,
-          fileName: file.name, mimeType: file.type, base64: await readFileBase64(file)
-        });
-        if (!result || !result.success) failed.push(file.name + ': ' + (result ? result.message : 'ไม่สำเร็จ'));
-      }
+      const failed = await uploadEach(files, { caseId: form.caseId, refType: 'BAIT_EVENT', refId: eventId });
       showLoader(false);
       if (!e) clearBaitDraft();
       bootstrap.Modal.getInstance(document.getElementById('baitModal')).hide();

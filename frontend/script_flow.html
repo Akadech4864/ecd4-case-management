@@ -1390,7 +1390,7 @@
               showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b', focusCancel: true });
             if (!ok.isConfirmed) return;
             const list = saved.filter((_, k) => k !== i);
-            const res = await callApi('apiSaveOtherDestinations', Cases.detail.caseData.caseId, a.accountId, list);
+            const res = await callApi('apiSaveOtherDestinations', Cases.detail.caseData.caseId, a.accountId, list, saved).catch(error => ({ success: false, message: error && error.message }));
             if (!res || !res.success) return showApiError(res, 'ลบไม่สำเร็จ');
             bootstrap.Modal.getInstance(document.getElementById('destModal')).hide();
             loadCaseDetail();
@@ -1417,8 +1417,9 @@
       } else {
         if (Dest.type !== 'cash' && !val('dLabel')) { showLoader(false); return Swal.fire({ icon: 'warning', title: 'กรุณาระบุรายละเอียดปลายทาง' }); }
         const node = MoneyChart.data.caseChart.nodes.find(n => n.id === a.accountId);
-        const list = ((node && node.otherDest) || []).concat([{ type: Dest.type, label: val('dLabel'), place: val('dPlace'), count: val('dCount'), amount: val('dAmount'), note: val('dNote') }]);
-        res = await callApi('apiSaveOtherDestinations', Cases.detail.caseData.caseId, a.accountId, list);
+        const was = (node && node.otherDest) || [];
+        const list = was.concat([{ type: Dest.type, label: val('dLabel'), place: val('dPlace'), count: val('dCount'), amount: val('dAmount'), note: val('dNote') }]);
+        res = await callApi('apiSaveOtherDestinations', Cases.detail.caseData.caseId, a.accountId, list, was);
       }
       showLoader(false);
       if (!res || !res.success) return showApiError(res, 'บันทึกไม่สำเร็จ');

@@ -143,7 +143,8 @@
     if (sendCase) S._caseSaved = caseNow;
     const first = !S.savedId;
     S.savedId = id;
-    Conv.savedId = id;
+    if (dsActive() !== S) return convRenderSaved();   // เปิดฉบับอื่นไปแล้ว
+    Conv.sid = id;
     Conv.tplDirty = false;
     if (typeof rbMarkSaved === 'function') rbMarkSaved(snap);
     convRenderSaved();
@@ -238,14 +239,16 @@
       prompt = String(r.value).trim();
     }
     dsSync();
+    const sent = JSON.parse(JSON.stringify(S.docs));
     showLoader(true);
     try {
-      const res = await callApi('apiAiDraftSet', { ids: S.ids, sourceText: prompt, sources: srcs, docs: S.docs });
+      const res = await callApi('apiAiDraftSet', { ids: S.ids, sourceText: prompt, sources: srcs, docs: sent });
       showLoader(false);
       if (!res || !res.success) return showApiError(res, 'AI เติมทั้งชุดไม่สำเร็จ');
       if (dsActive() !== S) return res;   // ระหว่างรอ AI ผู้ใช้ออกจากชุด/เปิดเอกสารอื่นแล้ว
-      S.ids.forEach(id => { if (res.docs[id]) S.docs[id] = res.docs[id]; });
-      S.ai = res.aiKeys || {};
+      dsSync();
+      S.ai = Object.assign({}, res.aiKeys);
+      S.ids.forEach(id => { if (!res.docs[id]) return; if (!S.docs[id]) S.docs[id] = {}; S.ai[id] = tplMergeAi(S.docs[id], sent[id] || {}, res.docs[id])((res.aiKeys || {})[id]); });
       dsRebuildFacts(S);
       Conv.tplDirty = true;
       dsOpenDoc(S.cur, docAiNote(res), true);

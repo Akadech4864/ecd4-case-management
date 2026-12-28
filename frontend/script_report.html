@@ -1119,7 +1119,7 @@
     const report = currentReport();
     showLoader(true);
     try {
-      const result = await callApi('apiAiProposeSection', report.reportId, Report.section.key, mode, ask.value);
+      const result = await callApi('apiAiProposeSection', report.reportId, Report.section.key, mode, ask.value, document.getElementById('sectionEditor').value);
       showLoader(false);
       if (!result || !result.success) return showApiError(result, 'AI ทำงานไม่สำเร็จ');
       showProposal(result);

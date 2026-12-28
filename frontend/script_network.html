@@ -55,15 +55,16 @@
     const caseId = Cases.detail.caseData.caseId;
     if (!force && Net.data && Net.caseId === caseId && Net.detailRef === Cases.detail) return Net.data;
     if (Net.loading && Net.caseId === caseId) return Net.loading;
+    if (Net.caseId !== caseId) Object.assign(Net, { data: null, detailRef: null, sel: null, res: null, resKey: '' });
     Net.caseId = caseId;
-    Net.loading = Promise.all([callApi('apiGetNetwork', caseId), ensureFieldData(), ensureRegisterData()]).then(([res]) => {
-      Net.loading = null;
+    const run = Net.loading = Promise.all([callApi('apiGetNetwork', caseId), ensureFieldData(), ensureRegisterData()]).then(([res]) => {
+      if (Net.loading === run) Net.loading = null;
       if (!res || !res.success) throw new Error(res ? res.message : 'โหลดข้อมูลเครือข่ายไม่สำเร็จ');
       if (Cases.detail.caseData.caseId !== caseId) return res;
       Object.assign(Net, { data: res, detailRef: Cases.detail, resKey: '' });
       return res;
-    }, err => { Net.loading = null; throw err; });
-    return Net.loading;
+    }, err => { if (Net.loading === run) Net.loading = null; throw err; });
+    return run;
   }
 
   /* ---------- บัญชี + รายการ ---------- */
@@ -597,6 +598,7 @@
     };
     if (s.type === 'acc') {
       const x = r.reg.acc.get(s.key);
+      if (!x) { Net.sel = null; return renderNetDetail(); }
       title('fa-building-columns', (x.label || x.no) + ' · ' + (x.name || 'ไม่ทราบชื่อ'), (x.hasStatement ? 'มี Statement' : 'ยังไม่ได้ขอข้อมูล') + ' · รายการที่ระบุที่ได้ ' + x.count);
       const reg = x.accountId && Register.data ? Register.data.accounts.find(a => a.accountId === x.accountId) : null;
       if (reg) {

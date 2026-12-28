@@ -851,7 +851,7 @@
     }
     box.append(btns);
 
-    const submit = goNext => submitInlineBait(type, { at: atInput, detail: detail, fields: fields, extra: extra, grids: grids, eventId: e ? e.eventId : '' }, task, goNext);
+    const submit = goNext => submitInlineBait(type, { at: atInput, detail: detail, fields: fields, extra: extra, grids: grids, eventId: e ? e.eventId : '', opened: e }, task, goNext);
     box.addEventListener('submit', ev => { ev.preventDefault(); submit(false); });
     if (nextBtn) nextBtn.addEventListener('click', () => submit(true));
     return box;
@@ -873,6 +873,20 @@
     }
   }
 
+  // แนบทีละไฟล์: ไฟล์ไหนอ่าน/ส่งไม่ได้ให้ไปไฟล์ถัดไป (รายการหลักบันทึกแล้ว ห้ามเด้งกลับให้กดบันทึกซ้ำ)
+  async function uploadEach(files, meta) {
+    const failed = [];
+    for (const f of files) {
+      const file = f.file || f;
+      let up = null;
+      try {
+        up = await callApi('apiUploadAttachment', Object.assign({}, meta, f.file ? { slot: f.slot } : {}, { fileName: file.name, mimeType: file.type || mimeFromName(file.name) || 'image/jpeg', base64: await readFileBase64(file) }));
+      } catch (error) { up = { message: (error && error.message) || String(error) }; }
+      if (!up || !up.success) failed.push(file.name + (up && up.message ? ' (' + up.message + ')' : ''));
+    }
+    return failed;
+  }
+
   async function submitInlineBait(type, dom, task, goNext) {
     if (!dom.at.value) return Swal.fire({ icon: 'warning', title: 'กรุณาระบุวันเวลา' });
     const big = dom.grids.map(g => g.tooBig()).find(Boolean);
@@ -885,21 +899,19 @@
       bank: f.bank ? f.bank.value : '', accountNo: f.accountNo ? f.accountNo.value : '', accountName: f.accountName ? f.accountName.value : '',
       refNo: f.ref ? f.ref.value : '', detail: dom.detail.value, extra: dom.extra ? dom.extra.read() : null
     };
+    if (dom.opened) form.base = pickBase(form, dom.opened);
+    const isEdit = !!dom.eventId;
     showLoader(true);
     try {
       const result = await callApi('apiSaveBaitEvent', form);
       if (!result || !result.success) { showLoader(false); return showApiError(result, 'บันทึกไม่สำเร็จ'); }
-      const failed = [];
-      for (const p of photos) {
-        const up = await callApi('apiUploadAttachment', { caseId: form.caseId, refType: 'BAIT_EVENT', refId: result.eventId, slot: p.slot,
-          fileName: p.file.name, mimeType: p.file.type || 'image/jpeg', base64: await readFileBase64(p.file) });
-        if (!up || !up.success) failed.push(p.file.name);
-      }
+      dom.eventId = result.eventId;   // กดซ้ำ = แก้รายการเดิม ไม่เกิดรายการใหม่
+      const failed = await uploadEach(photos, { caseId: form.caseId, refType: 'BAIT_EVENT', refId: result.eventId });
       showLoader(false);
-      if (dom.eventId) recCloseFor(dom.eventId);
+      if (isEdit) recCloseFor(dom.eventId);
       StepView.adding = '';
-      Swal.fire({ toast: true, position: 'top', icon: failed.length ? 'warning' : 'success', timer: 1800, showConfirmButton: false,
-        title: failed.length ? 'บันทึกแล้ว แต่แนบภาพไม่สำเร็จ: ' + failed.join(', ') : (dom.eventId ? 'แก้ไข "' : 'บันทึก "') + type + '" แล้ว' + (photos.length ? ' · ภาพ ' + photos.length + ' รูป' : '') });
+      Swal.fire({ toast: true, position: 'top', icon: failed.length ? 'warning' : 'success', timer: failed.length ? 8000 : 1800, showConfirmButton: false,
+        title: failed.length ? 'บันทึกแล้ว แต่แนบภาพไม่สำเร็จ: ' + failed.join(', ') + ' · เปิดรายการนี้แล้วแนบอีกครั้ง' : (isEdit ? 'แก้ไข "' : 'บันทึก "') + type + '" แล้ว' + (photos.length ? ' · ภาพ ' + photos.length + ' รูป' : '') });
       if (goNext) {
         const tasks = stageTasks(Cases.stage).filter(t => t.status !== 'ยกเลิก');
         const idx = tasks.findIndex(t => t.taskId === task.taskId);

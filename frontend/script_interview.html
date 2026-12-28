@@ -135,6 +135,14 @@
       } catch (e) { /* skip */ }
     }
     const p = preset || {};
+    if (!(await ivLeaveLiveOk())) return;
+    if (Iv.dirty && Iv.rec) {
+      const r = await Swal.fire({ icon: 'question', title: 'ยังไม่ได้บันทึก', text: 'มีคำให้การที่พิมพ์ค้างอยู่ เริ่มฉบับใหม่โดยไม่บันทึกฉบับเดิม?', showCancelButton: true, confirmButtonText: 'เริ่มใหม่โดยไม่บันทึก', cancelButtonText: 'กลับไปฉบับเดิม' });
+      if (!r.isConfirmed) { Iv.setup = null; Iv.ask = null; if (AppNav.page !== 'interview') showPage('interview'); else ivRenderWork(); return; }
+      Iv.dirty = false;
+    }
+    Iv.rec = null;
+    ivResetLive();
     Iv.ask = null;
     const me0 = Iv.me || (typeof currentUser !== 'undefined' && currentUser ? { name: currentUser.displayName || '', position: currentUser.position || '', phone: currentUser.phone || '' } : {});
     const sp = ivSplitPre(p.name || ((p.data || {}).person || {}).name || '');
@@ -230,12 +238,13 @@
     (S.tailored || []).forEach(r => { if (r && r.q && !hasQ(r.q)) qa.push({ q: r.q, a: '' }); });
     data.qa = qa;
     return {
-      id: S.edit && Iv.rec ? Iv.rec.id : '',
+      id: S.edit && Iv.rec ? Iv.rec.id : S.draftId || '',
+      rev: S.edit && Iv.rec ? Iv.rec.rev || '' : S.draftRev || '',
       kind: S.kind,
       topicId: (S.topicIds || [])[0] || '',
       caseId: S.link.indexOf('C:') === 0 ? S.link.slice(2) : '',
       companyId: S.link.indexOf('B:') === 0 ? S.link.slice(2) : ((S.preset && S.preset.companyId) || ''),
-      evId: (S.preset && S.preset.evId) || '',
+      evId: (S.preset && S.preset.evId) || (S.edit && Iv.rec && S.link === 'B:' + Iv.rec.companyId ? Iv.rec.evId : '') || '',
       data
     };
   }
@@ -743,14 +752,17 @@
     } catch (error) { showError(error); }
   }
   async function ivSaveFromSetup() {
-    if (!Iv.setup) return;
-    const rec = ivBuildRecFromSetup(Iv.setup);
+    const S = Iv.setup;
+    if (!S) return;
+    const rec = ivBuildRecFromSetup(S);
     showLoader(true);
     try {
-      const res = await callApi('apiSaveTestimony', { id: rec.id, kind: rec.kind, topicId: rec.topicId, caseId: rec.caseId, companyId: rec.companyId, evId: rec.evId, data: rec.data });
+      const res = await callApi('apiSaveTestimony', { id: rec.id, rev: rec.rev, kind: rec.kind, topicId: rec.topicId, caseId: rec.caseId, companyId: rec.companyId, evId: rec.evId, data: rec.data });
       showLoader(false);
       if (!res || !res.success) return showApiError(res, 'บันทึกไม่สำเร็จ');
-      if (Iv.setup.edit && Iv.rec) { Iv.rec.id = res.id; Iv.rec.updatedAt = res.updatedAt; Iv.dirty = false; }
+      // บันทึกซ้ำ/เริ่มสอบต่อ = ฉบับเดิม ไม่สร้างใหม่
+      if (S.edit && Iv.rec) { Object.assign(Iv.rec, rec, { id: res.id, rev: res.rev, updatedAt: res.updatedAt }); Iv.dirty = false; S.imported = null; }
+      else { S.draftId = res.id; S.draftRev = res.rev; }
       Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1800, showConfirmButton: false, title: 'บันทึกร่างคำให้การไว้แก้ไขต่อแล้ว' });
     } catch (error) { showError(error); }
   }
@@ -995,10 +1007,16 @@
     const p = S.preset || {};
     const linkCase = S.link.indexOf('C:') === 0 ? S.link.slice(2) : '';
     const leadInv = cleanInvs[0] || { name: (Iv.me && Iv.me.name) || me.displayName || '', pos: (Iv.me && Iv.me.position) || me.position || '', phone: (Iv.me && Iv.me.phone) || '' };
-    Iv.rec = { id: '', kind: S.kind, topicId: S.topicIds[0] || '', caseId: linkCase, companyId: S.link.indexOf('B:') === 0 ? S.link.slice(2) : p.companyId || '', evId: p.evId || '', audio: [],
+    const setData = { date: thDate, time: S.time, station: S.station, at: S.at, accuser: S.accuser, suspect: S.suspect, digits: S.digits };
+    if (cleanInvs.length) Object.assign(setData, { before: [leadInv.name, leadInv.pos].filter(Boolean).join('  '), recorder: leadInv.name, investigators: cleanInvs });
+    if (cleanAtts.length) setData.attendees = cleanAtts;
+    Object.keys(setData).forEach(k => { if (!setData[k]) delete setData[k]; });
+    ivResetLive();
+    Iv.rec = { id: S.draftId || '', rev: S.draftRev || '', kind: S.kind, topicId: S.topicIds[0] || '', caseId: linkCase, companyId: S.link.indexOf('B:') === 0 ? S.link.slice(2) : p.companyId || '', evId: p.evId || '', audio: [],
       data: Object.assign({ title: 'บันทึกคำให้การ' + (S.kind === 'informant' ? 'ของ' : '') + IV_KIND[S.kind] + (S.name ? ' ' + S.name : ''), date: thDate || (now.getDate() + ' ' + months[now.getMonth()] + ' ' + (now.getFullYear() + 543)), time: S.time || '',
         station: S.station || 'กก.4 บก.ปอศ.', at: S.at || S.station || 'กก.4 บก.ปอศ.', accuser: S.accuser || '', suspect: S.suspect || '',
         before: [leadInv.name, leadInv.pos].filter(Boolean).join('  '), recorder: leadInv.name, investigators: cleanInvs.length ? cleanInvs : [leadInv], attendees: cleanAtts, qa: [], digits: S.digits || 'thai', relation: S.kind === 'suspect' ? '' : 'ไม่เกี่ยวข้อง สาบานตนแล้ว' }, p.data || {}) };
+    Object.assign(Iv.rec.data, setData);   // ที่กรอกในหน้าตั้งค่าชนะค่าตั้งต้นเสมอ
     Iv.rec.data.person = Object.assign({}, (p.data || {}).person || {}, { name: S.name || ((p.data || {}).person || {}).name || '', phone: S.phone || ((p.data || {}).person || {}).phone || '' });
     Object.assign(Iv.rec.data, { topicIds: S.topicIds.slice(), brief: S.summary, tailored: S.tailored, links: (S.links || []).slice(), prompts: initPrompt ? [{ id: 'p0', at: new Date().toISOString(), t: 0, src: 'ก่อนสอบ', text: initPrompt }] : [], lawyer: S.lawyer || null });
     if (p.askQa) Iv.rec.data.qa = (p.tailored || []).map(q => ({ q: q.q, a: '' }));   // รอบ 84: ข้อที่เลือกจากหน้าตั้งประเด็น อยู่ในแบบทันที
@@ -1019,6 +1037,7 @@
   }
 
   async function ivOpen(id) {
+    if (!(await ivLeaveLiveOk())) { if (AppNav.page !== 'interview') showPage('interview'); return; }
     if (Iv.dirty && Iv.rec) {   // เปิดจากหน้าอื่น (ไฟล์ของฉัน · หน้าบริษัท) ต้องไม่ทิ้งคำให้การที่พิมพ์ค้าง
       const r = await Swal.fire({ icon: 'question', title: 'ยังไม่ได้บันทึก', text: 'มีคำให้การที่พิมพ์ค้างอยู่ เปิดฉบับนี้โดยไม่บันทึกฉบับเดิม?', showCancelButton: true, confirmButtonText: 'เปิดโดยไม่บันทึก', cancelButtonText: 'กลับไปฉบับเดิม' });
       if (!r.isConfirmed) { if (AppNav.page !== 'interview') showPage('interview'); return; }
@@ -1030,6 +1049,7 @@
       const res = await callApi('apiGetTestimony', id);
       showLoader(false);
       if (!res || !res.success) return showApiError(res, 'เปิดคำให้การไม่สำเร็จ');
+      ivResetLive();
       Iv.rec = res.testimony;
       Iv.setup = null;
       IvDoc.ai = new Set();
@@ -1048,9 +1068,10 @@
 
   async function ivLoadTopics() {
     Iv.topics = [];
-    const ids = ivTopicIds(Iv.rec);
+    const R = Iv.rec;
+    const ids = ivTopicIds(R);
     if (!ids.length) return;
-    try { const res = await callApi('apiInterviewTopicsDetail', ids); if (res && res.success) Iv.topics = res.topics; } catch (e) { /* ไม่มีแนวคำถามก็ทำงานต่อได้ */ }
+    try { const res = await callApi('apiInterviewTopicsDetail', ids); if (res && res.success && Iv.rec === R) Iv.topics = res.topics; } catch (e) { /* ไม่มีแนวคำถามก็ทำงานต่อได้ */ }
   }
 
   // กลุ่มคำถาม: คำถามที่ AI ปรับตามพฤติการณ์ → กลุ่มของฐานะนั้นในทุกฐานความผิด → กลุ่มอื่น
@@ -1065,9 +1086,9 @@
     return out.concat(all.filter(g => g.role === ivRoleOf(kind)), all.filter(g => g.role !== ivRoleOf(kind)));
   }
 
-  function ivBack() {
-    if (typeof IvLive !== 'undefined' && IvLive.on) return Swal.fire({ icon: 'warning', title: 'กำลังสอบปากคำแบบสดอยู่', text: 'กดหยุดก่อน' });
-    const go = () => { Iv.rec = null; Iv.dirty = false; Iv.topics = []; loadInterviewPage(); };
+  async function ivBack() {
+    if (!(await ivLeaveLiveOk())) return;
+    const go = () => { ivResetLive(); Iv.rec = null; Iv.dirty = false; Iv.topics = []; loadInterviewPage(); };
     if (!Iv.dirty) return go();
     Swal.fire({ icon: 'question', title: 'ยังไม่ได้บันทึก', text: 'กลับไปรายการโดยไม่บันทึก?', showCancelButton: true, confirmButtonText: 'กลับโดยไม่บันทึก', cancelButtonText: 'อยู่ต่อ' })
       .then(r => { if (r.isConfirmed) go(); });
@@ -1088,7 +1109,7 @@
     const dots = el('span', 'iv-mac-dots'); dots.append(el('i', 'is-r'), el('i', 'is-y'), el('i', 'is-g'));
     const dirty = el('span', 'iv-save-pill ' + (Iv.dirty ? 'is-dirty' : 'is-ok'));
     dirty.id = 'ivDirty';
-    dirty.textContent = Iv.dirty ? '● ยังไม่บันทึก' : (R.id ? '✓ บันทึกแล้ว' : '● ฉบับใหม่');
+    dirty.textContent = R.canEdit === false ? 'ดูได้อย่างเดียว' : Iv.dirty ? '● ยังไม่บันทึก' : (R.id ? '✓ บันทึกแล้ว' : '● ฉบับใหม่');
     const title = el('div', 'iv-title');
     title.append(el('span', 'iv-kind is-' + R.kind, IV_KIND[R.kind]), el('b', '', R.data.person.name || '(ยังไม่ระบุชื่อ)'),
       el('small', 'text-secondary', [ivTopicIds(R).map(ivShort).join(' + '), ivLinkLabel(R)].filter(Boolean).join(' · ')));
@@ -1103,7 +1124,8 @@
       if (Iv.dirty || !R.id) { if ((await ivSave()) === false || !Iv.rec.id) return; }
       openCaseIntake({ testimonyId: Iv.rec.id, auto: true, category: '' });
     }));
-    if (R.id) acts.append(actionButton('btn-sm btn-outline-danger', 'fa-trash', 'ลบ', ivDelete));
+    if (R.canEdit === false) { const sb = acts.querySelector('.iv-save-btn'); if (sb) sb.remove(); }
+    if (R.id && R.canEdit !== false) acts.append(actionButton('btn-sm btn-outline-danger', 'fa-trash', 'ลบ', ivDelete));
     bar.append(dots, actionButton('btn-sm btn-outline-secondary', 'fa-chevron-left', 'รายการ', ivBack), title, acts);
     const grid = el('div', 'iv-grid' + (ivDocView() === 'doc' ? ' is-doc' : ''));
     const work = el('section', 'iv-work');
@@ -1330,16 +1352,35 @@
     return form;
   }
 
-  async function ivSave(silent) {
-    const R = Iv.rec;
+  // ฉบับเดียวกันส่งทีละครั้ง (บันทึกเอง + บันทึกอัตโนมัติซ้อนกัน ไม่ชนกันเอง) · rec = ฉบับที่ผล AI เป็นของ (อาจไม่ใช่ฉบับที่เปิดอยู่แล้ว)
+  function ivSave(silent, rec) {
+    const R = rec || Iv.rec;
+    const run = () => ivSaveNow(R, silent);
+    const job = R.saving ? R.saving.then(run) : run();
+    R.saving = job;
+    job.then(() => { if (R.saving === job) R.saving = null; });
+    return job;
+  }
+  async function ivSaveNow(R, silent) {
+    if (R.canEdit === false) { if (!silent) Swal.fire({ icon: 'info', title: 'ดูได้อย่างเดียว', text: 'แก้ได้เฉพาะผู้สร้าง ทีมคดี หรือผู้ดูแลระบบ' }); return false; }
+    if (silent && R.clash) return false;   // รอผู้ใช้เลือกก่อน ไม่ส่งซ้ำเอง
     if (!silent) showLoader(true);
     try {
-      const res = await callApi('apiSaveTestimony', { id: R.id, kind: R.kind, topicId: R.topicId, caseId: R.caseId, companyId: R.companyId, evId: R.evId, data: R.data });
+      const sent = JSON.stringify(R.data);
+      const res = await callApi('apiSaveTestimony', { id: R.id, rev: R.rev || '', kind: R.kind, topicId: R.topicId, caseId: R.caseId, companyId: R.companyId, evId: R.evId, data: R.data });
       if (!silent) showLoader(false);
-      if (!res || !res.success) { showLoader(false); if (!silent) showApiError(res, 'บันทึกไม่สำเร็จ'); return false; }
+      if (!res || !res.success) {
+        showLoader(false);
+        if (res && res.code === 'CONFLICT') ivClash(R); else if (!silent) showApiError(res, 'บันทึกไม่สำเร็จ');
+        return false;
+      }
       const isNew = !R.id;
       R.id = res.id;
+      R.rev = res.rev;
+      R.clash = false;
       R.updatedAt = res.updatedAt;
+      if (Iv.rec !== R) return true;
+      if (JSON.stringify(R.data) !== sent) { ivMarkDirty(); if (!silent) ivRenderWork(); return true; }   // พิมพ์เพิ่มระหว่างรอ = ยังมีส่วนที่ไม่ได้บันทึก
       Iv.dirty = false;
       if (isNew) { try { localStorage.setItem('iv_asked_' + R.id, JSON.stringify(Iv.asked)); } catch (e) { /* ไม่มี storage */ } }
       if (!silent) { Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 1600, showConfirmButton: false, title: 'บันทึกไว้ในระบบแล้ว — กลับมาแก้ไขต่อได้ตลอด' }); ivRenderWork(); }
@@ -1349,6 +1390,27 @@
       if (!silent) showError(error);
       return false;
     }
+  }
+
+  // มีคนบันทึกฉบับนี้หลังจากเราเปิด: ไม่ทับของใคร ให้เลือกเอง
+  async function ivClash(R) {
+    if (Iv.rec !== R) {   // ฉบับที่ปิดไปแล้ว (เช่น AI ตอบทีหลัง): เก็บเป็นฉบับแยก ไม่ถาม
+      ivAsCopy(R);
+      if (await ivSaveNow(R, true)) Swal.fire({ toast: true, position: 'top', icon: 'info', timer: 6000, showConfirmButton: false, title: 'คำให้การฉบับก่อนถูกแก้ไปแล้ว เก็บผลของ AI เป็นฉบับแยกให้' });
+      return;
+    }
+    R.clash = true;
+    const r = await Swal.fire({ icon: 'warning', title: 'มีคนแก้คำให้การนี้ไปแล้ว', text: 'ส่วนที่พิมพ์ไว้ยังอยู่ในหน้านี้ แต่ยังไม่ได้บันทึก',
+      confirmButtonText: 'เก็บของฉันเป็นฉบับใหม่', showDenyButton: true, denyButtonText: 'เปิดฉบับล่าสุด (ทิ้งที่แก้)', showCancelButton: true, cancelButtonText: 'ไว้ก่อน' });
+    if (Iv.rec !== R || r.isDismissed) return;
+    if (r.isDenied) { Iv.dirty = false; return ivOpen(R.id); }
+    if (!r.isConfirmed) return;
+    ivAsCopy(R);
+    ivSave();
+  }
+  function ivAsCopy(R) {
+    Object.assign(R, { id: '', rev: '', clash: false, audio: [] });
+    R.data.title = String(R.data.title || '').replace(/ \(ฉบับแก้ไขอีกชุด\)$/, '') + ' (ฉบับแก้ไขอีกชุด)';
   }
 
   async function ivWord() {
@@ -1365,6 +1427,7 @@
   }
 
   async function ivDelete() {
+    if (IvLive.on) return Swal.fire({ icon: 'warning', title: 'กำลังสอบปากคำแบบสดอยู่', text: 'กดหยุดก่อน' });
     const ok = await Swal.fire({ icon: 'warning', title: 'ลบบันทึกคำให้การนี้?', text: 'ไฟล์เสียงยังเก็บใน Drive ของระบบ', showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#d03b3b' });
     if (!ok.isConfirmed) return;
     showLoader(true);
@@ -1372,7 +1435,9 @@
       const res = await callApi('apiDeleteTestimony', Iv.rec.id);
       showLoader(false);
       if (!res || !res.success) return showApiError(res, 'ลบไม่สำเร็จ');
+      ivResetLive();
       Iv.rec = null;
+      Iv.dirty = false;
       loadInterviewPage();
     } catch (error) {
       showError(error);
@@ -1412,9 +1477,11 @@
   }
 
   // ผล AI (เสียง/สด/ที่จด) → เติมคำตอบลงข้อที่รอ (fill) · คำถามนอกรายการต่อท้าย · เติมข้อมูลผู้ให้ถ้อยคำที่ยังว่าง
-  function ivMergeAi(res) {
+  // refs = แถวถาม/ตอบตอนที่ส่งให้ AI → ระหว่างรอมีคนแทรก/ลบ/ย้ายข้อ คำตอบก็ยังลงข้อเดิม
+  function ivMergeAi(res, refs) {
     const D = Iv.rec.data;
-    (res.fill || []).forEach(f => { const r = D.qa[f.i]; if (r && ivUnanswered(r)) { r.a = ivNormAnswer(f.a); r._new = true; if (typeof IvLive !== 'undefined') (IvLive.askedLive = IvLive.askedLive || []).push(r.q); } });
+    const rows = refs || D.qa;
+    (res.fill || []).forEach(f => { const r = rows[f.i]; if (D.qa.indexOf(r) === -1) return; if (r && ivUnanswered(r)) { r.a = ivNormAnswer(f.a); r._new = true; if (typeof IvLive !== 'undefined') (IvLive.askedLive = IvLive.askedLive || []).push(r.q); } });
     (res.qa || []).forEach(r => {
       const at = ivFindQ(r.q);
       if (at === -1) { D.qa.push({ q: r.q, a: ivNormAnswer(r.a), _new: true }); return; }
@@ -1427,6 +1494,15 @@
     if (res.followUps) Iv.follow = res.followUps;
     if (res.unclear) Iv.unclear = res.unclear;
   }
+
+  // ผล AI ลงฉบับที่ถามไป แม้เปิดฉบับอื่นไปแล้ว
+  function ivMergeInto(R, res, refs) {
+    if (Iv.rec === R) return ivMergeAi(res, refs);
+    const keep = [Iv.follow, Iv.unclear];
+    ivWithRec(R, () => ivMergeAi(res, refs));
+    [Iv.follow, Iv.unclear] = keep;
+  }
+  function ivShown(R) { return Iv.rec === R && !Iv.setup && !Iv.ask; }
 
   // จากพยานบุคคลในหน้าบริษัท (คดีนอมินี): เปิดคำให้การเดิม หรือเริ่มใหม่จากชุดคำถาม/คำตอบที่บันทึก
   async function ivOpenWitness(e) {

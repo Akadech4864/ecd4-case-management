@@ -875,14 +875,22 @@
   }
 
   // ที่จำการเกษียนในเครื่องนี้ (ใช้ร่วมกับหน้าแปลงเอกสาร: คีย์ f:ชื่อไฟล์:ขนาด)
-  function edStoreAll() { try { return JSON.parse(localStorage.getItem('ed_saved') || '{}') || {}; } catch (e) { return {}; } }
+  // แยกตามผู้ใช้ (เครื่องเดียวใช้หลายคน) · ของเดิมที่เก็บรวมไว้ย้ายให้คนแรกที่เข้าใช้
+  function edStoreName() { return 'ed_saved' + (lastUserId ? ':' + lastUserId : ''); }
+  function edStoreAll() {
+    try {
+      const old = localStorage.getItem('ed_saved');
+      if (old && lastUserId) { if (!localStorage.getItem(edStoreName())) localStorage.setItem(edStoreName(), old); localStorage.removeItem('ed_saved'); }
+      return JSON.parse(localStorage.getItem(edStoreName()) || '{}') || {};
+    } catch (e) { return {}; }
+  }
   function edStoreGet(key) { const s = edStoreAll()[key]; return s && Array.isArray(s.list) && s.list.length ? s.list : null; }
   function edStoreSet(key, list) {
     try {
       const all = edStoreAll();
       if ((list || []).length) all[key] = { at: Date.now(), list: list }; else delete all[key];
       const keep = Object.keys(all).sort((a, b) => all[b].at - all[a].at).slice(0, 40);
-      localStorage.setItem('ed_saved', JSON.stringify(keep.reduce((o, x) => { o[x] = all[x]; return o; }, {})));
+      localStorage.setItem(edStoreName(), JSON.stringify(keep.reduce((o, x) => { o[x] = all[x]; return o; }, {})));
     } catch (e) { /* ไม่มี storage */ }
   }
 
@@ -908,6 +916,8 @@
   function edoRenderSaved() { if (typeof odRenderList === 'function') odRenderList('edoSaved', 'endorse', edoOpenSaved); }
   function edoOpenSaved(doc, file) {
     if (!file) return Swal.fire({ icon: 'warning', title: 'ไม่พบต้นฉบับของหนังสือนี้' });
+    edoFlush();
+    Edo.slot = null;
     Edo.orig = file;
     Edo.list = Array.isArray((doc.data || {}).endorse) ? doc.data.endorse : [];
     Edo.state = { page: 0 };
@@ -921,27 +931,45 @@
   function edoQueueSave() {
     edStoreSet(edoKey(), Edo.list);
     if (!Edo.orig || (!Edo.savedId && !Edo.list.length)) return;
-    clearTimeout(Edo.timer);
-    Edo.timer = setTimeout(async () => {
-      const id = await odSave({ id: Edo.savedId, page: 'endorse', kind: 'file', title: Edo.orig.name.replace(/\.[a-z0-9]+$/i, ''), orig: Edo.orig, hasFile: Edo.savedFile,
-        data: { endorse: Edo.list, fileName: Edo.orig.name, info: Edo.info || null } }, true);
+    // งานบันทึกผูกกับหนังสือฉบับที่แก้ (slot) · ฉบับเดียวกันส่งทีละครั้ง ครั้งแรกได้รหัสแล้วครั้งต่อไปจึงแก้รายการเดิม
+    const slot = Edo.slot || (Edo.slot = { id: Edo.savedId, file: Edo.savedFile, last: Promise.resolve() });
+    const orig = Edo.orig, list = Edo.list, info = Edo.info || null;
+    const send = async data => {
+      const id = await odSave({ id: slot.id, page: 'endorse', kind: 'file', title: orig.name.replace(/\.[a-z0-9]+$/i, ''), orig: orig, hasFile: slot.file, data: data }, true);
       if (!id) return;
-      const first = !Edo.savedId;
-      Edo.savedId = id;
-      Edo.savedFile = true;
+      const first = !slot.id;
+      Object.assign(slot, { id: id, file: true });
+      if (Edo.slot === slot) { Edo.savedId = id; Edo.savedFile = true; }
       if (first) edoRenderSaved();
-    }, 2500);
+    };
+    Edo.pending = () => {
+      const data = JSON.parse(JSON.stringify({ endorse: list, fileName: orig.name, info: info }));
+      slot.last = slot.last.then(() => send(data)).catch(() => { if (typeof rbSaveFailed === 'function') rbSaveFailed('บันทึกการเกษียนไม่สำเร็จ'); });
+    };
+    clearTimeout(Edo.timer);
+    Edo.timer = setTimeout(edoFlush, 2500);
+  }
+  // บันทึกส่วนที่รออยู่ทันที (ก่อนเปิดฉบับอื่น/ปิด)
+  function edoFlush() {
+    clearTimeout(Edo.timer);
+    const run = Edo.pending;
+    Edo.pending = null;
+    if (run) run();
   }
   async function edoOpen(file) {
     if (file.size > 10 * 1024 * 1024) return Swal.fire({ icon: 'warning', title: 'ไฟล์ใหญ่เกิน 10 MB' });
     const mime = file.type || (typeof mimeFromName === 'function' ? mimeFromName(file.name) : '');
     if (!/pdf|^image\//.test(mime)) return Swal.fire({ icon: 'warning', title: 'รองรับ PDF และภาพ (สแกน/ถ่ายภาพหนังสือ)', text: 'ไฟล์ Word ให้ใช้เมนู "แปลงเอกสารเป็นแบบฟอร์ม"' });
     showLoader(true);
+    let orig;
     try {
-      Edo.orig = { name: file.name, mime: mime, base64: await readFileBase64(file) };
+      orig = { name: file.name, mime: mime, base64: await readFileBase64(file) };
     } finally {
       showLoader(false);
     }
+    edoFlush();
+    Edo.slot = null;
+    Edo.orig = orig;
     Edo.state = { page: 0 };
     Edo.savedId = '';
     Edo.savedFile = false;
@@ -960,7 +988,7 @@
     const head = el('div', 'd-flex flex-wrap gap-2 align-items-center mb-2');
     head.append(el('i', 'fas fa-file-lines'), el('span', 'fw-bold', Edo.orig.name),
       actionButton('btn-sm btn-outline-primary ms-auto', 'fa-folder-open', 'เปิดหนังสืออื่น', () => document.getElementById('edoFile').click()),
-      actionButton('btn-sm btn-outline-light', 'fa-xmark', 'ปิดหนังสือนี้', () => { Edo.orig = null; Edo.list = []; Edo.note = ''; Edo.savedId = ''; Edo.savedFile = false; Edo.info = null; edoRender(); edoRenderSaved(); }));
+      actionButton('btn-sm btn-outline-light', 'fa-xmark', 'ปิดหนังสือนี้', () => { edoFlush(); Edo.slot = null; Edo.orig = null; Edo.list = []; Edo.note = ''; Edo.savedId = ''; Edo.savedFile = false; Edo.info = null; edoRender(); edoRenderSaved(); }));
     host.replaceChildren(head, Edo.note ? el('div', 'app-notice mb-2', Edo.note) : '',
       edPanel({ list: Edo.list, state: Edo.state, orig: () => Edo.orig, text: () => '', onChange: edoQueueSave,
         ref: () => Object.assign({ subject: Edo.orig.name.replace(/\.[a-z0-9]+$/i, '') }, Edo.info || {}), onInfo: info => { Edo.info = info; edoQueueSave(); }, saveNote: 'บันทึกต้นฉบับและการเกษียนไว้ให้อัตโนมัติ — เปิดต่อได้จาก "หนังสือที่เคยเกษียน" ด้านบน' }));

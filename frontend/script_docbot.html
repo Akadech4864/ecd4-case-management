@@ -301,10 +301,11 @@
       return dbReport(res);
     }
     const T = Conv.tpl;
-    const res = await dbWork('AI กำลังเติม "' + dbShort(dtFind(T.id).title) + '"', () => callApi('apiAiDraftTemplate', { id: T.id, sourceText: text, data: T.data }));
+    const sent = JSON.parse(JSON.stringify(T.data || {}));
+    const res = await dbWork('AI กำลังเติม "' + dbShort(dtFind(T.id).title) + '"', () => callApi('apiAiDraftTemplate', { id: T.id, sourceText: text, data: sent }));
     if (!res || !res.success) return dbSay('AI เติมไม่สำเร็จ: ' + ((res && res.message) || 'ลองใหม่อีกครั้ง'));
-    T.data = res.data;
-    T.ai = (res.aiKeys || []).slice();
+    if (Conv.tpl !== T) return dbSay('เปิดเอกสารอื่นไปแล้ว จึงไม่ได้ใส่ข้อมูลให้ · กลับไปเปิดฉบับเดิมแล้วส่งข้อความอีกครั้ง');
+    T.ai = tplMergeAi(T.data, sent, res.data)(res.aiKeys);
     Conv.note = docAiNote(res);
     Conv.tplDirty = true;
     renderConverter();

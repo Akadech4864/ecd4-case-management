@@ -177,7 +177,7 @@
     return c.offences.filter(o => o.state === 'd' || o.state === 'w' || ((c.level.key === 'high' || c.level.key === 'mid') && (o.lead === 'd' || o.lead === 'w')));
   }
 
-  function openCompany(companyId, stage, focus) {
+  function coOpenNow(companyId, stage, focus) {
     const center = document.getElementById('shellCenter');
     if (AppNav.page === 'companies') Co.scroll = (center && center.scrollTop) || window.scrollY || 0;
     Co.focus = { companyId: companyId || '', stage: stage || 0, key: focus || '' };
@@ -185,6 +185,13 @@
     Co.mode = companyId && !stage && !focus ? 'map' : 'stages';
     Co.dirty = false;
     showPage('company');
+  }
+
+  // ลิงก์ไปบริษัทอื่นจากหน้าบริษัทที่แก้ค้างอยู่: ถามก่อนทิ้ง
+  function openCompany(companyId, stage, focus) {
+    if (AppNav.page !== 'company' || !Co.dirty) return coOpenNow(companyId, stage, focus);
+    return Swal.fire({ icon: 'question', title: 'ยังไม่ได้บันทึก', text: 'เปิดบริษัทอื่นโดยไม่บันทึก?', showCancelButton: true, confirmButtonText: 'ไม่บันทึก', cancelButtonText: 'อยู่ต่อ' })
+      .then(r => { if (r.isConfirmed) coOpenNow(companyId, stage, focus); });
   }
 
   async function backToCompanies() {
@@ -373,6 +380,12 @@
 
   function coStartDoc(c) {
     const me = (Co.data && Co.data.me) || {};
+    // ค่าตอนเปิด: ส่งไปกับการบันทึก ช่องที่คนนี้ไม่ได้แก้จึงไม่ทับงานคนอื่น
+    Co.base = c ? JSON.parse(JSON.stringify(c)) : null;
+    if (Co.base) {
+      ['people', 'drafts', 'requests', 'topicFiles'].forEach(k => delete Co.base[k]);
+      ['capital', 'paidCapital'].forEach(k => { if (!Number(Co.base[k])) Co.base[k] = ''; });
+    }
     Co.doc = c ? JSON.parse(JSON.stringify(c)) : { companyId: '', regNo: '', name: '', nameEn: '', entityType: 'บริษัทจำกัด', regDate: '', capital: '', paidCapital: '', address: '', province: '',
       objective: '', businessActual: '', actItem: '', permit: '', source: '', sourceRef: '', receivedDate: new Date().toISOString().slice(0, 10), status: 'รอตรวจ', opinion: '',
       leadId: me.userId || '', unitId: me.isAdmin ? '' : me.unitId || '', checks: {}, evidence: [], note: '', people: [] };
@@ -433,7 +446,7 @@
       if (o.inputmode) inp.inputMode = o.inputmode;
     }
     if (o.disabled) inp.disabled = true;
-    inp.addEventListener(o.options ? 'change' : 'input', () => { obj[key] = inp.value; if (o.rerender) { Co.dirty = true; coRenderTopic(); coRefresh(); } else coChanged(); });
+    inp.addEventListener(o.options ? 'change' : 'input', async () => { if (o.guard && !(await o.guard())) { inp.value = obj[key] || ''; return; } obj[key] = inp.value; if (o.rerender) { Co.dirty = true; coRenderTopic(); coRefresh(); } else coChanged(); });
     if (o.refresh) inp.addEventListener('change', () => { coRenderTopic(); coRefresh(); });
     const wrap = el('label', 'fe-field' + (o.wide ? ' is-wide' : ''));
     wrap.append(el('span', 'small text-secondary', label), inp);
@@ -609,10 +622,19 @@
     return box;
   }
 
+  // คำตอบผูกกับชุดคำถามของบทบาท: เปลี่ยนบทบาทแล้วคำตอบเดิมจะไปอยู่ผิดข้อ จึงถามก่อนแล้วล้าง
+  async function coRoleOk(e) {
+    if (!Object.values(e.qa || {}).some(x => x && (x.a || x.done))) return true;
+    const r = await Swal.fire({ icon: 'warning', title: 'เปลี่ยนบทบาทพยาน?', text: 'ชุดคำถามจะเปลี่ยน คำตอบที่กรอกไว้จะถูกล้าง', showCancelButton: true, confirmButtonText: 'เปลี่ยนและล้างคำตอบ', cancelButtonText: 'ยกเลิก' });
+    if (!r.isConfirmed) return false;
+    e.qa = {};
+    return true;
+  }
+
   function coEvidenceForm(e, kind) {
     const box = el('div', 'co-rec-form');
     const g = el('div', 'fe-grid');
-    if (kind === 'witness') g.append(coField(e, 'role', 'บทบาท', { options: [['', '-']].concat(NOM_WITNESS_ROLES), rerender: true }), coField(e, 'name', 'ชื่อพยาน', { wide: true }));
+    if (kind === 'witness') g.append(coField(e, 'role', 'บทบาท', { options: [['', '-']].concat(NOM_WITNESS_ROLES), rerender: true, guard: () => coRoleOk(e) }), coField(e, 'name', 'ชื่อพยาน', { wide: true }));
     else if (kind === 'doc') g.append(coField(e, 'role', 'หน่วยงาน / แหล่ง', { options: [['', '-']].concat(Object.keys(NOM_DOC_SOURCES)) }), coField(e, 'name', 'เอกสาร', { wide: true }));
     else g.append(coField(e, 'role', 'ชนิด', { options: [['', '-']].concat(NOM_OBJECT_TYPES) }), coField(e, 'name', 'รายการ', { wide: true }));
     g.append(coField(e, 'status', 'สถานะ', { options: NOM_EV_STATUS[kind], rerender: true }), coField(e, 'date', kind === 'witness' ? 'วันที่สอบ / นัด' : kind === 'doc' ? 'วันที่ขอ / ได้รับ' : 'วันที่ได้', { type: 'date' }),
@@ -981,7 +1003,7 @@
     }
     const people = Co.people.filter(p => String(p.name || '').trim()).map(p => { const q = Object.assign({}, p); delete q._k; return q; });
     // basePeople = รายชื่อตามที่โหลดมา: ค่าหรือคนที่ถังข้อมูลเติมระหว่างเปิดหน้าค้างไว้จะไม่ถูกทับ
-    const form = Object.assign({}, d, { people, basePeople: ((Co.data || {}).company || {}).people || [] });
+    const form = Object.assign({}, d, { people, basePeople: ((Co.data || {}).company || {}).people || [] }, Co.base ? { base: Co.base } : {});
     delete form.drafts;
     delete form.requests;
     delete form.topicFiles;
@@ -1164,7 +1186,9 @@
   function coFindPerson(list, p) {
     const nameKey = x => nomPersonKey({ name: x.name });
     const k = nomPersonKey(p);
-    return list.find(x => k && nomPersonKey(x) === k) || list.find(x => nameKey(x) && nameKey(x) === nameKey(p)) || null;
+    // ชื่อเหมือนกันแต่เลขบัตรต่างกัน = คนละคน
+    const hasId = x => nomPersonKey(x).indexOf('id:') === 0;
+    return list.find(x => k && nomPersonKey(x) === k) || list.find(x => nameKey(x) && nameKey(x) === nameKey(p) && !(hasId(x) && hasId(p))) || null;
   }
 
   // รวมบุคคล: เลขบัตร/ชื่อตรงกัน = อัปเดตช่องที่ว่างหรือ AI อ่านได้ + รวมบทบาท · ไม่ตรง = เพิ่มใหม่

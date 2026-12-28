@@ -2,8 +2,8 @@
   /* ================= รอบ 95: คดี › เดินเบส =================
      เดินพร้อมแผนที่สด: เส้นทางที่เดินแล้ว จุดที่ต้องไป รหัสเสาที่จด (LAC-CI / TAC-ECI) และฮีตแมพแยกสีตามเสา
      - รอบที่กำลังเดินเก็บในเครื่องทุกครั้งที่ขยับ แล้วส่งขึ้นระบบเป็นระยะ: เน็ตหลุดหรือปิดหน้าไม่หาย คนในคดีเห็นกันสด ๆ
-     - เบราว์เซอร์อ่านรหัสเสาจากเครื่องเองไม่ได้ จึงให้กรอก · คำนวณอยู่ใน walkengine */
-  const Walk = { seq: 0, home: null, staff: null, me: '', error: '', caseId: '', data: null, pick: '', zone: '', planId: '', edit: null, live: null, dirty: false, sending: false, net: '', gps: '', pos: null, watch: null, tickTimer: null, sentAt: 0, lock: null, map: null, layer: null, me1: null, view: null, show: { heat: true, track: true, plan: true }, follow: true, done: 0, lastOp: 'AIS', lastSys: '4G' };
+     - เบราว์เซอร์อ่านรหัสเสาจากเครื่องเองไม่ได้ จึงให้กรอก อ่านจากภาพ หรืออ่านจากไฟล์ที่แอพดูสัญญาณบันทึก (walkimport) · คำนวณอยู่ใน walkengine */
+  const Walk = { seq: 0, home: null, staff: null, me: '', error: '', caseId: '', data: null, pick: '', zone: '', planId: '', edit: null, live: null, dirty: false, sending: false, net: '', gps: '', pos: null, watch: null, tickTimer: null, sentAt: 0, lock: null, map: null, layer: null, me1: null, view: null, show: { heat: true, track: true, plan: true }, follow: true, done: 0, lastOp: 'AIS', lastSys: '4G', sig: '', sim: '', file: null };
   const walkKey = () => 'ecd4_walk_live_' + ((currentUser && currentUser.userId) || '');      // แยกตามคน: คนถัดไปที่เครื่องนี้ไม่ทับรอบที่ยังไม่ส่ง
   const WALK_SYNC = 45000, WALK_ROOM = 44000;
   const WALK_OPS = [['AIS', 'AIS'], ['TRUE', 'TRUE'], ['DTAC', 'DTAC'], ['NT', 'NT'], ['', 'ไม่ระบุ']];
@@ -48,6 +48,7 @@
     if (Walk.watch !== null && navigator.geolocation) navigator.geolocation.clearWatch(Walk.watch);
     clearInterval(Walk.tickTimer);
     if (Walk.lock) Walk.lock.release().catch(() => {});
+    Walk.file = null;
     if (Walk.map) Walk.map.remove();
     const p = document.getElementById('walkPage');
     if (p) p.replaceChildren();
@@ -75,13 +76,13 @@
     Walk.gps = 'กำลังหาตำแหน่ง…';
     Walk.watch = navigator.geolocation.watchPosition(walkFix, walkNoFix, { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
     clearInterval(Walk.tickTimer);
-    Walk.tickTimer = setInterval(() => { walkStrip(); if (Walk.live && Date.now() - Walk.sentAt > WALK_SYNC) walkSync(); }, 5000);
+    Walk.tickTimer = setInterval(() => { walkStrip(); walkFollow(); if (Walk.live && Date.now() - Walk.sentAt > WALK_SYNC) walkSync(); }, 5000);
     walkAwake();
   }
   function walkStop() {
     if (Walk.watch !== null && navigator.geolocation) navigator.geolocation.clearWatch(Walk.watch);
     clearInterval(Walk.tickTimer);
-    Walk.watch = null; Walk.gps = '';
+    Walk.watch = null; Walk.gps = ''; Walk.file = null;
     if (Walk.lock) { Walk.lock.release().catch(() => {}); Walk.lock = null; }
   }
   // หน้าจอไม่ดับระหว่างเดิน (จอดับแล้วเบราว์เซอร์หยุดส่งตำแหน่ง)
@@ -104,6 +105,7 @@
     Walk.gps = e && e.code === 1 ? 'ยังไม่ได้อนุญาตตำแหน่ง เปิดสิทธิ์ตำแหน่งของเว็บนี้ในเบราว์เซอร์ก่อน' : 'หาตำแหน่งไม่ได้ ลองออกที่โล่ง';
     walkStrip();
   }
+  const walkOut = w => ({ id: w.id, caseId: w.caseId, name: w.name, planId: w.planId, start: w.start, end: w.end, walkers: w.walkers, track: WalkEngine.encode(WalkEngine.fit(w.path, WALK_ROOM)), dist: Math.round(WalkEngine.length(w.path)), sim: w.sim || '', points: w.points });
   // ส่งทั้งรอบ (ส่งซ้ำได้ ไม่ซ้ำรายการ) แล้วรับของคนอื่นในคดี
   async function walkSync(end) {
     const w = Walk.live;
@@ -113,7 +115,7 @@
     const was = w.points.length + '|' + w.path.length + '|' + w.end + '|' + (w.rev || 0);
     let ok = !Walk.dirty, r = null;
     if (Walk.dirty) {
-      try { r = await callApi('apiWalkSave', { id: w.id, caseId: w.caseId, name: w.name, planId: w.planId, start: w.start, end: w.end, walkers: w.walkers, track: WalkEngine.encode(WalkEngine.fit(w.path, WALK_ROOM)), dist: Math.round(WalkEngine.length(w.path)), points: w.points }); } catch (e) { r = null; }
+      try { r = await callApi('apiWalkSave', walkOut(w)); } catch (e) { r = null; }
       ok = !!(r && r.success);
     }
     Walk.sending = false;
@@ -139,9 +141,23 @@
   }
   function walkNow() {
     const all = walkRounds(), pts = walkPoints(), plan = walkPlan(), targets = plan ? plan.targets : [];
-    const rounds = all.filter(w => !Walk.pick || w.id === Walk.pick || 'd' + walkDayKey(w.start) === Walk.pick), on = new Set(rounds.map(w => w.id));
-    const every = WalkEngine.zones(pts, targets), zones = WalkEngine.filterZones(every, p => on.has(p.walk));
-    return { all, rounds, points: pts.filter(p => on.has(p.walk)), zones, plan, targets, done: plan ? WalkEngine.passed(plan.points, all.map(w => w.path)) : [] };
+    const sig = Walk.sig, v = sig.slice(2), hit = p => !sig || sig[0] === 'n' || (sig[0] === 'o' ? p.op : p.sys) === v;
+    const rounds = all.filter(w => (!Walk.pick || w.id === Walk.pick || 'd' + walkDayKey(w.start) === Walk.pick) && (sig[0] !== 'n' || (w.sim || '').split(', ').indexOf(v) !== -1)), on = new Set(rounds.map(w => w.id));
+    const every = WalkEngine.zones(pts, targets), keep = p => on.has(p.walk) && hit(p), zones = WalkEngine.filterZones(every, keep);
+    return { all, rounds, points: pts.filter(keep), zones, plan, targets, done: plan ? WalkEngine.passed(plan.points, all.map(w => w.path)) : [] };
+  }
+
+  // ตัวกรองสัญญาณ: เครือข่าย / ระบบ / เบอร์ซิม เท่าที่มีจริงในคดี
+  function walkSigFill() {
+    const s = document.getElementById('walkSig');
+    if (!s) return;
+    const uniq = l => Array.from(new Set(l.filter(Boolean))).sort(), pts = walkPoints();
+    const opt = [['', 'ทุกสัญญาณ']].concat(uniq(pts.map(p => p.op)).map(x => ['o:' + x, 'เครือข่าย ' + x]), uniq(pts.map(p => p.sys)).map(x => ['s:' + x, 'ระบบ ' + x]), uniq([].concat(...walkRounds().map(w => (w.sim || '').split(', ')))).map(x => ['n:' + x, 'เบอร์ ' + x]));
+    if (!opt.some(o => o[0] === Walk.sig)) Walk.sig = '';
+    s.hidden = opt.length < 4 && !Walk.sig;                        // มีเครือข่ายเดียวระบบเดียว ไม่ต้องกรอง
+    const key = JSON.stringify(opt);
+    if (s.dataset.key !== key) { s.dataset.key = key; s.replaceChildren(...opt.map(o => { const e = nsEl('option', '', o[1]); e.value = o[0]; return e; })); }
+    s.value = Walk.sig;
   }
 
   /* ---------- วาดหน้า ---------- */
@@ -152,7 +168,7 @@
     const wrap = nsEl('div', 'pp-page hr-page tel walk' + (Walk.live ? ' is-live' : '')), h = nsEl('div', 'ns-ph'), ready = Walk.caseId && Walk.data;
     h.append(nsEl('h1', '', 'เดินเบส'), nsEl('span', 'ns-grow'));
     if (ready) h.append(hbBtn('Excel', 'table', walkExcel), hbBtn('ภาพ', 'map', walkPicture));
-    if (Walk.caseId && !Walk.live) h.append(hbBtn('เริ่มเดิน', 'pin', walkStart, 'yl'));
+    if (Walk.caseId && !Walk.live) h.append(hbBtn('นำเข้าไฟล์', 'folder', () => walkAsk('', walkImportFile), 'sec sm walk-in'), hbBtn('เริ่มเดิน', 'pin', walkStart, 'yl'));
     wrap.append(h);
     if (Walk.error) wrap.append(hrEmpty('เปิดไม่ได้', Walk.error, 'alert'), hbBtn('ลองใหม่', 'refresh', loadWalkPage));
     else if (!Walk.home) wrap.append(nsEl('p', 'ns-empty', 'กำลังโหลด…'));
@@ -162,7 +178,7 @@
       if (Walk.home.cases.length > 1) {
         const s = hrSelect([['', 'เลือกคดี']].concat(Walk.home.cases.map(c => [c.id, c.name])), Walk.caseId);
         s.setAttribute('aria-label', 'คดี'); s.disabled = !!Walk.live;
-        s.addEventListener('change', () => { Object.assign(Walk, { caseId: s.value, data: null, pick: '', zone: '', planId: '', view: null, edit: null }); if (Walk.caseId) walkLoad(); else walkDraw(); });
+        s.addEventListener('change', () => { Object.assign(Walk, { caseId: s.value, data: null, pick: '', sig: '', zone: '', planId: '', view: null, edit: null }); if (Walk.caseId) walkLoad(); else walkDraw(); });
         bar.append(s);
       }
       if (ready) {
@@ -173,7 +189,10 @@
         const s = hrSelect(opt, Walk.pick);
         s.setAttribute('aria-label', 'วันและรอบเดิน');
         s.addEventListener('change', () => { Walk.pick = s.value; Walk.zone = ''; walkLayers(true); walkLists(); });
-        bar.append(s);
+        const q = hrSelect([['', 'ทุกสัญญาณ']], '');
+        q.id = 'walkSig'; q.hidden = true; q.setAttribute('aria-label', 'เครือข่าย ระบบ หรือเบอร์');
+        q.addEventListener('change', () => { Walk.sig = q.value; Walk.zone = ''; walkLayers(true); walkLists(); });
+        bar.append(s, q);
       }
       wrap.append(bar);
       if (!Walk.caseId) wrap.append(hrEmpty('เลือกคดีก่อน', '', 'folder'));
@@ -210,7 +229,8 @@
     put('ระยะ', walkM(WalkEngine.length(w.path)));
     put('จดแล้ว', w.points.length + ' จุด');
     put('GPS', Walk.pos ? '±' + Walk.pos.acc + ' ม.' : '–');
-    const say = [], warn = [Walk.gps, Walk.net].filter(Boolean);
+    const say = [], warn = [Walk.gps, Walk.net, Walk.file && Walk.file.err].filter(Boolean);
+    if (Walk.file && !Walk.file.err) say.push('ตามไฟล์ ' + Walk.file.name + ' · ปักแล้ว ' + Walk.file.n + ' จุด');
     if (Walk.pos && !w.end) {
       const at = [Walk.pos.lat, Walk.pos.lng], n = walkNow();
       const near = WalkEngine.near(walkPoints(), at, 30), old = walkRounds().filter(x => x.id !== w.id).map(x => x.path);
@@ -223,7 +243,7 @@
     }
     const acts = nsEl('div', 'hr-acts');
     if (w.end) acts.append(hbBtn('ส่งอีกครั้ง', 'refresh', () => walkSync(true), 'yl'));
-    else acts.append(hbBtn('จดสัญญาณ', 'plus', () => walkRecord(), 'yl walk-big'), hbBtn('จบรอบ', 'check', walkEnd));
+    else acts.append(hbBtn('จดสัญญาณ', 'plus', () => walkRecord(), 'yl walk-big'), hbBtn('ถ่ายภาพ', 'camera', () => walkAsk('image/*', f => walkRecord(null, f))), hbBtn('ไฟล์จากแอพ', 'folder', walkFileLive), hbBtn('จบรอบ', 'check', walkEnd));
     const kids = [facts, acts];
     if (say.length) kids.push(nsEl('p', 'walk-say', say.join(' · ')));
     warn.forEach(t => kids.push(nsEl('p', 'bk-new', t)));
@@ -319,6 +339,7 @@
 
   /* ---------- รายการใต้แผนที่ ---------- */
   function walkLists() {
+    walkSigFill();
     const host = document.getElementById('walkLists');
     if (!host) return;
     const n = walkNow(), out = [];
@@ -350,7 +371,7 @@
       const c = nsEl('section', 'ns-card hr-list');
       n.rounds.forEach(w => {
         const p = walkPoints().filter(x => x.walk === w.id), r = nsEl('div', 'ns-li tel-tw'), g = nsEl('span', 'ns-g');
-        g.append(nsEl('b', '', w.name), nsEl('small', '', walkD(w.start) + ' · ' + walkH(w.start) + (w.end ? '–' + walkH(w.end) + ' · ' + walkDur(w.end - w.start) : ' · กำลังเดิน')), nsEl('small', '', [walkM(w.dist), p.length + ' จุด', new Set(p.map(WalkEngine.key)).size + ' เสา'].join(' · ')), nsEl('small', '', 'ผู้เดิน ' + (w.names.join(', ') || '–')));
+        g.append(nsEl('b', '', w.name), nsEl('small', '', walkD(w.start) + ' · ' + walkH(w.start) + (w.end ? '–' + walkH(w.end) + ' · ' + walkDur(w.end - w.start) : ' · กำลังเดิน')), nsEl('small', '', [walkM(w.dist), p.length + ' จุด', new Set(p.map(WalkEngine.key)).size + ' เสา'].join(' · ')), nsEl('small', '', 'ผู้เดิน ' + (w.names.join(', ') || '–') + (w.sim ? ' · เบอร์ ' + w.sim : '')));
         r.append(nsIcon('pin', 'sm'), g);
         if (w.canEdit && !w.live) { const b = hbBtn('', 'trash', () => walkRemove(w)); b.setAttribute('aria-label', 'ลบ ' + w.name); r.append(b); }
         c.append(r);
@@ -366,21 +387,124 @@
 
   const walkForm = kids => { const f = nsEl('div', 'walk-form'); f.append(...kids); return f; };
 
+  /* ---------- รอบ 96: ไฟล์จากแอพดูสัญญาณ / ภาพ ---------- */
+  function walkAsk(accept, run) {
+    const i = nsEl('input', 'd-none');
+    i.type = 'file';
+    if (accept) i.accept = accept;                                  // ไฟล์บันทึกไม่จำกัดชนิด: Android ไม่รู้จัก .ntm / .csv แล้วกดเลือกไม่ได้
+    i.addEventListener('change', () => { const f = i.files && i.files[0]; i.remove(); if (f) run(f); });
+    document.body.append(i);
+    i.click();
+  }
+  const walkSimField = () => ppField('เบอร์ซิมที่ใช้เดิน (ไม่ใส่ก็ได้)', Walk.sim, { inputmode: 'tel', autocomplete: 'off', maxlength: 50, placeholder: '2 ซิมคั่นด้วย ,' });
+  function walkSim(f) {                                             // null = ใส่ผิด
+    const l = f.input.value.split(',').map(x => x.replace(/\D/g, '')).filter(Boolean);
+    if (l.some(x => !/^0\d{8,9}$/.test(x))) { hrWarn('เบอร์ซิมใส่ 9–10 หลัก ขึ้นต้นด้วย 0'); return null; }
+    return (Walk.sim = l.join(', '));
+  }
+  const walkText = f => (f.size > 30e6 ? Promise.reject(new Error('ไฟล์ใหญ่เกิน 30 MB')) : f.text());
+  // ระหว่างเดิน: เลือกครั้งเดียว แล้วอ่านไฟล์เดิมซ้ำเองทุกครั้งที่แอพเขียนเพิ่ม (Chrome บน Android/คอม) · เบราว์เซอร์อื่นอ่านครั้งเดียวต่อการเลือก
+  async function walkFileLive() {
+    if (typeof window.showOpenFilePicker === 'function' && window.top === window) {
+      let h = null;
+      try { h = (await window.showOpenFilePicker())[0]; } catch (e) { if (e && e.name === 'AbortError') return; }
+      if (h) { Walk.file = { h, name: h.name, sig: '', n: 0, err: '', busy: false }; return walkFollow(true); }
+    }
+    walkAsk('', async f => { try { const n = walkTake(await walkText(f), f.name, true); if (n) telToast('ปักหมุดเพิ่ม ' + n + ' จุด'); else if (n === 0) telToast('ไม่มีจุดใหม่'); } catch (e) { hrWarn((e && e.message) || 'อ่านไฟล์ไม่ได้'); } });
+  }
+  async function walkFollow(first) {
+    const x = Walk.file;
+    if (!x || x.busy || x.err || !Walk.live || Walk.live.end) return;
+    x.busy = true;
+    try {
+      const f = await x.h.getFile(), sig = f.size + '|' + f.lastModified;
+      if (sig !== x.sig) { const n = walkTake(await walkText(f), f.name, first); x.sig = sig; if (n > 0) x.n += n; }
+    } catch (e) { x.err = 'อ่านไฟล์ ' + x.name + ' ไม่ได้ กดไฟล์จากแอพแล้วเลือกใหม่'; }
+    x.busy = false;
+    if (Walk.file === x) walkStrip();
+  }
+  // เอาเฉพาะค่าของรอบนี้: อยู่ในช่วงเวลาของรอบ หรือ (แอพไม่บันทึกเวลา) อยู่ใกล้เส้นทาง · คืนจำนวนหมุดใหม่ หรือ null เมื่อไม่มีค่าให้ใช้
+  function walkTake(text, name, tell) {
+    const w = Walk.live, now = Date.now();
+    if (!w || w.end) return null;
+    const r = WalkImport.parse(text, name, w.path);
+    const ok = r.rows.filter(x => (x.t ? x.t >= w.start - 300000 && x.t <= now + 300000 : w.path.some(p => WalkEngine.dist(p, [x.lat, x.lng]) <= 300))).map(x => (x.t ? x : Object.assign({}, x, { t: now, note: 'แอพไม่ได้บันทึกเวลา' })));
+    if (!ok.length) { if (tell) hrWarn(r.rows.length ? 'ไฟล์นี้มี ' + r.rows.length + ' แถว แต่ไม่ใช่ของรอบนี้ ถ้าเดินไว้ก่อนแล้วให้จบรอบ แล้วกดนำเข้าไฟล์' : r.why); return null; }
+    const pins = WalkImport.pins(ok, w.points.concat(w.gone || []));
+    if (pins.length) {
+      w.points.push(...pins);
+      const last = pins[pins.length - 1];
+      Walk.lastSys = last.sys; if (last.op) Walk.lastOp = last.op;
+      w.rev = (w.rev || 0) + 1;
+      Walk.dirty = true;
+      walkKeep(); walkLayers(); walkLists(); walkStrip(); walkSync();
+    }
+    return pins.length;
+  }
+  // นำเข้าย้อนหลัง: ไฟล์เดียวแยกเป็นรอบเองเมื่อหยุดเกิน 2 ชั่วโมง · นำเข้าไฟล์เดิมซ้ำ = ปรับรอบเดิม
+  async function walkImportFile(file) {
+    if (!Walk.staff) return hrWarn('โหลดรายชื่อไม่สำเร็จ เปิดหน้านี้ใหม่อีกครั้ง');
+    let r = null;
+    showLoader(true);
+    await new Promise(ok => setTimeout(ok, 30));
+    try { r = WalkImport.parse(await walkText(file), file.name); } catch (e) { r = { rows: [], why: (e && e.message) || 'อ่านไฟล์ไม่ได้' }; }
+    showLoader(false);
+    if (!r.rows.length) return hrWarn(r.why);
+    const none = file.lastModified || Date.now(), src = r.app || 'ไฟล์';
+    const sets = WalkImport.sessions(r.rows).map(l => {
+      const timed = !!l[0].t, rows = timed ? l : l.map(x => Object.assign({}, x, { t: none, note: 'แอพไม่ได้บันทึกเวลา' })), pins = WalkImport.pins(rows, []), path = [];
+      if (timed) rows.forEach(x => WalkEngine.accept(path, { lat: x.lat, lng: x.lng, acc: x.acc === '' ? 10 : x.acc, t: x.t }));
+      return { on: true, timed, n: rows.length, w: { id: 'w' + WalkImport.hash(Walk.caseId + pins[0].id), caseId: Walk.caseId, name: src + ' ' + walkD(rows[0].t) + ' ' + walkH(rows[0].t), planId: '', start: rows[0].t, end: Math.max(rows[0].t + 1000, rows[rows.length - 1].t), path, points: pins } };
+    }).reverse();
+    const list = nsEl('section', 'ns-card hr-list');
+    sets.forEach(s => {
+      const b = nsEl('label', 'ns-li'), c = nsEl('input'), g = nsEl('span', 'ns-g'), p = s.w.points;
+      c.type = 'checkbox'; c.checked = true; c.addEventListener('change', () => { s.on = c.checked; });
+      g.append(nsEl('b', '', s.timed ? walkD(s.w.start) + ' · ' + walkH(s.w.start) + '–' + walkH(s.w.end) : 'แอพไม่ได้บันทึกเวลา'), nsEl('small', '', p.length + ' จุด · ' + new Set(p.map(WalkEngine.key)).size + ' เสา · ' + [Array.from(new Set(p.map(x => x.op).filter(Boolean))).join(' '), Array.from(new Set(p.map(x => x.sys))).join(' ')].filter(Boolean).join(' · ')));
+      b.append(c, g); list.append(b);
+    });
+    const who = hrPick(walkPerson(Walk.me) ? [Walk.me] : [], { label: 'ผู้เดินเบส', staff: Walk.staff }), sim = walkSimField();
+    const sh = hrSheet('นำเข้าจาก ' + src, [walkForm([list, nsEl('b', '', 'ผู้เดินเบส'), who, sim, nsEl('p', 'pp-hint', 'อ่านได้ ' + r.rows.length + ' แถว' + (r.skipped ? ' · ข้าม ' + r.skipped + ' แถวที่รหัสหรือพิกัดไม่ครบ' : '') + ' · เสาเดิมในระยะ 25 ม. ปักจุดเดียว')])], [hrMain('ปักหมุด', async () => {
+      const pick = sets.filter(s => s.on), no = walkSim(sim);
+      if (no === null) return;
+      if (!pick.length) return hrWarn('เลือกอย่างน้อย 1 รอบ');
+      if (!who.ids.length) return hrWarn('เลือกผู้เดินเบสอย่างน้อย 1 คน');
+      showLoader(true);
+      let done = 0, why = '';
+      for (const s of pick) {
+        const w = walkOut(Object.assign({}, s.w, { walkers: who.ids.slice(), sim: no }));
+        let a = null;
+        try { a = await callApi('apiWalkSave', w); if (a && a.code === 'GONE') a = await callApi('apiWalkSave', Object.assign(w, { id: walkId('w') })); } catch (e) { a = { message: (e && e.message) || String(e) }; }
+        if (a && a.success) { done++; s.on = false; } else why = (a && a.message) || 'บันทึกไม่สำเร็จ';
+      }
+      showLoader(false);
+      if (why) return hrWarn((done ? 'บันทึกแล้ว ' + done + ' รอบ ที่เหลือยังไม่ได้: ' : '') + why);
+      sh.close();
+      Object.assign(Walk, { pick: '', sig: '', zone: '' });
+      telToast('ปักหมุดแล้ว ' + pick.reduce((n, s) => n + s.w.points.length, 0) + ' จุด');
+      await walkLoad();
+      walkLayers(true);                                             // ซูมไปที่หมุดที่เพิ่งนำเข้า
+    })]);
+  }
+
   /* ---------- เริ่ม / จบ ---------- */
   function walkStart() {
     if (!Walk.staff) return hrWarn('โหลดรายชื่อไม่สำเร็จ เปิดหน้านี้ใหม่อีกครั้ง');
     const name = ppField('ชื่อรอบ', 'รอบ ' + walkD(Date.now()) + ' ' + walkH(Date.now()), { maxlength: 100 });
     const who = hrPick(walkPerson(Walk.me) ? [Walk.me] : [], { label: 'ผู้เดินเบส', staff: Walk.staff });
     const kids = [name, nsEl('b', '', 'ผู้เดินเบส'), who], plans = Walk.data ? Walk.data.plans : [];
+    const sim = walkSimField();
     let plan = null;
     if (plans.length) { plan = hrSelect(plans.map(p => [p.id, p.name + ' (' + p.points.length + ' จุด)']).concat([['', 'ไม่ใช้แผน']]), Walk.planId); kids.push(hrField('แผนจุดเดิน', plan)); }
-    kids.push(nsEl('p', 'pp-hint', 'เปิดหน้าจอไว้ระหว่างเดิน เส้นทางจะบันทึกเอง'));
+    kids.push(sim, nsEl('p', 'pp-hint', 'เปิดหน้าจอไว้ระหว่างเดิน เส้นทางจะบันทึกเอง'));
     const sh = hrSheet('เริ่มเดินเบส', [walkForm(kids)], [hrMain('เริ่ม', async () => {
       if (!who.ids.length) return hrWarn('เลือกผู้เดินเบสอย่างน้อย 1 คน');
       if (!name.input.value.trim()) return hrWarn('ใส่ชื่อรอบ');
+      const no = walkSim(sim);
+      if (no === null) return;
       if (plan) Walk.planId = plan.value;
-      Walk.live = { id: walkId('w'), caseId: Walk.caseId, name: name.input.value.trim(), planId: Walk.planId, start: Date.now(), end: 0, walkers: who.ids.slice(), path: [], points: [] };
-      Object.assign(Walk, { dirty: true, follow: true, pick: '', zone: '', net: '', edit: null });
+      Walk.live = { id: walkId('w'), caseId: Walk.caseId, name: name.input.value.trim(), planId: Walk.planId, start: Date.now(), end: 0, walkers: who.ids.slice(), sim: no, path: [], points: [], gone: [] };
+      Object.assign(Walk, { dirty: true, follow: true, pick: '', sig: '', zone: '', net: '', edit: null, file: null });
       sh.close();
       walkKeep();
       walkWatch();
@@ -389,6 +513,7 @@
     })]);
   }
   async function walkEnd() {
+    await walkFollow();                                             // เก็บค่าท้ายไฟล์ก่อนจบ
     const r = await Swal.fire({ icon: 'question', title: 'จบรอบนี้?', text: 'จดแล้ว ' + Walk.live.points.length + ' จุด · ' + walkM(WalkEngine.length(Walk.live.path)), showCancelButton: true, confirmButtonText: 'จบรอบ', cancelButtonText: 'เดินต่อ' });
     if (!r.isConfirmed || !Walk.live) return;
     Walk.live.end = Date.now();
@@ -400,15 +525,16 @@
   }
 
   /* ---------- จดสัญญาณ ---------- */
-  function walkRecord(old) {
+  function walkRecord(old, photo) {
     const own = old && Walk.live && old.walk === Walk.live.id, pos = Walk.pos;
-    let sys = old ? old.sys : Walk.lastSys, acc = old ? old.acc : pos ? pos.acc : '';
+    let sys = old ? old.sys : Walk.lastSys, acc = old ? old.acc : pos ? pos.acc : '', when = 0;
     const top = nsEl('div'), a = ppField('', old ? old.a : '', { inputmode: 'numeric', autocomplete: 'off', maxlength: 24 }), c = ppField('', old ? old.c : '', { inputmode: 'numeric', autocomplete: 'off', maxlength: 24 });
     const names = () => { const n = WalkEngine.names(sys); a.querySelector('span').textContent = n[0]; c.querySelector('span').textContent = n[1]; };
     const drawSys = () => { top.replaceChildren(hrSeg([['4G', '4G'], ['5G', '5G'], ['3G', '3G'], ['2G', '2G']], sys, k => { sys = k; drawSys(); names(); }, 'ระบบ')); };
     drawSys(); names();
     // วางทั้งคู่ในช่องเดียว (20111-123456789) → แยกให้
-    [a, c].forEach(f => f.input.addEventListener('input', () => { const m = WalkEngine.split(f.input.value); if (m) { a.input.value = m[0]; c.input.value = m[1]; } }));
+    // ช่อง ECI ใส่ eNB-เซกเตอร์ (482252-194) → รวมเป็น ECI ตอนบันทึก
+    [a, c].forEach(f => f.input.addEventListener('input', () => { const m = WalkEngine.split(f.input.value); if (m && f === c && sys === '4G' && Number(m[1]) <= 255) return; if (m) { a.input.value = m[0]; c.input.value = m[1]; } }));
     const op = hrField('เครือข่าย', hrSelect(WALK_OPS, old ? old.op : Walk.lastOp));
     const at = ppField('ตำแหน่ง (ละติจูด, ลองจิจูด)', old ? old.lat + ', ' + old.lng : pos ? pos.lat.toFixed(6) + ', ' + pos.lng.toFixed(6) : '', { inputmode: 'text', autocomplete: 'off' });
     const note1 = nsEl('small', 'pp-hint', acc !== '' ? 'คลาดเคลื่อนราว ' + acc + ' ม.' : pos ? '' : 'ยังไม่ได้ตำแหน่ง ใส่เองได้');
@@ -416,6 +542,27 @@
     const here = hbBtn('ใช้ตำแหน่งตอนนี้', 'pin', () => { if (!Walk.pos) return hrWarn(Walk.gps || 'ยังไม่ได้ตำแหน่ง'); at.input.value = Walk.pos.lat.toFixed(6) + ', ' + Walk.pos.lng.toFixed(6); acc = Walk.pos.acc; note1.textContent = 'คลาดเคลื่อนราว ' + acc + ' ม.'; });
     const dbm = ppField('ความแรง dBm (ไม่ใส่ก็ได้)', old ? old.dbm : '', { inputmode: 'text', placeholder: 'เช่น -95', maxlength: 4 }), note = ppField('หมายเหตุ (ไม่ใส่ก็ได้)', old ? old.note : '', { maxlength: 200 });
     const spot = nsEl('div', 'walk-spot'); spot.append(here, note1);
+    // อ่านจากภาพ: เติมช่องให้ แล้ววางภาพไว้เทียบเลขก่อนบันทึก · ภาพที่ถ่ายไว้ก่อนใช้ตำแหน่งในเส้นทาง ณ เวลาถ่าย
+    const shot = nsEl('div', 'walk-shot');
+    const put = x => { sys = x.sys; drawSys(); names(); a.input.value = x.a; c.input.value = x.c; if (x.op) op.input.value = x.op; if (x.dbm) dbm.input.value = x.dbm; };
+    const read = async f => {
+      const pic = Object.assign(nsEl('img'), { src: URL.createObjectURL(f), alt: 'ภาพที่อ่าน' }), say = nsEl('p', 'pp-hint', 'กำลังอ่านภาพ…');
+      shot.replaceChildren(pic, say);
+      let r = null, why = '';
+      try { r = await callApi('apiWalkPhoto', { fileName: 'walk.jpg', mimeType: 'image/jpeg', base64: await intakeShrinkImage(f) }); } catch (e) { why = (e && e.message) || String(e); }
+      const l = r && r.success ? WalkImport.cells(r.cells) : [];
+      if (!l.length) { say.textContent = r && r.success ? 'อ่านรหัสเสาในภาพไม่ได้ ถ่ายให้เห็น TAC และ ECI ชัด ๆ หรือกรอกเอง' : 'อ่านภาพไม่สำเร็จ กรอกเองได้: ' + ((r && r.message) || why); return; }
+      put(l[0]);
+      say.textContent = 'ตรวจเลขกับภาพก่อนบันทึก';
+      if (l.length > 1) { const row = nsEl('div', 'walk-spot'); l.forEach(x => row.append(hbBtn([x.op, x.sys, x.a + '-' + x.c].filter(Boolean).join(' '), '', () => put(x)))); shot.append(row); }
+      const t = f.lastModified, w = Walk.live;
+      if (!old && w && t && Date.now() - t > 60000) {
+        const p = t >= w.start ? WalkImport.locate(w.path, t) : null;
+        if (p) { at.input.value = p[0].toFixed(6) + ', ' + p[1].toFixed(6); acc = ''; when = t; note1.textContent = 'ตำแหน่งตอนถ่าย ' + walkH(t); }
+        else note1.textContent = 'ภาพถ่ายไว้ก่อน ตรวจตำแหน่งเอง';
+      }
+    };
+    const cam = hbBtn('อ่านจากภาพ', 'camera', () => walkAsk('image/*', read));
     const pair = nsEl('div', 'walk-two'), pair2 = nsEl('div', 'walk-two');
     pair.append(a, c); pair2.append(op, dbm);
     const done = async p => {
@@ -424,6 +571,7 @@
         if (!Walk.live) return hrWarn('รอบนี้จบแล้ว');
         // ลบจุดที่ส่งขึ้นไปแล้ว: ต้องบอกระบบด้วย ไม่งั้นจะกลับมา
         if (p.gone) { while (Walk.sending) await new Promise(ok => setTimeout(ok, 200)); if (Walk.data && Walk.data.points.some(x => x.id === p.id) && !await ppCall('apiWalkPoint', [Walk.live.id, { id: p.id, gone: true }])) return; }
+        if (old && (p.gone || WalkEngine.key(p) !== WalkEngine.key(old))) (Walk.live.gone = Walk.live.gone || []).push(old);      // อ่านไฟล์ของแอพรอบหน้าไม่ปักจุดที่เอาออก/แก้แล้วซ้ำ
         same(Walk.live.points);
         Walk.live.rev = (Walk.live.rev || 0) + 1;
         Walk.dirty = true;
@@ -433,11 +581,13 @@
       } else if (await ppCall('apiWalkPoint', [old.walk, p])) { sh.close(); walkLoad(true); }
     };
     const save = async () => {
+      const e = sys === '4G' ? WalkEngine.split(c.input.value) : null;
+      if (e && Number(e[1]) <= 255) c.input.value = String(Number(e[0]) * 256 + Number(e[1]));
       const v = [a.input.value.trim(), c.input.value.trim()], why = WalkEngine.bad(sys, v[0], v[1]), m = at.input.value.match(/(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)/), db = dbm.input.value.trim();
       if (why) return hrWarn(why);
       if (!m || !(m[1] > 5 && m[1] < 21 && m[2] > 97 && m[2] < 106)) return hrWarn('ใส่ตำแหน่ง เช่น 13.7563, 100.5018');
       if (db && !/^-\d{2,3}$/.test(db)) return hrWarn('ความแรงใส่เป็นค่าติดลบ เช่น -95');
-      const p = { id: old ? old.id : walkId('p'), t: old ? old.t : Date.now(), lat: Number(m[1]), lng: Number(m[2]), acc, sys, a: v[0], c: v[1], op: op.input.value, dbm: db, note: note.input.value.trim() };
+      const p = { id: old ? old.id : walkId('p'), t: old ? old.t : when || Date.now(), lat: Number(m[1]), lng: Number(m[2]), acc, sys, a: v[0], c: v[1], op: op.input.value, dbm: db, note: note.input.value.trim() };
       if (!old && WalkEngine.near(walkPoints().filter(x => WalkEngine.key(x) === WalkEngine.key(p)), [p.lat, p.lng], 15)) {
         const r = await Swal.fire({ icon: 'question', title: 'จุดนี้จดเสานี้แล้ว', text: 'จดซ้ำอีกหรือไม่', showCancelButton: true, confirmButtonText: 'จดซ้ำ', cancelButtonText: 'ไม่จด' });
         if (!r.isConfirmed) return;
@@ -446,8 +596,8 @@
       await done(p);
     };
     const foot = [old ? hrSide('เอาออก', async () => { const r = await Swal.fire({ icon: 'question', title: 'เอาจุดนี้ออก?', showCancelButton: true, confirmButtonText: 'เอาออก', cancelButtonText: 'ยกเลิก' }); if (r.isConfirmed) await done({ id: old.id, gone: true }); }) : null, hrMain('บันทึก', save)];
-    const sh = hrSheet(old ? 'แก้จุดที่จด' : 'จดสัญญาณ', [walkForm([top, pair, pair2, at, spot, note])], foot);
-    if (!old) a.input.focus();
+    const sh = hrSheet(old ? 'แก้จุดที่จด' : 'จดสัญญาณ', [walkForm([cam, shot, top, pair, pair2, at, spot, note])], foot);
+    if (photo) read(photo); else if (!old) a.input.focus();
   }
 
   /* ---------- กำหนดจุดเดิน ---------- */
@@ -484,7 +634,7 @@
     }
     const r = await ppCall('apiWalkPlan', [{ caseId: id, name: name.slice(0, 100), points: points.map(p => [p[0], p[1]]), targets: towers.map(t => ({ name: t.site.name, cells: t.cells })) }]);
     if (!r) return;
-    if (!Walk.live) Object.assign(Walk, { caseId: id, data: null, pick: '', zone: '', view: null });
+    if (!Walk.live) Object.assign(Walk, { caseId: id, data: null, pick: '', sig: '', zone: '', view: null });
     Walk.planId = r.id;
     nsRun(['showPage', 'walk']);
   }
@@ -567,7 +717,7 @@
     showLoader(true);
     await new Promise(r => setTimeout(r, 30));
     try {
-      const wb = WalkEngine.workbook(XLSX, { zones: n.zones, points: n.points, targets: n.targets, walks: n.rounds.map(w => ({ id: w.id, name: w.name, start: w.start, end: w.end, walkers: w.names, track: w.path, dist: w.dist })) });
+      const wb = WalkEngine.workbook(XLSX, { zones: n.zones, points: n.points, targets: n.targets, walks: n.rounds.map(w => ({ id: w.id, name: w.name, start: w.start, end: w.end, walkers: w.names, track: w.path, dist: w.dist, sim: w.sim })) });
       let bytes = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx', compression: true }));
       if (n.points.length) { let im = null; try { im = await walkImage(); } catch (e) { im = null; } if (im) bytes = WalkEngine.addPicture(XLSX, bytes, new Uint8Array(await im.blob.arrayBuffer()), im.w, im.h); }
       await downloadBlob(new Blob([bytes], { type: TEL_XLSX }), walkFile('.xlsx'));
@@ -580,9 +730,9 @@
     st.textContent = h + '.walk-bar{display:flex;flex-wrap:wrap;gap:10px}' + h + '.walk-bar select{flex:1 1 220px;max-width:420px;min-height:44px}' +
       h + '.walk-live{display:flex;flex-wrap:wrap;align-items:center;gap:12px 24px;border-left:4px solid var(--ns-acc)}' + h + '.walk-live[hidden],' + h + '.walk-edit[hidden]{display:none}' + h + '.walk-facts{display:flex;flex-wrap:wrap;gap:8px 28px;flex:1 1 280px}' + h + '.walk-facts small{display:block;color:var(--ns-ink3);font-size:.8125rem}' + h + '.walk-facts b{font-size:1.125rem;font-weight:600;font-variant-numeric:tabular-nums}' + h + '.walk-live .ns-btn{min-height:44px}' + h + '.walk-live p{flex:1 0 100%}' + h + '.walk-say{color:var(--ns-ink2)}' +
       h + '.walk-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}' + h + '.walk-edit{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 14px;border-radius:14px;background:var(--ns-inf-bg)}' + h + '.walk-lists{display:flex;flex-direction:column;gap:14px}' + h + '.walk-lists .ns-li[aria-pressed="true"]{background:var(--ns-inf-bg)}' +
-      h + '.walk-no{flex:none;display:grid;place-items:center;min-width:28px;height:28px;border-radius:8px;color:#fff;font-weight:600;font-size:.875rem;text-shadow:0 0 3px rgba(0,0,0,.55)}' + h + '.walk .ns-li .ns-g{overflow-wrap:anywhere}' + h + '.walk-form{display:flex;flex-direction:column;gap:14px}' + h + '.walk-form p,' + h + '.walk-form .pp-f{margin:0}' + h + '.walk-form .ns-seg button{flex:1;text-align:center;justify-content:center}' + h + '.walk-spot{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:-4px}' + h + '.walk-two{display:grid;grid-template-columns:1fr 1fr;gap:12px}' + h + '.walk-pic{width:100%;height:auto;border-radius:12px;border:1px solid var(--ns-line)}' +
+      h + '.walk-no{flex:none;display:grid;place-items:center;min-width:28px;height:28px;border-radius:8px;color:#fff;font-weight:600;font-size:.875rem;text-shadow:0 0 3px rgba(0,0,0,.55)}' + h + '.walk .ns-li .ns-g{overflow-wrap:anywhere}' + h + '.walk-form{display:flex;flex-direction:column;gap:14px}' + h + '.walk-form p,' + h + '.walk-form .pp-f{margin:0}' + h + '.walk-form .ns-seg button{flex:1;text-align:center;justify-content:center}' + h + '.walk-spot{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:-4px}' + h + '.walk-form>.ns-btn{align-self:flex-start;min-height:44px}' + h + '.walk-shot:empty{display:none}' + h + '.walk-shot img{max-width:100%;max-height:220px;border-radius:12px;border:1px solid var(--ns-line)}' + h + '.walk-bar select[hidden]{display:none}' + h + '.walk .hr-list label.ns-li,' + h + '.walk-form label.ns-li{cursor:pointer}' + h + '.walk-two{display:grid;grid-template-columns:1fr 1fr;gap:12px}' + h + '.walk-pic{width:100%;height:auto;border-radius:12px;border:1px solid var(--ns-line)}' +
       '.tel-pinn.ok{background:#1B7F3B;color:#fff}.walk-heat{pointer-events:none}.walk-tag{display:inline-flex;align-items:center;gap:5px;padding:2px 7px 2px 2px;border-radius:8px;background:rgba(255,255,255,.95);color:#0F1B2D;font:600 12px/1.2 inherit;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.35)}.walk-tag i{display:grid;place-items:center;min-width:20px;height:20px;border-radius:6px;color:#fff;font-style:normal;text-shadow:0 0 3px rgba(0,0,0,.55)}' + h + 'button.walk-loc{width:44px;height:44px;border:0;border-radius:12px;background:#fff;color:#00264D;box-shadow:0 1px 5px rgba(0,0,0,.35);display:grid;place-items:center}' +
-      '@media (max-width:640px){' + h + '.walk.is-live>.ns-ph,' + h + '.walk.is-live>.walk-bar{display:none}' + h + '.walk-live{position:sticky;top:8px;z-index:5}' + h + '.walk .ns-ph .ns-btn.yl{flex:1 0 100%;justify-content:center}' + h + '.walk-facts{gap:6px 18px}' + h + '.walk .tel-map.tall{height:52vh}' + h + '.walk-live .hr-acts{flex:1 0 100%}' + h + '.walk-big{flex:1;justify-content:center}}';
+      '@media (max-width:640px){' + h + '.walk.is-live>.ns-ph,' + h + '.walk.is-live>.walk-bar{display:none}' + h + '.walk-live{position:sticky;top:8px;z-index:5}' + h + '.walk .ns-ph .ns-btn.yl,' + h + '.walk .ns-ph .walk-in{flex:1 0 40%;justify-content:center}' + h + '.walk-bar{display:grid;grid-template-columns:1fr 1fr}' + h + '.walk-bar select{max-width:none;min-width:0}' + h + '.walk-bar select:first-child:not(:nth-last-child(2)){grid-column:1/-1}' + h + '.walk-facts{gap:6px 18px}' + h + '.walk .tel-map.tall{height:52vh}' + h + '.walk-live .hr-acts{flex:1 0 100%}' + h + '.walk-live .hr-acts{display:grid;grid-template-columns:1fr 1fr;gap:8px}' + h + '.walk-live .hr-acts .ns-btn{justify-content:center}}';
     document.head.append(st);
   }
 </script>

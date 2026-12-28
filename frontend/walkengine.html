@@ -154,9 +154,9 @@
         d.zones.map(z => [z.no, z.sys, z.op, z.a, z.c, enb(z.sys, z.c), z.target, z.n, z.width, r6(z.center[0]), r6(z.center[1]), z.best, wall(z.first), wall(z.first), wall(z.last), wall(z.last)])
           .concat(missing(d.targets, d.points).map(t => ['', '', '', '', t.cells.join(', '), '', t.name, 0])),
         ['n', '', '', '', '', '', '', 'n', 'n', 'n', 'n', 'n', 'date', 'time', 'date', 'time'], [7, 7, 10, 11, 14, 24, 24, 10, 13, 15, 15, 12, 12, 10, 12, 10]);
-      add('รอบเดิน', ['วันที่', 'เริ่ม', 'จบ', 'ใช้เวลา', 'รอบเดิน', 'ผู้เดิน', 'ระยะ (ม.)', 'จุดที่จด', 'เสาที่พบ'],
-        d.walks.map(w => { const p = d.points.filter(x => x.walk === w.id); return [wall(w.start), wall(w.start), w.end ? wall(w.end) : '', w.end ? Math.round((w.end - w.start) / 1000) : '', w.name, w.walkers.join(', '), Math.round(w.dist), p.length, new Set(p.map(key)).size]; }),
-        ['date', 'time', 'time', 'dur', '', '', 'n', 'n', 'n'], [12, 10, 10, 11, 24, 40, 11, 10, 10]);
+      add('รอบเดิน', ['วันที่', 'เริ่ม', 'จบ', 'ใช้เวลา', 'รอบเดิน', 'ผู้เดิน', 'ระยะ (ม.)', 'จุดที่จด', 'เสาที่พบ', 'เบอร์ซิมที่ใช้เดิน'],
+        d.walks.map(w => { const p = d.points.filter(x => x.walk === w.id); return [wall(w.start), wall(w.start), w.end ? wall(w.end) : '', w.end ? Math.round((w.end - w.start) / 1000) : '', w.name, w.walkers.join(', '), Math.round(w.dist), p.length, new Set(p.map(key)).size, w.sim || '']; }),
+        ['date', 'time', 'time', 'dur', '', '', 'n', 'n', 'n', ''], [12, 10, 10, 11, 24, 40, 11, 10, 10, 20]);
       const path = [];
       d.walks.forEach(w => w.track.forEach(p => path.push([wall(p[2]), wall(p[2]), w.name, r6(p[0]), r6(p[1])])));
       add('เส้นทาง', ['วันที่', 'เวลา', 'รอบเดิน', 'ละติจูด', 'ลองจิจูด'], path, ['date', 'time', '', 'n', 'n'], [12, 10, 24, 12, 12]);

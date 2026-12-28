@@ -67,7 +67,7 @@
   // ค่าเริ่มต้นของตัวแปรประจำหน้าเก็บไว้ตอนเปิดเว็บ แล้วคืนค่าเดิมทั้งชุด (หน้าที่มีตัวล้างของตัวเองอยู่แล้วไม่อยู่ในรายการ)
   const UserState = {
     first: null,
-    all: () => ({ Bait, Bc, BoxMap, Bk, NsAuto, MoneyChart, CmdK, Co, Conv, PH, Edo, ER, Field, FieldMapView, HubSel, FieldOps, Fig, Flow, StmtImport, Dest, FlowEdit, FormEd,
+    all: () => ({ Bait, Bc, Tel, BoxMap, Bk, NsAuto, MoneyChart, CmdK, Co, Conv, PH, Edo, ER, Field, FieldMapView, HubSel, FieldOps, Fig, Flow, StmtImport, Dest, FlowEdit, FormEd,
       Intake, IpReg, Iv, IvDoc, IvLive, IvScript, Net, NsHome, OD, PhotoThumbs, Register, Report, ExportState, ReportSamples, StepView, UD, Units, UserAdmin }),
     copy(v) {
       if (Array.isArray(v)) return v.map(UserState.copy);

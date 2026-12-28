@@ -1,0 +1,494 @@
+<script>
+  /* ================= รอบ 93: ตัวอ่าน + ตัววิเคราะห์ข้อมูลการใช้โทรศัพท์ =================
+     ไม่แตะหน้าเว็บและไม่เรียกเซิร์ฟเวอร์ (ทดสอบแยกได้: _tests/phone_test.js)
+     - เวลาในไฟล์เป็นเวลาไทยอยู่แล้ว แม้ลงท้ายด้วย Z (ช่วงโทรจริงอยู่ 8–21 น.) → อ่านตามตัวเลข ไม่บวก 7
+     - t = วินาทีของเวลาหน้าปัดนาฬิกา (คิดแบบ UTC เพื่อไม่ให้เครื่องผู้ใช้เลื่อนเขตเวลา) */
+  const PhoneEngine = (function() {
+    const DAY = 86400;
+    const KIND = { out: 'โทรออก', in: 'สายเข้า', smsout: 'ส่ง SMS', smsin: 'รับ SMS', data: 'อินเทอร์เน็ต', other: 'อื่น ๆ' };
+    // ชื่อคอลัมน์ที่รู้จัก (ตัดเว้นวรรค _ - ออกแล้วเทียบตัวพิมพ์เล็ก)
+    const COLS = {
+      start: ['startdatetime', 'starttime', 'startdate', 'datetime', 'calldatetime', 'วันเวลาเริ่ม', 'วันเวลา'],
+      end: ['enddatetime', 'endtime', 'วันเวลาสิ้นสุด'],
+      a: ['anumber', 'callingnumber', 'msisdn', 'เบอร์ต้นทาง', 'หมายเลขต้นทาง'],
+      b: ['bnumber', 'callednumber', 'เบอร์ปลายทาง', 'หมายเลขปลายทาง'],
+      type: ['recordtype', 'calltype', 'ประเภท'],
+      dur: ['duration', 'callduration', 'ระยะเวลา'],
+      imsi: ['imsi'], imei: ['imei'], lac: ['lac'], ci: ['ci', 'cellid'], tac: ['tac'], eci: ['eci'], plmn: ['plmn'],
+      loc: ['locationname'], site: ['sitename', 'ชื่อเสา'], region: ['region', 'ภาค'],
+      prov: ['province', 'จังหวัด'], amp: ['amphur', 'amphoe', 'district', 'อำเภอ'], tam: ['tumbol', 'tambon', 'subdistrict', 'ตำบล']
+    };
+    const PROFILE = {
+      no: ['mobileno', 'msisdn', 'เบอร์โทรศัพท์'], name: ['customername', 'ชื่อผู้จดทะเบียน'], charge: ['chargetype'],
+      idCard: ['idcardno', 'idcard', 'เลขประจำตัวประชาชน'], at: ['registerdate'], state: ['subscriptionstate']
+    };
+
+    /* ---------- อ่านไฟล์ ---------- */
+    function decode(bytes) {
+      const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      const as = (enc, fatal) => new TextDecoder(enc, { fatal: !!fatal }).decode(b);
+      if (b[0] === 0xFF && b[1] === 0xFE) return as('utf-16le');
+      if (b[0] === 0xFE && b[1] === 0xFF) return as('utf-16be');
+      try { return as('utf-8', true).replace(/^\uFEFF/, ''); } catch (e) { return as('windows-874'); }
+    }
+    function table(text) {
+      const src = String(text || '').replace(/^\uFEFF/, '');
+      const head = src.slice(0, 20000).split(/\r?\n/).slice(0, 10).join('\n');
+      const delim = ['|', '\t', ';', ','].map(d => [d, head.split(d).length]).sort((x, y) => y[1] - x[1])[0][0];
+      if (src.indexOf('"') === -1) return src.split(/\r?\n/).filter(l => l.trim()).map(l => l.split(delim));
+      const rows = [];
+      let row = [], cell = '', q = false;
+      for (let i = 0; i < src.length; i++) {
+        const c = src[i];
+        if (q) { if (c === '"') { if (src[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
+        else if (c === '"' && !cell) q = true;
+        else if (c === delim) { row.push(cell); cell = ''; }
+        else if (c === '\n') { row.push(cell.replace(/\r$/, '')); rows.push(row); row = []; cell = ''; }
+        else cell += c;
+      }
+      if (cell || row.length) { row.push(cell); rows.push(row); }
+      return rows.filter(r => r.some(x => String(x).trim()));
+    }
+    const norm = s => String(s == null ? '' : s).replace(/[\s_\-.\uFEFF]/g, '').toLowerCase();
+    function find(rows, map, need) {
+      for (let h = 0; h < Math.min(rows.length, 20); h++) {
+        const names = rows[h].map(norm);
+        const at = {};
+        Object.keys(map).forEach(k => { const i = names.findIndex(n => map[k].indexOf(n) !== -1); if (i !== -1) at[k] = i; });
+        if (need.every(k => at[k] !== undefined)) return { h, at };
+      }
+      return null;
+    }
+
+    /* ---------- ค่าทีละช่อง ---------- */
+    function phone(v) {
+      const raw = String(v == null ? '' : v).trim();
+      const s = raw.replace(/[\s\-()]/g, '').replace(/^\+/, '');
+      if (!/^\d+$/.test(s)) return raw;
+      if (/^0066\d{8,9}$/.test(s)) return '0' + s.slice(4);
+      if (/^66\d{8,9}$/.test(s)) return '0' + s.slice(2);
+      if (/^[689]\d{8}$/.test(s)) return '0' + s;        // เปิดผ่าน Excel แล้วเลข 0 หน้าหาย
+      return s;
+    }
+    // "5.20031234567891E+14" → ครบทุกหลัก · หลักหายไปแล้ว (Excel ปัด) = bad
+    function digits(v) {
+      const s = String(v == null ? '' : v).trim();
+      const m = s.match(/^(\d)(?:\.(\d+))?E\+?(\d+)$/i);
+      if (!m) return { v: s.replace(/\.0+$/, ''), bad: false };
+      const all = m[1] + (m[2] || '');
+      const len = Number(m[3]) + 1;
+      return { v: all.length >= len ? all.slice(0, len) : all.padEnd(len, '0'), bad: all.length < len };
+    }
+    function time(v) {
+      const s = String(v == null ? '' : v).trim();
+      let m = s.match(/^(\d{4})-(\d\d?)-(\d\d?)(?:[T ](\d\d?):(\d\d)(?::(\d\d))?)?/);
+      let y, mo, d;
+      if (m) { y = +m[1]; mo = +m[2]; d = +m[3]; }
+      else {
+        m = s.match(/^(\d\d?)\/(\d\d?)\/(\d{4})(?:[ T]+(\d\d?):(\d\d)(?::(\d\d))?)?/);
+        if (!m) return null;
+        d = +m[1]; mo = +m[2]; y = +m[3];
+      }
+      if (y > 2400) y -= 543;
+      if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+      return Date.UTC(y, mo - 1, d, +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)) / 1000;
+    }
+    const nz = v => { const s = String(v == null ? '' : v).trim(); return /^0*$/.test(s) ? '' : s; };
+    function kindOf(type, hasB) {
+      const t = String(type || '').trim().toUpperCase();
+      if (t === 'MOC') return 'out';
+      if (t === 'MTC') return 'in';
+      if (t === 'SMO' || t === 'SMSMO') return 'smsout';
+      if (t === 'SMT' || t === 'SMSMT') return 'smsin';
+      if (/^\d+$/.test(t) || /DATA|GPRS|INTERNET/.test(t)) return 'data';
+      return hasB ? 'other' : 'data';
+    }
+
+    /* ---------- ไฟล์ → ชุดข้อมูล ---------- */
+    function create() { return { files: [], ev: [], sites: [], profiles: [], dup: 0, badId: 0, badTime: 0, _s: {}, _k: new Set() }; }
+    function add(ds, name, bytesOrText) {
+      const rows = table(typeof bytesOrText === 'string' ? bytesOrText : decode(bytesOrText));
+      const u = find(rows, COLS, ['start', 'a', 'site']);
+      if (u) return addUsage(ds, name, rows, u);
+      const p = find(rows, PROFILE, ['no', 'name']);
+      if (p) return addProfile(ds, name, rows, p);
+      const info = { name, kind: 'unknown', rows: 0, head: (rows[0] || []).slice(0, 12).map(x => String(x).slice(0, 30)) };
+      ds.files.push(info);
+      return info;
+    }
+    function addUsage(ds, name, rows, m) {
+      const at = m.at;
+      const get = (r, k) => (at[k] === undefined || r[at[k]] === undefined ? '' : String(r[at[k]]).trim());
+      const info = { name, kind: 'usage', rows: 0, dup: 0, call: 0, data: 0, numbers: [] };
+      for (let i = m.h + 1; i < rows.length; i++) {
+        const r = rows[i];
+        const t = time(get(r, 'start'));
+        if (t === null) { ds.badTime++; continue; }
+        info.rows++;
+        const key = r.map(x => String(x).trim()).join('\u0001');
+        const no = phone(get(r, 'a'));
+        if (info.numbers.indexOf(no) === -1) info.numbers.push(no);
+        if (ds._k.has(key)) { info.dup++; ds.dup++; continue; }     // บรรทัดเดียวกันทุกช่อง = ผู้ให้บริการส่งซ้ำ
+        ds._k.add(key);
+        const imsi = digits(get(r, 'imsi')), imei = digits(get(r, 'imei'));
+        if (imsi.bad || imei.bad) ds.badId++;
+        const lac = nz(get(r, 'lac')), ci = nz(get(r, 'ci')), tac = nz(get(r, 'tac')), eci = nz(get(r, 'eci'));
+        const old = !!(lac || ci);
+        const b = phone(get(r, 'b'));
+        const k = kindOf(get(r, 'type'), !!b);
+        const e = { n: no, t, d: Math.max(0, Math.round(Number(get(r, 'dur')) || 0)), k, b, type: get(r, 'type'), sys: old ? 'LAC/CI' : tac || eci ? 'TAC/ECI' : '',
+          area: old ? lac : tac, cell: old ? ci : eci, imsi: imsi.v, imei: imei.v, plmn: get(r, 'plmn'), s: -1 };
+        const end = time(get(r, 'end'));
+        e.e = end !== null && end >= t ? end : t + e.d;
+        e.s = siteOf(ds, get(r, 'site'), get(r, 'loc'), get(r, 'prov'), get(r, 'amp'), get(r, 'tam'), get(r, 'region'));
+        if (k === 'data') info.data++; else info.call++;
+        ds.ev.push(e);
+      }
+      ds.ev.sort((x, y) => x.t - y.t);
+      ds.files.push(info);
+      return info;
+    }
+    function siteOf(ds, name, loc, prov, amp, tam, region) {
+      if (!name && !loc) return -1;
+      const key = [name, prov, amp, tam].join('|');
+      if (ds._s[key] === undefined) { ds._s[key] = ds.sites.length; ds.sites.push({ key, name: name || loc, loc, prov, amp, tam, region }); }
+      return ds._s[key];
+    }
+    function addProfile(ds, name, rows, m) {
+      const info = { name, kind: 'profile', rows: 0, dup: 0 };
+      for (let i = m.h + 1; i < rows.length; i++) {
+        const get = k => (m.at[k] === undefined || rows[i][m.at[k]] === undefined ? '' : String(rows[i][m.at[k]]).trim());
+        if (!get('no')) continue;
+        info.rows++;
+        const id = digits(get('idCard'));
+        const p = { no: phone(get('no')), name: get('name').replace(/\s+/g, ' '), idCard: id.v, bad: id.bad, charge: get('charge'), at: time(get('at')), state: get('state') };
+        const same = ds.profiles.find(x => x.no === p.no && x.at === p.at && x.name === p.name);
+        if (same) { info.dup++; if (same.bad && !p.bad) Object.assign(same, p); continue; }     // มีทั้งไฟล์ต้นฉบับและไฟล์ที่ผ่าน Excel: ใช้เลขที่ครบ
+        ds.profiles.push(p);
+      }
+      ds.files.push(info);
+      return info;
+    }
+    const numbers = ds => { const c = {}; ds.ev.forEach(e => { c[e.n] = (c[e.n] || 0) + 1; }); return Object.keys(c).sort((a, b) => c[b] - c[a]); };
+
+    // เฉพาะบางเบอร์ (แยกเก็บเข้าคดี): เสาและผู้จดทะเบียนของเบอร์อื่นไม่ติดไปด้วย
+    function subset(ds, list) {
+      const out = create();
+      const at = {};
+      out.ev = ds.ev.filter(e => list.indexOf(e.n) !== -1).map(e => {
+        if (e.s < 0) return e;
+        if (at[e.s] === undefined) { at[e.s] = out.sites.length; out.sites.push(ds.sites[e.s]); }
+        return Object.assign({}, e, { s: at[e.s] });
+      });
+      out.profiles = ds.profiles.filter(p => list.indexOf(p.no) !== -1);
+      return out;
+    }
+
+    /* ---------- เก็บ / เปิดกลับ (เล็กลงราว 4 เท่า) ---------- */
+    function pack(ds) {
+      const dic = {}, list = {};
+      const put = (k, v) => { dic[k] = dic[k] || {}; list[k] = list[k] || []; if (dic[k][v] === undefined) { dic[k][v] = list[k].length; list[k].push(v); } return dic[k][v]; };
+      const ev = ds.ev.map(e => [put('n', e.n), e.t, e.d, e.e - e.t, put('k', e.k), put('b', e.b), put('type', e.type), put('sys', e.sys), put('area', e.area), put('cell', e.cell), put('imsi', e.imsi), put('imei', e.imei), put('plmn', e.plmn), e.s]);
+      return { v: 1, files: ds.files, sites: ds.sites, profiles: ds.profiles, dup: ds.dup, badId: ds.badId, badTime: ds.badTime, list, ev };
+    }
+    function unpack(o) {
+      if (!o || o.v !== 1) throw new Error('อ่านชุดข้อมูลนี้ไม่ได้');
+      const L = o.list;
+      const ds = create();
+      Object.assign(ds, { files: o.files, sites: o.sites, profiles: o.profiles, dup: o.dup, badId: o.badId, badTime: o.badTime });
+      ds.ev = o.ev.map(r => ({ n: L.n[r[0]], t: r[1], d: r[2], e: r[1] + r[3], k: L.k[r[4]], b: L.b[r[5]], type: L.type[r[6]], sys: L.sys[r[7]], area: L.area[r[8]], cell: L.cell[r[9]], imsi: L.imsi[r[10]], imei: L.imei[r[11]], plmn: L.plmn[r[12]], s: r[13] }));
+      return ds;
+    }
+
+    /* ---------- วันเวลา ---------- */
+    const two = n => String(n).padStart(2, '0');
+    const dayOf = t => Math.floor(t / DAY);
+    const secOf = t => t - dayOf(t) * DAY;
+    const iso = day => new Date(day * DAY * 1000).toISOString().slice(0, 10);
+    const dmy = t => { const d = new Date(t * 1000); return two(d.getUTCDate()) + '/' + two(d.getUTCMonth() + 1) + '/' + d.getUTCFullYear(); };
+    const hms = t => { const s = ((Math.round(t) % DAY) + DAY) % DAY; return two(Math.floor(s / 3600)) + ':' + two(Math.floor(s / 60) % 60) + ':' + two(s % 60); };
+    const hm = s => { const m = ((Math.round(s / 300) * 5) % 1440 + 1440) % 1440; return two(Math.floor(m / 60)) + ':' + two(m % 60); };   // ปัด 5 นาที: เป็นค่าประมาณ
+    const mid = (a, q) => { const x = a.slice().sort((p, r) => p - r); if (!x.length) return null; const i = (x.length - 1) * (q === undefined ? 0.5 : q); const lo = Math.floor(i); return x[lo] + (x[Math.min(lo + 1, x.length - 1)] - x[lo]) * (i - lo); };
+
+    /* ---------- วิเคราะห์ ---------- */
+    const placeKey = s => [s.prov, s.amp, s.tam || s.name].join('|');
+    const placeText = s => { const bkk = /กรุงเทพ/.test(s.prov); return [s.tam && (bkk ? 'แขวง' : 'ต.') + s.tam, s.amp && (bkk ? 'เขต' : 'อ.') + s.amp, s.prov && (bkk ? '' : 'จ.') + s.prov].filter(Boolean).join(' '); };
+    const used = e => e.k === 'out' || e.k === 'smsout' || (e.k === 'in' && e.d > 0);     // เจ้าของเครื่องใช้เอง (อินเทอร์เน็ตทำงานเองได้ จึงไม่นับ)
+    // น้ำหนัก (วินาที) ที่เหตุการณ์อยู่ในช่วง [from, to) · ต่อครั้งไม่เกิน 2 ชม. (เสาที่บันทึกคือเสาตอนเริ่ม)
+    const weight = (e, from, to) => { const end = Math.min(e.e, e.t + 7200); if (end < from || e.t >= to) return 0; return Math.min(end, to) - Math.max(e.t, from) + 60; };
+
+    // กลุ่มพื้นที่ต่อคืน/ต่อวัน: { วัน: พื้นที่ที่อยู่นานสุดในช่วง }
+    function perDay(ev, sites, from, to, keep) {
+      const w = {};
+      ev.forEach(e => {
+        if (e.s < 0) return;
+        [dayOf(e.t), dayOf(e.t) + 1].forEach(day => {
+          if (keep && !keep(day)) return;
+          const x = weight(e, day * DAY + from, day * DAY + to);
+          if (!x) return;
+          w[day] = w[day] || { place: {}, site: {} };
+          const p = placeKey(sites[e.s]);
+          w[day].place[p] = (w[day].place[p] || 0) + x;
+          w[day].site[e.s] = (w[day].site[e.s] || 0) + x;
+        });
+      });
+      return w;
+    }
+    // รวมตำบลข้างเคียงที่สลับกันจับสัญญาณในคืนเดียวกัน แล้วเรียงตามจำนวนวัน
+    function rank(w, sites) {
+      const days = Object.keys(w).map(Number).sort((a, b) => a - b);
+      const top = {};
+      days.forEach(d => { top[d] = Object.entries(w[d].place).sort((a, b) => b[1] - a[1])[0][0]; });
+      const count = {};
+      days.forEach(d => { count[top[d]] = (count[top[d]] || 0) + 1; });
+      const order = Object.keys(count).sort((a, b) => count[b] - count[a]);
+      const groups = [];
+      const into = {};
+      order.forEach(p => {
+        const mine = days.filter(d => top[d] === p);
+        const g = groups.find(x => mine.length >= 2 && mine.filter(d => w[d].place[x.key]).length / mine.length >= 0.5);
+        if (g) { g.near.push(p); into[p] = g; } else { const n = { key: p, near: [] }; groups.push(n); into[p] = n; }
+      });
+      groups.forEach(g => {
+        const all = [g.key].concat(g.near);
+        g.days = days.filter(d => into[top[d]] === g);
+        const s = {};
+        g.days.forEach(d => Object.entries(w[d].site).forEach(([i, x]) => { if (all.indexOf(placeKey(sites[i])) === -1) return; s[i] = s[i] || { days: 0, w: 0 }; s[i].days++; s[i].w += x; }));
+        g.sites = Object.keys(s).map(i => ({ i: Number(i), days: s[i].days, w: s[i].w })).sort((a, b) => b.days - a.days || b.w - a.w);
+        g.all = all;
+        g.share = g.days.length / days.length;
+      });
+      groups.sort((a, b) => b.days.length - a.days.length);
+      return { days, groups };
+    }
+
+    // ev = เหตุการณ์ของเบอร์เดียว
+    function sleep(ev, sites, opt) {
+      const o = Object.assign({ from: 0, to: 5 * 3600 }, opt);
+      const w = perDay(ev, sites, o.from, o.to);
+      const r = rank(w, sites);
+      if (!r.days.length) return { nights: 0, bases: [], base: null };
+      const bases = r.groups.slice(0, 5).map(g => baseTimes(ev, sites, g, r.days.length));
+      const lastDay = r.days[r.days.length - 1];
+      const recent = r.days.filter(d => d > lastDay - 30);
+      let moved = null;
+      if (r.days[0] <= lastDay - 45 && recent.length >= 7) {
+        const now = r.groups.map(g => ({ g, n: g.days.filter(d => d > lastDay - 30).length })).sort((a, b) => b.n - a.n)[0];
+        if (now.g !== r.groups[0] && now.n / recent.length >= 0.4) moved = { base: bases.find(b => b.key === now.g.key) || baseTimes(ev, sites, now.g, r.days.length), nights: now.n, of: recent.length };
+      }
+      const night = {};
+      r.days.forEach(d => { const g = r.groups.find(x => x.days.indexOf(d) !== -1); night[d] = g ? r.groups.indexOf(g) : -1; });
+      return { nights: r.days.length, first: r.days[0], last: lastDay, bases, base: bases[0], now: moved ? moved.base : bases[0], moved, night, groups: r.groups };
+    }
+    function baseTimes(ev, sites, g, total) {
+      const n = g.days.length;
+      const inside = e => e.s >= 0 && g.all.indexOf(placeKey(sites[e.s])) !== -1;
+      const byDay = {};
+      ev.forEach(e => { (byDay[dayOf(e.t)] = byDay[dayOf(e.t)] || []).push(e); });
+      const arrive = [], leave = [], lastUse = [], firstUse = [];
+      const curve = new Array(48).fill(0);
+      const rows = [];
+      g.days.forEach(d => {
+        const zero = d * DAY;
+        const list = (byDay[d - 1] || []).concat(byDay[d] || []).filter(e => e.t >= zero - DAY / 2 && e.t < zero + DAY / 2);     // เที่ยงวันก่อน → เที่ยงวันนี้
+        const row = { day: d, arrive: null, leave: null, last: null, first: null, site: -1 };
+        const place = list.filter(e => e.s >= 0);
+        const core = place.filter(e => inside(e) && weight(e, zero, zero + 5 * 3600));
+        if (core.length) {
+          row.site = core[0].s;
+          const a = core[0].t, b = core[core.length - 1].t;
+          const before = place.filter(e => e.t < a), after = place.filter(e => e.t > b);
+          let i = before.length - 1;
+          while (i >= 0 && inside(before[i])) i--;
+          if (i >= 0) row.arrive = (before[i + 1] || core[0]).t - zero;
+          let j = 0;
+          while (j < after.length && inside(after[j])) j++;
+          if (j < after.length) row.leave = (j ? after[j - 1] : core[core.length - 1]).t - zero;
+        }
+        list.forEach(e => {
+          const s = e.t - zero;
+          curve[Math.floor(secOf(e.t) / 1800)]++;
+          if (!used(e)) return;
+          if (s >= -5 * 3600 && s < 4 * 3600) row.last = s;
+          if (s >= 4 * 3600 && row.first === null) row.first = s;
+        });
+        if (row.arrive !== null) arrive.push(row.arrive);
+        if (row.leave !== null) leave.push(row.leave);
+        if (row.last !== null) lastUse.push(row.last);
+        if (row.first !== null) firstUse.push(row.first);
+        rows.push(row);
+      });
+      const main = sites[g.sites[0].i];
+      const out = { key: g.key, nights: n, of: total, share: n / total, days: g.days, siteIdx: g.sites.map(x => x.i), sites: g.sites, main, place: placeText(main), near: g.near.length,
+        first: g.days[0], last: g.days[n - 1], rows, curve,
+        arrive: arrive.length >= 5 ? { m: mid(arrive), lo: mid(arrive, 0.25), hi: mid(arrive, 0.75), n: arrive.length } : null,
+        leave: leave.length >= 5 ? { m: mid(leave), lo: mid(leave, 0.25), hi: mid(leave, 0.75), n: leave.length } : null,
+        lastUse: lastUse.length >= 5 ? { m: mid(lastUse), n: lastUse.length } : null,
+        firstUse: firstUse.length >= 5 ? { m: mid(firstUse), n: firstUse.length } : null };
+      out.level = total >= 20 && out.share >= 0.5 ? 'สูง' : total >= 10 && out.share >= 0.3 ? 'ปานกลาง' : 'ต่ำ';
+      out.quiet = quiet(curve, n);
+      return out;
+    }
+    // ช่วงเงียบ: ครึ่งชั่วโมงที่ใช้เครื่องน้อยกว่าปกติต่อเนื่องกัน (20:00–12:00) เฉลี่ยจากทุกคืนที่อยู่เบสนี้
+    function quiet(curve, n) {
+      if (n < 5) return null;
+      const slot = i => ((40 + i) % 48);              // i = 0 → 20:00 · 32 ช่อง → 12:00
+      const v = [];
+      for (let i = 0; i < 32; i++) { const s = slot(i); v.push((curve[(s + 47) % 48] + curve[s] * 2 + curve[(s + 1) % 48]) / 4); }
+      const awake = mid(curve.slice(24, 44));            // กลางวันถึงสี่ทุ่ม
+      if (!awake || curve.reduce((a, b) => a + b, 0) / n < 8) return null;
+      let best = null;
+      const cut = awake * 0.7;
+      for (let i = 0; i < 32; i++) {
+        if (v[i] >= cut) continue;
+        let j = i, sum = 0;
+        while (j < 32 && (v[j] < cut || (j + 1 < 32 && v[j] < awake * 0.9 && v[j + 1] < cut))) { sum += cut - Math.min(cut, v[j]); j++; }
+        if (!best || sum > best.sum) best = { from: i, to: j, sum };
+        i = j;
+      }
+      if (!best || best.to - best.from < 6 || best.to - best.from > 24) return null;     // 3–12 ชม.
+      return { from: (best.from * 1800 - 4 * 3600), to: (best.to * 1800 - 4 * 3600) };
+    }
+    // สรุปเวลานอนจากหลักฐานหลายอย่าง: ช่วงเงียบ → ปรับไม่ให้เริ่มก่อนกลับถึง และไม่เกินเวลาออก
+    function sleepTime(b) {
+      if (!b) return null;
+      let from = null, to = null, n = b.nights;
+      const why = [];
+      if (b.quiet) { from = b.quiet.from; to = b.quiet.to; why.push('ช่วงที่ใช้เครื่องน้อยที่สุด'); }
+      else if (b.lastUse && b.firstUse) { from = b.lastUse.m; to = b.firstUse.m; n = Math.min(b.lastUse.n, b.firstUse.n); why.push('โทรครั้งสุดท้ายและครั้งแรกของวัน'); }
+      else if (b.arrive && b.leave) { from = b.arrive.m; to = b.leave.m; n = Math.min(b.arrive.n, b.leave.n); why.push('เวลาอยู่ที่เบส'); }
+      if (from === null) return null;
+      if (b.arrive && b.arrive.m > from && b.arrive.m < to) { from = b.arrive.m; why.push('เวลากลับถึงเบส'); }
+      if (b.leave && b.leave.m < to && b.leave.m > from) { to = b.leave.m; why.push('เวลาออกจากเบส'); }
+      return { from, to, hours: (to - from) / 3600, why, n, rough: !b.quiet || n < 10 };
+    }
+    // เบสกลางวัน: จ.–ศ. 09–17 น.
+    function work(ev, sites, base) {
+      const w = perDay(ev, sites, 9 * 3600, 17 * 3600, day => { const x = new Date(day * DAY * 1000).getUTCDay(); return x > 0 && x < 6; });
+      const r = rank(w, sites);
+      const list = r.groups.slice(0, 5).map(g => ({ key: g.key, days: g.days.length, of: r.days.length, share: g.share, main: sites[g.sites[0].i], place: placeText(sites[g.sites[0].i]), siteIdx: g.sites.map(x => x.i), home: !!base && g.all.some(k => k === base.key) }));
+      return { days: r.days.length, list };
+    }
+    // f = { numbers, kind: ''|'call'|'data', from, to (วัน), hours: [เริ่ม, จบ] ชม. (ข้ามเที่ยงคืนได้), day }
+    function filter(ds, f) {
+      const o = f || {};
+      const hr = o.hours;
+      return ds.ev.filter(e => {
+        if (o.number && e.n !== o.number) return false;
+        if (o.kind === 'call' && e.k === 'data') return false;
+        if (o.kind === 'data' && e.k !== 'data') return false;
+        const d = dayOf(e.t);
+        if (o.from !== undefined && o.from !== null && d < o.from) return false;
+        if (o.to !== undefined && o.to !== null && d > o.to) return false;
+        if (hr) { const h = secOf(e.t) / 3600; if (hr[0] < hr[1] ? h < hr[0] || h >= hr[1] : h < hr[0] && h >= hr[1]) return false; }
+        return true;
+      });
+    }
+    function bySite(ev, sites) {
+      const m = {};
+      ev.forEach(e => {
+        if (e.s < 0) return;
+        const x = m[e.s] || (m[e.s] = { i: e.s, site: sites[e.s], n: 0, call: 0, data: 0, days: new Set(), cells: {}, first: e.t, last: e.t, hours: new Array(24).fill(0) });
+        x.n++;
+        if (e.k === 'data') x.data++; else x.call++;
+        x.days.add(dayOf(e.t));
+        if (e.cell) { const c = e.sys + ' ' + e.area + '-' + e.cell; x.cells[c] = (x.cells[c] || 0) + 1; }
+        x.first = Math.min(x.first, e.t);
+        x.last = Math.max(x.last, e.t);
+        x.hours[Math.floor(secOf(e.t) / 3600)]++;
+      });
+      return Object.values(m).sort((a, b) => b.days.size - a.days.size || b.n - a.n);
+    }
+    function contacts(ev) {
+      const m = {};
+      ev.forEach(e => {
+        if (e.k === 'data' || !e.b) return;
+        const x = m[e.b] || (m[e.b] = { b: e.b, out: 0, in: 0, sms: 0, sec: 0, first: e.t, last: e.t, days: new Set() });
+        if (e.k === 'out') x.out++; else if (e.k === 'in') x.in++; else x.sms++;
+        if (e.k === 'out' || e.k === 'in') x.sec += e.d;
+        x.days.add(dayOf(e.t));
+        x.last = Math.max(x.last, e.t);
+      });
+      return Object.values(m).sort((a, b) => (b.out + b.in) - (a.out + a.in) || b.sms - a.sms);
+    }
+    // เส้นทางของวันเดียว: เสาที่เปลี่ยนไปตามเวลา
+    function path(ev, day) {
+      const out = [];
+      ev.forEach(e => {
+        if (e.s < 0 || dayOf(e.t) !== day) return;
+        const last = out[out.length - 1];
+        if (last && last.s === e.s) { last.to = Math.max(last.to, e.e); last.n++; } else out.push({ s: e.s, from: e.t, to: e.e, n: 1 });
+      });
+      return out;
+    }
+
+    /* ---------- Excel ---------- */
+    const FROM = { pin: 'ปักเอง', site: 'ค้นจากชื่อเสา', tam: 'กลางตำบล', amp: 'กลางอำเภอ', prov: 'กลางจังหวัด' };
+    const secText = s => two(Math.floor(s / 3600)) + ':' + two(Math.floor(s / 60) % 60) + ':' + two(s % 60);
+    function sheet(X, head, rows, types, widths) {
+      const ws = {};
+      const put = (r, c, v, ty) => {
+        if (v === '' || v === null || v === undefined) return;
+        const cell = ty === 'date' ? { t: 'n', v: dayOf(v) + 25569, z: 'dd/mm/yyyy' } : ty === 'time' ? { t: 'n', v: secOf(v) / DAY, z: 'hh:mm:ss' } : ty === 'dur' ? { t: 'n', v: v / DAY, z: '[hh]:mm:ss' }
+          : ty === 'n' ? { t: 'n', v: Number(v) } : { t: 's', v: String(v), z: '@' };      // เลขยาวเก็บเป็นข้อความ: ครบทุกหลัก ไม่กลายเป็น E+14
+        ws[X.utils.encode_cell({ r, c })] = cell;
+      };
+      head.forEach((h, c) => put(0, c, h));
+      rows.forEach((row, i) => row.forEach((v, c) => put(i + 1, c, v, types[c])));
+      ws['!ref'] = X.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(rows.length, 1), c: head.length - 1 } });
+      ws['!cols'] = widths.map(w => ({ wch: w }));
+      ws['!autofilter'] = { ref: X.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(rows.length, 1), c: head.length - 1 } }) };
+      return ws;
+    }
+    // number ว่าง = รวมทุกเบอร์ · coord(site) → [lat, lon, ระดับ] หรือ null
+    function workbook(X, ds, number, coord) {
+      const wb = X.utils.book_new();
+      const ev = number ? ds.ev.filter(e => e.n === number) : ds.ev;
+      const nums = number ? [number] : numbers(ds);
+      const S = i => ds.sites[i] || { name: '', loc: '', prov: '', amp: '', tam: '', region: '' };
+      const at = i => (coord && i >= 0 ? coord(ds.sites[i]) : null);
+      const add = (name, ws) => X.utils.book_append_sheet(wb, ws, name);
+      const sum = [];
+      nums.forEach(n => {
+        const own = ds.ev.filter(e => e.n === n);
+        const sl = sleep(own, ds.sites);
+        const b = sl.base, tm = sleepTime(b);
+        const wk = work(own, ds.sites, b).list.find(x => !x.home);
+        const p = b && at(b.siteIdx[0]);
+        const who = ds.profiles.filter(x => x.no === n).sort((x, y) => (y.at || 0) - (x.at || 0))[0];
+        sum.push([n, who ? who.name : '', own.length ? own[0].t : '', own.length ? own[own.length - 1].t : '', own.filter(e => e.k !== 'data').length, own.filter(e => e.k === 'data').length,
+          b ? b.place : '', b ? b.main.name : '', b ? b.nights : '', b ? sl.nights : '', b ? b.level : '', tm ? hm(tm.from) + ' - ' + hm(tm.to) : '', b && b.arrive ? hm(b.arrive.m) : '', b && b.leave ? hm(b.leave.m) : '',
+          p ? p[0] : '', p ? p[1] : '', p ? FROM[p[2]] : '', wk ? wk.place : '', sl.moved ? sl.moved.base.place + ' (' + sl.moved.nights + ' จาก ' + sl.moved.of + ' คืน)' : '']);
+      });
+      add('สรุป', sheet(X, ['เบอร์โทรศัพท์', 'ผู้จดทะเบียนล่าสุด', 'วันแรก', 'วันสุดท้าย', 'โทร/SMS (รายการ)', 'อินเทอร์เน็ต (รายการ)', 'เบสนอน (พื้นที่)', 'เบสนอน (เสา)', 'จำนวนคืนที่พบ', 'จากทั้งหมด (คืน)', 'ความมั่นใจ', 'ช่วงที่น่าจะนอน', 'กลับถึงเบสราว', 'ออกจากเบสราว', 'ละติจูด', 'ลองจิจูด', 'ที่มาพิกัด', 'เบสกลางวัน (จ.-ศ.)', 'ที่นอน 30 วันล่าสุด (ถ้าต่างจากเดิม)'], sum,
+        ['', '', 'date', 'date', 'n', 'n', '', '', 'n', 'n', '', '', '', '', 'n', 'n', '', '', ''], [14, 26, 12, 12, 14, 16, 36, 30, 12, 12, 11, 16, 13, 13, 11, 11, 14, 36, 40]));
+      const cols = [['วันที่', 'date', 12], ['เวลา', 'time', 10], ['วันที่สิ้นสุด', 'date', 12], ['เวลาสิ้นสุด', 'time', 10], ['เบอร์โทรศัพท์', '', 14], ['เบอร์ปลายทาง', '', 16], ['ประเภท', '', 13], ['รหัสประเภท', '', 10], ['ระยะเวลา (วินาที)', 'n', 12], ['ระยะเวลา', 'dur', 11],
+        ['IMSI', '', 18], ['IMEI', '', 19], ['ระบบ', '', 10], ['LAC/TAC', '', 10], ['CI/ECI', '', 12], ['ชื่อเสา (SITE)', '', 30], ['LOCATION', '', 30], ['ตำบล/แขวง', '', 16], ['อำเภอ/เขต', '', 16], ['จังหวัด', '', 16], ['ภาค', '', 7], ['ละติจูด', 'n', 11], ['ลองจิจูด', 'n', 11], ['PLMN', '', 8]];
+      const line = e => { const s = S(e.s), p = at(e.s); return [e.t, e.t, e.e, e.e, e.n, e.b, KIND[e.k], e.type, e.d, e.d, e.imsi, e.imei, e.sys, e.area, e.cell, s.name, s.loc, s.tam, s.amp, s.prov, s.region, p ? p[0] : '', p ? p[1] : '', e.plmn]; };
+      const list = (name, rows) => add(name, sheet(X, cols.map(c => c[0]), rows.map(line), cols.map(c => c[1]), cols.map(c => c[2])));
+      const call = ev.filter(e => e.k !== 'data'), data = ev.filter(e => e.k === 'data');
+      if (call.length) list('การโทร', call);
+      if (data.length) list('อินเทอร์เน็ต', data);
+      const nights = [];
+      nums.forEach(n => {
+        const sl = sleep(ds.ev.filter(e => e.n === n), ds.sites);
+        (sl.groups || []).forEach((g, gi) => {
+          const b = sl.bases[gi] || baseTimes(ds.ev.filter(e => e.n === n), ds.sites, g, sl.nights);
+          b.rows.forEach(r => nights.push([n, r.day * DAY, gi ? 'ที่อื่น ' + gi : 'เบสนอน', b.place, S(r.site).name, r.arrive === null ? '' : hm(r.arrive), r.last === null ? '' : hm(r.last), r.first === null ? '' : hm(r.first), r.leave === null ? '' : hm(r.leave)]));
+        });
+      });
+      nights.sort((a, b) => (a[0] === b[0] ? a[1] - b[1] : a[0] < b[0] ? -1 : 1));
+      add('เบสนอนรายคืน', sheet(X, ['เบอร์โทรศัพท์', 'เช้าวันที่', 'จุด', 'พื้นที่', 'เสา', 'กลับถึงราว', 'โทรครั้งสุดท้าย', 'โทรครั้งแรก', 'ออกราว'], nights, ['', 'date', '', '', '', '', '', '', ''], [14, 12, 11, 36, 30, 12, 14, 12, 10]));
+      add('เสาโทรศัพท์', sheet(X, ['ชื่อเสา (SITE)', 'LOCATION', 'ตำบล/แขวง', 'อำเภอ/เขต', 'จังหวัด', 'จำนวนวัน', 'จำนวนรายการ', 'พบครั้งแรก', 'พบครั้งสุดท้าย', 'รหัสเสา', 'ละติจูด', 'ลองจิจูด', 'ที่มาพิกัด'],
+        bySite(ev, ds.sites).map(x => { const p = at(x.i); return [x.site.name, x.site.loc, x.site.tam, x.site.amp, x.site.prov, x.days.size, x.n, x.first, x.last, Object.keys(x.cells).slice(0, 30).join(', '), p ? p[0] : '', p ? p[1] : '', p ? FROM[p[2]] : '']; }),
+        ['', '', '', '', '', 'n', 'n', 'date', 'date', '', 'n', 'n', ''], [30, 30, 16, 16, 16, 10, 12, 12, 13, 44, 11, 11, 14]));
+      const talk = contacts(ev);
+      if (talk.length) add('คู่สนทนา', sheet(X, ['เบอร์ปลายทาง', 'โทรออก', 'สายเข้า', 'SMS', 'เวลาคุยรวม', 'จำนวนวัน', 'ครั้งแรก', 'ครั้งสุดท้าย'], talk.map(x => [x.b, x.out, x.in, x.sms, x.sec, x.days.size, x.first, x.last]), ['', 'n', 'n', 'n', 'dur', 'n', 'date', 'date'], [18, 9, 9, 9, 12, 10, 12, 12]));
+      const pro = ds.profiles.filter(p => !number || p.no === number);
+      if (pro.length) add('ผู้จดทะเบียน', sheet(X, ['เบอร์โทรศัพท์', 'ชื่อผู้จดทะเบียน', 'เลขประจำตัวประชาชน', 'ประเภท', 'วันที่จดทะเบียน', 'เวลา', 'สถานะ', 'หมายเหตุ'], pro.map(p => [p.no, p.name, p.bad ? '' : p.idCard, p.charge, p.at, p.at, p.state, p.bad ? 'เลขในไฟล์ไม่ครบหลัก (ไฟล์เคยถูกบันทึกด้วย Excel) ให้ดูจากไฟล์ต้นฉบับ' : '']), ['', '', '', '', 'date', 'time', '', ''], [14, 28, 19, 12, 14, 10, 20, 40]));
+      return wb;
+    }
+
+    return { KIND, DAY, decode, table, phone, digits, time, create, add, numbers, subset, pack, unpack, dayOf, secOf, iso, dmy, hms, hm, secText, sleep, sleepTime, work, filter, bySite, contacts, path, placeText, workbook };
+  })();
+</script>

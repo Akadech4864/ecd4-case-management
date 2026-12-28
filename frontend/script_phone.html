@@ -1,0 +1,540 @@
+<script>
+  /* ================= รอบ 93: คดี › วิเคราะห์โทรศัพท์ =================
+     หน้ากลาง: โยน zip/CSV ทุกเบอร์ → จัดระเบียบ (phoneengine) → ดูเบสนอน/แผนที่ → แยกเบอร์เก็บเข้าแต่ละคดี
+     - ไฟล์อ่านในเครื่องผู้ใช้ ส่งขึ้นระบบเมื่อกดบันทึกเท่านั้น (ยกเว้นชื่อเสา ใช้หาพิกัด)
+     - รหัส zip ไม่อยู่ในโค้ด: ผู้ดูแลตั้งไว้ในระบบ หรือพิมพ์ตอนเปิด */
+  const Tel = { seq: 0, home: null, error: '', q: '', ds: null, name: '', files: [], saved: {}, num: '', tab: 'sleep', f: { kind: '', from: null, to: null, hr: '' }, day: null, pts: null, geo: '', limit: 100, map: null, cache: null };
+  const TEL_ZIP = { src: 'https://cdn.jsdelivr.net/npm/@zip.js/zip.js@2.7.57/dist/zip-full.min.js', sri: 'sha384-5lhPIyBaZaWVjNfaWwoygPj62A4lnwGSMuH2rR06C6vXyoB9vzB33Z1Exe3+OulH' };
+  const TEL_HR = [['', 'ทั้งวัน'], ['0-5', 'ดึก 00–05'], ['5-9', 'เช้า 05–09'], ['9-17', 'กลางวัน 09–17'], ['17-24', 'เย็น–ค่ำ 17–24']];
+  const TEL_LV = { pin: 'ปักเอง', site: 'ค้นจากชื่อเสา', tam: 'กลางตำบล', amp: 'กลางอำเภอ', prov: 'กลางจังหวัด' };
+  const telN = n => Number(n || 0).toLocaleString('th-TH');
+  const telDay = d => { const x = new Date(d * PhoneEngine.DAY * 1000); return x.getUTCDate() + ' ' + ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'][x.getUTCMonth()] + ' ' + (x.getUTCFullYear() + 543); };
+  const telKey = s => [s.name, s.prov, s.amp, s.tam].join('|');
+  const telPt = s => (Tel.pts && s ? Tel.pts[telKey(s)] || null : null);
+  const telCell = e => (e.cell ? e.area + '-' + e.cell : '');
+
+  /* ---------- โหลด ---------- */
+  async function loadPhonePage() {
+    telDraw();
+    const seq = ++Tel.seq;
+    let res = null, why = '';
+    try { res = await callApi('apiPhoneHome'); } catch (e) { why = (e && e.message) || String(e); }
+    if (seq !== Tel.seq) return;
+    if (res && res.success) { Tel.home = res; Tel.error = ''; } else Tel.error = (res && res.message) || why || 'โหลดไม่สำเร็จ';
+    if (!Tel.ds) telDraw();
+  }
+  function telZipLib() {
+    if (window.zip) return Promise.resolve(window.zip);
+    return new Promise((ok, no) => {
+      const s = document.createElement('script');
+      s.src = TEL_ZIP.src; s.integrity = TEL_ZIP.sri; s.crossOrigin = 'anonymous';
+      s.onload = () => ok(window.zip);
+      s.onerror = () => no(new Error('โหลดตัวเปิดไฟล์ zip ไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วลองใหม่'));
+      document.head.append(s);
+    });
+  }
+  const telBad = e => /password|encrypted|signature/i.test(String((e && e.message) || e));
+  // → [{ name, bytes }] · รหัส: ที่ระบบเก็บไว้ → ถามผู้ใช้
+  async function telUnzip(name, bytes, pass, depth) {
+    const zip = await telZipLib();
+    const out = [];
+    const reader = new zip.ZipReader(new zip.Uint8ArrayReader(bytes), { useWebWorkers: false });
+    const list = (await reader.getEntries()).filter(e => !e.directory && !/(^|\/)(__MACOSX|\.)/.test(e.filename) && /\.(csv|txt|zip)$/i.test(e.filename));
+    for (const e of list) {
+      let data = null;
+      while (!data) {
+        try { data = await e.getData(new zip.Uint8ArrayWriter(), { password: pass.value || undefined, checkSignature: true, useWebWorkers: false }); }
+        catch (error) {
+          if (!telBad(error)) throw error;
+          if (!pass.tried) { pass.tried = true; const r = await callApi('apiPhoneZipPass').catch(() => null); if (r && r.success && r.pass) { pass.value = r.pass; continue; } }
+          pass.value = await telAskPass(name, pass.asked);
+          pass.asked = true;
+          if (!pass.value) { await reader.close(); throw new Error('ยังไม่ได้ใส่รหัสของ ' + name); }
+        }
+      }
+      if (/\.zip$/i.test(e.filename)) { if (!depth) out.push(...await telUnzip(e.filename, data, pass, 1)); } else out.push({ name: e.filename.split('/').pop(), bytes: data });
+    }
+    await reader.close();
+    return out;
+  }
+  async function telAskPass(name, again) {
+    showLoader(false);
+    const r = await Swal.fire({ title: again ? 'รหัสไม่ถูกต้อง' : 'ไฟล์นี้มีรหัส', text: name, input: 'password', inputAttributes: { autocomplete: 'off', 'aria-label': 'รหัสไฟล์ zip' }, showCancelButton: true, confirmButtonText: 'เปิดไฟล์', cancelButtonText: 'ยกเลิก' });
+    showLoader(true);
+    return r.isConfirmed ? String(r.value || '') : '';
+  }
+
+  async function telAdd(list) {
+    const files = Array.from(list || []).filter(f => /\.(zip|csv|txt)$/i.test(f.name));
+    if (!files.length) return hrWarn('ใช้ไฟล์ zip หรือ CSV');
+    const seq = ++Tel.seq;
+    const ds = Tel.ds && !Tel.setId ? Tel.ds : PhoneEngine.create();
+    const fresh = ds !== Tel.ds;
+    const keep = fresh ? [] : Tel.files.slice();
+    const pass = { value: '', tried: false, asked: false };
+    const problems = [];
+    const before = ds.ev.length;
+    showLoader(true);
+    for (const f of files) {
+      try {
+        const bytes = new Uint8Array(await telBytes(f));
+        if (keep.some(k => k.name === f.name && k.bytes.length === bytes.length)) { problems.push(f.name + ': เพิ่มไปแล้ว'); continue; }
+        const parts = /\.zip$/i.test(f.name) ? await telUnzip(f.name, bytes, pass, 0) : [{ name: f.name, bytes }];
+        if (!parts.length) problems.push(f.name + ': ไม่พบไฟล์ CSV ข้างใน');
+        const nums = new Set();
+        parts.forEach(p => {
+          const info = PhoneEngine.add(ds, p.name, p.bytes);
+          (info.numbers || []).forEach(n => nums.add(n));
+          if (info.kind === 'unknown') problems.push(p.name + ': ไม่รู้จักหัวตาราง');
+        });
+        keep.push({ name: f.name, bytes, numbers: Array.from(nums) });
+      } catch (e) { problems.push(f.name + ': ' + ((e && e.message) || e)); }
+    }
+    showLoader(false);
+    if (seq !== Tel.seq) return;
+    if (!ds.ev.length) { await Swal.fire({ icon: 'warning', title: 'ไม่พบข้อมูลการใช้โทรศัพท์', html: problems.map(escapeHtml).join('<br>') }); return; }
+    telStart(ds, { files: keep, name: fresh ? '' : Tel.name, saved: fresh ? {} : Tel.saved });
+    if (problems.length) Swal.fire({ icon: 'warning', title: 'บางไฟล์อ่านไม่ได้', html: problems.map(escapeHtml).join('<br>') });
+    else telToast('อ่านแล้ว ' + telN(ds.ev.length - (fresh ? 0 : before)) + ' รายการ');
+  }
+  const telToast = t => Swal.fire({ toast: true, position: 'top', icon: 'success', timer: 2200, showConfirmButton: false, title: t });
+  const telBytes = f => (f.arrayBuffer ? f.arrayBuffer() : new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(new Error('อ่านไฟล์ไม่ได้')); r.readAsArrayBuffer(f); }));
+
+  function telStart(ds, o) {
+    Object.assign(Tel, { ds, files: o.files || [], name: o.name || '', saved: o.saved || {}, setId: o.setId || '', num: '', f: { kind: '', from: null, to: null, hr: '' }, day: null, pts: {}, geo: '', limit: 100, cache: null });
+    Tel.num = PhoneEngine.numbers(ds)[0];
+    telDraw();
+    telGeo(ds);
+  }
+  async function telOpenSet(x) {
+    showLoader(true);
+    const seq = ++Tel.seq;
+    let res = null;
+    try { res = await callApi('apiPhoneOpen', x.id); } catch (e) { showError(e); return; }
+    showLoader(false);
+    if (seq !== Tel.seq) return;
+    if (!res || !res.success) return showApiError(res, 'เปิดไม่สำเร็จ');
+    try {
+      const bytes = Uint8Array.from(atob(res.base64), c => c.charCodeAt(0));
+      telStart(PhoneEngine.unpack(JSON.parse(new TextDecoder().decode(bytes))), { name: res.name, setId: res.id });
+    } catch (e) { showError(e); }
+  }
+  async function telClose() {
+    if (!Tel.setId && PhoneEngine.numbers(Tel.ds).some(n => !Tel.saved[n])) {
+      const r = await Swal.fire({ icon: 'question', title: 'ออกโดยไม่บันทึก?', text: 'ยังมีเบอร์ที่ไม่ได้เก็บเข้าคดี', showCancelButton: true, confirmButtonText: 'ออก', cancelButtonText: 'อยู่ต่อ' });
+      if (!r.isConfirmed) return;
+    }
+    ++Tel.seq;
+    Object.assign(Tel, { ds: null, files: [], pts: null, cache: null, setId: '', saved: {} });
+    loadPhonePage();
+  }
+
+  /* ---------- พิกัดเสา ---------- */
+  async function telGeo(ds) {
+    const sites = ds.sites.map(s => ({ name: s.name, prov: s.prov, amp: s.amp, tam: s.tam }));
+    const pull = async () => {
+      const r = await callApi('apiPhoneSites', sites);
+      if (Tel.ds !== ds) return null;
+      if (!r || !r.success) throw new Error((r && r.message) || 'หาพิกัดไม่สำเร็จ');
+      r.pts.forEach((p, i) => { if (p) Tel.pts[telKey(sites[i])] = p; });
+      return r;
+    };
+    try {
+      const r = await pull();
+      if (!r) return;
+      telDraw();
+      // เสาที่ใช้บ่อยก่อน ไม่เกิน 125 จุดต่อครั้ง · ที่เหลือใช้กลางตำบล
+      const days = {};
+      PhoneEngine.bySite(ds.ev, ds.sites).forEach(x => { days[x.i] = x.days.size; });
+      const todo = r.todo.slice().sort((a, b) => (days[b] || 0) - (days[a] || 0)).slice(0, 125);
+      for (let i = 0; i < todo.length; i += 25) {
+        Tel.geo = 'กำลังหาพิกัดเสา ' + i + '/' + todo.length;
+        telGeoText();
+        const g = await callApi('apiPhoneGeocode', todo.slice(i, i + 25).map(k => sites[k]));
+        if (Tel.ds !== ds) return;
+        if (!g || !g.success || g.stopped) { Tel.geo = 'พิกัดบางเสาใช้กลางตำบล' + (g && g.stopped ? ' (' + g.stopped + ')' : ''); break; }
+        Tel.geo = '';
+      }
+      if (todo.length && await pull()) telDraw();
+    } catch (e) { if (Tel.ds === ds) { Tel.geo = 'หาพิกัดเสาไม่สำเร็จ: ' + ((e && e.message) || e); telGeoText(); } }
+  }
+  function telGeoText() { const n = document.getElementById('telGeo'); if (n) n.textContent = Tel.geo; }
+
+  /* ---------- วาด ---------- */
+  function telDraw() {
+    const page = document.getElementById('phonePage');
+    if (!page) return;
+    if (Tel.map) { Tel.map.remove(); Tel.map = null; }
+    const wrap = nsEl('div', 'pp-page hr-page tel');
+    if (Tel.ds) telWork(wrap); else telHome(wrap);
+    nsSwap(page, [wrap]);
+    if (Tel.ds) telMaps();
+  }
+  function telHome(wrap) {
+    const d = Tel.home;
+    const h = nsEl('div', 'ns-ph');
+    h.append(nsEl('h1', '', 'วิเคราะห์โทรศัพท์'), nsEl('span', 'ns-grow'));
+    if (d && d.isAdmin) h.append(hbBtn(d.hasPass ? 'เปลี่ยนรหัสไฟล์ zip' : 'ตั้งรหัสไฟล์ zip', 'key', telSetPass));
+    wrap.append(h, telDrop('วางไฟล์ zip หรือ CSV ที่นี่', 'หลายไฟล์ หลายเบอร์พร้อมกันได้ ระบบจัดระเบียบและตัดรายการซ้ำให้'));
+    if (Tel.error) return wrap.append(hrEmpty('เปิดไม่ได้', Tel.error, 'alert'), hbBtn('ลองใหม่', 'refresh', loadPhonePage));
+    if (!d) return wrap.append(nsEl('p', 'ns-empty', 'กำลังโหลด…'));
+    if (!d.sets.length) return;
+    const find = Object.assign(nsEl('input', 'form-control'), { type: 'search', placeholder: 'ค้นเบอร์ ชื่อชุด หรือคดี', value: Tel.q });
+    find.setAttribute('aria-label', 'ค้นชุดข้อมูล');
+    const list = nsEl('div', 'bk-grid');
+    const draw = () => {
+      const q = Tel.q.trim().toLowerCase(), qn = q.replace(/[\s-]/g, '');
+      const hit = d.sets.filter(x => !q || (x.name + ' ' + x.caseName).toLowerCase().indexOf(q) !== -1 || (qn && x.numbers.some(n => n.indexOf(qn) !== -1)));
+      list.replaceChildren(...(hit.length ? hit.map(telSetCard) : [nsEl('p', 'ns-empty', 'ไม่พบ')]));
+    };
+    find.addEventListener('input', () => { Tel.q = find.value; draw(); });
+    draw();
+    wrap.append(nsEl('h2', 'hr-h', 'ที่บันทึกไว้'), find, list);
+  }
+  function telSetCard(x) {
+    const c = nsEl('section', 'ns-card bk-card');
+    const t = nsEl('div', 'bk-h');
+    const g = nsEl('span', 'ns-g');
+    g.append(nsEl('b', '', x.name), nsEl('small', '', x.caseName));
+    t.append(nsIcon('phone'), g);
+    c.append(t, nsEl('p', 'bk-m', x.numbers.slice(0, 4).join(' · ') + (x.numbers.length > 4 ? ' และอีก ' + (x.numbers.length - 4) : '')),
+      nsEl('p', 'bk-m', telDay(Date.parse(x.from) / 864e5) + ' – ' + telDay(Date.parse(x.to) / 864e5) + ' · ' + telN(x.rows) + ' รายการ'));
+    const f = nsEl('div', 'hr-acts');
+    f.append(hbBtn('เปิด', '', () => telOpenSet(x)));
+    if (/^https:\/\/drive\.google\.com\//.test(x.folder)) { const a = nsEl('a', 'ns-btn sec sm', 'โฟลเดอร์'); a.href = x.folder; a.target = '_blank'; a.rel = 'noopener noreferrer'; f.append(a); }
+    if (x.canDelete) { const b = hbBtn('', 'trash', () => telRemove(x)); b.setAttribute('aria-label', 'เอา ' + x.name + ' ออก'); f.append(nsEl('span', 'ns-grow'), b); }
+    c.append(f);
+    return c;
+  }
+  async function telRemove(x) {
+    const r = await Swal.fire({ icon: 'question', title: 'เอาออกจากรายการ?', text: x.name + ' (ไฟล์ใน Drive ยังอยู่)', showCancelButton: true, confirmButtonText: 'เอาออก', cancelButtonText: 'ยกเลิก' });
+    if (r.isConfirmed && await ppCall('apiPhoneRemove', [x.id])) loadPhonePage();
+  }
+  function telSetPass() {
+    const p = ppField('รหัสไฟล์ zip', '', { type: 'password', autocomplete: 'new-password', maxlength: 100 });
+    const save = async v => { if (!await ppCall('apiPhoneSetZipPass', [v])) return; sh.close(); loadPhonePage(); };
+    const sh = hrSheet('รหัสไฟล์ zip', [p, nsEl('p', 'pp-hint', 'เก็บในระบบครั้งเดียว ทุกคนที่เข้าสู่ระบบเปิดไฟล์ได้โดยไม่ต้องพิมพ์รหัส')], [Tel.home.hasPass ? hrSide('ลบรหัส', () => save('')) : null, hrMain('บันทึก', () => (p.input.value.trim() ? save(p.input.value.trim()) : hrWarn('ใส่รหัส')))]);
+  }
+  function telDrop(title, note) {
+    const box = nsEl('label', 'tel-drop');
+    const inp = Object.assign(nsEl('input'), { type: 'file', multiple: true, accept: '.zip,.csv,.txt' });
+    inp.addEventListener('change', () => { const l = Array.from(inp.files); inp.value = ''; telAdd(l); });
+    ['dragenter', 'dragover'].forEach(k => box.addEventListener(k, e => { e.preventDefault(); box.dataset.over = '1'; }));
+    box.addEventListener('dragleave', () => { delete box.dataset.over; });
+    box.addEventListener('drop', e => { e.preventDefault(); delete box.dataset.over; telAdd((e.dataTransfer && e.dataTransfer.files) || []); });
+    box.append(inp, nsIcon('upload', 'lg'), nsEl('b', '', title), nsEl('small', '', note), nsEl('span', 'ns-btn yl', 'เลือกไฟล์'));
+    return box;
+  }
+
+  // ผลวิเคราะห์ของเบอร์ที่เลือก (คิดครั้งเดียวต่อเบอร์)
+  function telA() {
+    if (Tel.cache && Tel.cache.num === Tel.num && Tel.cache.ds === Tel.ds && Tel.cache.n === Tel.ds.ev.length) return Tel.cache;
+    const ev = Tel.ds.ev.filter(e => e.n === Tel.num);
+    const sleep = PhoneEngine.sleep(ev, Tel.ds.sites);
+    Tel.cache = { num: Tel.num, ds: Tel.ds, n: Tel.ds.ev.length, ev, sleep, time: PhoneEngine.sleepTime(sleep.now), work: PhoneEngine.work(ev, Tel.ds.sites, sleep.base), who: Tel.ds.profiles.filter(p => p.no === Tel.num).sort((a, b) => (b.at || 0) - (a.at || 0)) };
+    return Tel.cache;
+  }
+  function telWork(wrap) {
+    const a = telA(), nums = PhoneEngine.numbers(Tel.ds);
+    const h = nsEl('div', 'ns-ph');
+    const back = hbBtn('', 'back', telClose); back.setAttribute('aria-label', 'กลับไปรายการ');
+    h.append(back, nsEl('h1', '', Tel.name || 'ชุดใหม่'), nsEl('span', 'ns-grow'));
+    if (!Tel.setId) h.append(hbBtn('เพิ่มไฟล์', 'plus', () => { const i = Object.assign(document.createElement('input'), { type: 'file', multiple: true, accept: '.zip,.csv,.txt' }); i.addEventListener('change', () => telAdd(i.files)); i.click(); }));
+    h.append(hbBtn('Excel', 'table', telExcel));
+    if (!Tel.setId) h.append(hbBtn('เก็บเข้าคดี', 'folder', telSave, 'yl'));
+    wrap.append(h);
+    if (nums.length > 1) wrap.append(hrChips(nums.map(n => [n, n + (Tel.saved[n] ? ' ✓' : '')]), Tel.num, k => { Tel.num = k; Tel.limit = 100; Tel.day = null; telDraw(); }));
+    const sub = nsEl('p', 'bk-m');
+    const dates = a.ev.length ? telDay(PhoneEngine.dayOf(a.ev[0].t)) + ' – ' + telDay(PhoneEngine.dayOf(a.ev[a.ev.length - 1].t)) : '';
+    sub.textContent = [Tel.num, a.who[0] && a.who[0].name, dates, telN(a.ev.length) + ' รายการ', Tel.ds.dup ? 'ตัดซ้ำทั้งชุด ' + telN(Tel.ds.dup) : ''].filter(Boolean).join(' · ');
+    const geo = nsEl('small', 'bk-m', Tel.geo); geo.id = 'telGeo'; geo.setAttribute('role', 'status');
+    wrap.append(sub, hrSeg([['sleep', 'เบสนอน'], ['map', 'แผนที่'], ['talk', 'คู่สนทนา'], ['rows', 'รายการ']], Tel.tab, k => { Tel.tab = k; telDraw(); }, 'มุมมอง'), geo);
+    if (Tel.ds.badId || Tel.ds.badTime) wrap.append(nsEl('p', 'pp-hint', [Tel.ds.badId ? 'IMSI/IMEI ไม่ครบหลัก ' + telN(Tel.ds.badId) + ' รายการ (ไฟล์เคยถูกบันทึกด้วย Excel ใช้ไฟล์ต้นฉบับจะครบ)' : '', Tel.ds.badTime ? 'อ่านเวลาไม่ได้ ' + telN(Tel.ds.badTime) + ' บรรทัด' : ''].filter(Boolean).join(' · ')));
+    ({ sleep: telSleep, map: telMapTab, talk: telTalk, rows: telRows })[Tel.tab](wrap, a);
+  }
+
+  /* ---------- เบสนอน ---------- */
+  function telSleep(wrap, a) {
+    const s = a.sleep, b = s.now, t = a.time;
+    if (!b) return wrap.append(hrEmpty('ยังบอกเบสนอนไม่ได้', 'เบอร์นี้ไม่มีการใช้งานช่วง 00:00–05:00 ที่มีชื่อเสา', 'moon'));
+    const c = nsEl('section', 'ns-card tel-hero');
+    const L = nsEl('div', 'tel-l');
+    L.append(nsEl('small', '', s.moved ? 'ที่นอนช่วงหลัง (30 วันล่าสุด)' : 'น่าจะนอนแถว'), nsEl('b', 'tel-big', b.place), nsEl('span', '', 'เสา ' + b.main.name + (b.siteIdx.length > 1 ? ' และเสาใกล้กันอีก ' + (b.siteIdx.length - 1) : '')));
+    const R = nsEl('div', 'tel-r');
+    R.append(nsEl('small', '', 'นอนราว'), nsEl('b', 'tel-big', t ? PhoneEngine.hm(t.from) + ' – ' + PhoneEngine.hm(t.to) : 'ข้อมูลไม่พอ'), nsEl('span', '', t ? 'ประมาณ ' + (Math.round(t.hours * 2) / 2) + ' ชม. · ดูจาก' + t.why.join(' + ') + ' (' + t.n + ' คืน)' + (t.rough ? ' · ประมาณคร่าว ๆ' : '') : 'ต้องมีอย่างน้อย 5 คืนที่ใช้เครื่องก่อนและหลังนอน'));
+    c.append(L, R);
+    const facts = nsEl('div', 'tel-facts');
+    const fact = (k, v, n) => { const f = nsEl('div'); f.append(nsEl('small', '', k), nsEl('b', '', v)); if (n) f.append(nsEl('small', '', n)); facts.append(f); };
+    fact('พบที่เดิม', b.nights + ' จาก ' + b.of + ' คืน', Math.round(b.share * 100) + '%');
+    fact('ความมั่นใจ', b.level, b.level === 'ต่ำ' ? 'จำนวนคืนน้อยหรือหลายที่' : 'ดูจากจำนวนคืนที่ซ้ำ');
+    if (b.arrive) fact('กลับถึงราว', PhoneEngine.hm(b.arrive.m), 'ส่วนใหญ่ ' + PhoneEngine.hm(b.arrive.lo) + '–' + PhoneEngine.hm(b.arrive.hi));
+    if (b.leave) fact('ออกราว', PhoneEngine.hm(b.leave.m), 'ส่วนใหญ่ ' + PhoneEngine.hm(b.leave.lo) + '–' + PhoneEngine.hm(b.leave.hi));
+    c.append(facts);
+    wrap.append(c);
+    if (s.moved) wrap.append(nsEl('p', 'bk-new', 'อาจย้ายที่นอน: 30 วันล่าสุดพบที่นี่ ' + s.moved.nights + ' จาก ' + s.moved.of + ' คืน ก่อนหน้านี้นอนที่ ' + s.base.place + ' (' + s.base.nights + ' คืน)'));
+    const m = nsEl('div', 'tel-map'); m.id = 'telMap';
+    wrap.append(m, nsEl('p', 'pp-hint', 'เป็นบริเวณที่เสาส่งสัญญาณถึง ไม่ใช่เลขที่บ้าน ใช้เป็นจุดตั้งต้นลงพื้นที่'));
+    wrap.append(telNights(a));
+    const others = s.bases.filter(x => x !== b && x.nights >= 2);
+    if (others.length) wrap.append(nsEl('h2', 'hr-h', 'ที่อื่นที่เคยนอน'), telList(others.map(x => [x.place, x.nights + ' คืน · ล่าสุด ' + telDay(x.last), x.siteIdx[0]])));
+    const w = a.work.list.filter(x => x.days >= 3).slice(0, 3);
+    if (w.length) wrap.append(nsEl('h2', 'hr-h', 'กลางวัน จ.–ศ. 09–17 น.'), telList(w.map(x => [x.place + (x.home ? ' (ที่เดียวกับเบสนอน)' : ''), x.days + ' จาก ' + x.of + ' วัน', x.siteIdx[0]])));
+  }
+  function telList(rows) {
+    const c = nsEl('section', 'ns-card hr-list');
+    rows.forEach(([t, n, i]) => {
+      const r = nsBtn('ns-li', () => telGo(i));
+      const g = nsEl('span', 'ns-g');
+      g.append(nsEl('b', '', t), nsEl('small', '', n));
+      r.append(nsIcon('pin', 'sm'), g, nsIcon('chevr', 'sm'));
+      c.append(r);
+    });
+    return c;
+  }
+  function telGo(i) { Tel.tab = 'map'; Tel.focus = i; telDraw(); }
+  // แถบรายคืน: 1 แถว = 1 คืน (18:00 → 12:00) ช่องละ 15 นาที
+  function telNights(a) {
+    const b = a.sleep.now;
+    const own = new Set(b.siteIdx);
+    const first = a.sleep.first, last = a.sleep.last;
+    const slots = {};
+    a.ev.forEach(e => {
+      if (e.s < 0) return;
+      const day = PhoneEngine.dayOf(e.t + 6 * 3600), k = Math.floor((e.t - (day * PhoneEngine.DAY - 6 * 3600)) / 900);
+      if (day < first || day > last || k >= 72) return;
+      const r = slots[day] = slots[day] || {};
+      if (own.has(e.s)) r[k] = 1; else if (!r[k]) r[k] = 2;
+    });
+    const days = [];
+    for (let d = last; d >= first; d--) days.push(d);
+    const rh = days.length > 45 ? 7 : 11, W = 720, X = 74, H = days.length * rh, x = k => X + k * (W - X) / 72;
+    const NS = 'http://www.w3.org/2000/svg';
+    const S = (tag, at, text) => { const n = document.createElementNS(NS, tag); Object.keys(at).forEach(k => n.setAttribute(k, at[k])); if (text) n.textContent = text; return n; };
+    const svg = S('svg', { viewBox: '0 0 ' + W + ' ' + (H + 22), class: 'tel-nights', role: 'img', 'aria-label': 'การใช้เครื่องรายคืน 18:00 ถึง 12:00' });
+    if (a.time) svg.append(S('rect', { x: x((a.time.from + 6 * 3600) / 900), y: 0, width: Math.max(0, (a.time.to - a.time.from) / 900 * (W - X) / 72), height: H, class: 'zz' }));
+    [0, 12, 24, 36, 48, 60, 72].forEach(k => svg.append(S('line', { x1: x(k), x2: x(k), y1: 0, y2: H, class: 'gr' }), S('text', { x: x(k), y: H + 15, 'text-anchor': k === 72 ? 'end' : 'middle' }, String((18 + k / 4) % 24).padStart(2, '0') + ':00')));
+    days.forEach((d, i) => {
+      const r = slots[d] || {};
+      const g = S('g', {});
+      g.append(S('title', {}, 'คืนก่อนเช้า ' + telDay(d)), S('rect', { x: 0, y: i * rh, width: W, height: rh, fill: 'transparent' }));
+      if (i % (rh === 7 ? 7 : 4) === 0) g.append(S('text', { x: 0, y: i * rh + 9 }, telDay(d).replace(/ \d{4}$/, '')));
+      for (let k = 0; k < 72; k++) { if (!r[k]) continue; let j = k; while (j + 1 < 72 && r[j + 1] === r[k]) j++; g.append(S('rect', { x: x(k), y: i * rh + 1, width: (j - k + 1) * (W - X) / 72 - 0.5, height: rh - 2, rx: 1.5, class: r[k] === 1 ? 'in' : 'out' })); k = j; }
+      svg.append(g);
+    });
+    const c = nsEl('section', 'ns-card tel-nc');
+    const lg = nsEl('div', 'tel-lg');
+    [['in', 'ใช้เครื่องที่เบสนอน'], ['out', 'ใช้เครื่องที่อื่น']].concat(a.time ? [['zz', 'ช่วงที่น่าจะนอน']] : []).forEach(([k, t]) => { const s = nsEl('span'); s.append(nsEl('i', k), t); lg.append(s); });
+    c.append(nsEl('b', '', 'ทุกคืน'), lg, svg);
+    return c;
+  }
+
+  /* ---------- แผนที่ ---------- */
+  function telFiltered() {
+    const f = Tel.f, hr = f.hr ? f.hr.split('-').map(Number) : null;
+    return PhoneEngine.filter(Tel.ds, { number: Tel.num, kind: f.kind, from: Tel.day !== null ? Tel.day : f.from, to: Tel.day !== null ? Tel.day : f.to, hours: hr });
+  }
+  function telFilters(wrap) {
+    const bar = nsEl('div', 'hr-tools');
+    bar.append(hrSeg([['', 'ทั้งหมด'], ['call', 'โทร/SMS'], ['data', 'อินเทอร์เน็ต']], Tel.f.kind, k => { Tel.f.kind = k; Tel.limit = 100; telDraw(); }, 'ประเภท'));
+    const date = (label, k) => {
+      const i = Object.assign(nsEl('input', 'form-control'), { type: 'date', value: Tel.f[k] === null ? '' : PhoneEngine.iso(Tel.f[k]) });
+      i.setAttribute('aria-label', label); i.title = label;
+      i.addEventListener('change', () => { Tel.f[k] = i.value ? Math.floor(Date.parse(i.value) / 864e5) : null; Tel.day = null; Tel.limit = 100; telDraw(); });
+      return i;
+    };
+    bar.append(date('ตั้งแต่วันที่', 'from'), nsEl('span', '', '–'), date('ถึงวันที่', 'to'));
+    wrap.append(bar, hrChips(TEL_HR, Tel.f.hr, k => { Tel.f.hr = k; Tel.limit = 100; telDraw(); }));
+  }
+  function telMapTab(wrap, a) {
+    telFilters(wrap);
+    const days = Array.from(new Set(a.ev.map(e => PhoneEngine.dayOf(e.t))));
+    const row = nsEl('div', 'hr-tools');
+    if (Tel.day === null) row.append(hbBtn('ดูทีละวัน', 'calendar', () => { Tel.day = days[days.length - 1]; telDraw(); }));
+    else {
+      const i = days.indexOf(Tel.day);
+      const go = (n, icon, label) => { const b = hbBtn('', icon, () => { Tel.day = days[n]; telDraw(); }); b.setAttribute('aria-label', label); b.disabled = days[n] === undefined; return b; };
+      row.append(go(i - 1, 'back', 'วันก่อนหน้า'), nsEl('b', '', telDay(Tel.day)), go(i + 1, 'chevr', 'วันถัดไป'), hbBtn('ดูทุกวัน', '', () => { Tel.day = null; telDraw(); }));
+    }
+    wrap.append(row);
+    const ev = telFiltered(), list = PhoneEngine.bySite(ev, Tel.ds.sites);
+    if (!list.length) return wrap.append(hrEmpty('ไม่มีรายการในช่วงนี้', 'ลองเปลี่ยนวันหรือช่วงเวลา', 'pin'));
+    const m = nsEl('div', 'tel-map tall'); m.id = 'telMap';
+    wrap.append(m);
+    if (Tel.day !== null) {
+      const c = nsEl('section', 'ns-card hr-list');
+      PhoneEngine.path(ev, Tel.day).slice(0, 200).forEach(p => { const r = nsEl('div', 'ns-li'); const g = nsEl('span', 'ns-g'); const s = Tel.ds.sites[p.s]; g.append(nsEl('b', '', s.name), nsEl('small', '', PhoneEngine.placeText(s))); r.append(nsEl('b', 'tel-tm', PhoneEngine.hms(p.from).slice(0, 5)), g, nsEl('small', '', p.n + ' ครั้ง')); c.append(r); });
+      return wrap.append(nsEl('h2', 'hr-h', 'เรียงตามเวลา'), c);
+    }
+    wrap.append(nsEl('h2', 'hr-h', 'เสาที่ใช้บ่อย ' + telN(list.length) + ' เสา'), telTable(['เสา', 'พื้นที่', 'LAC-CI / TAC-ECI', 'วัน', 'ครั้ง', 'ใช้บ่อยช่วง'], list.slice(0, 60).map(x => [x.site.name, PhoneEngine.placeText(x.site), Object.keys(x.cells).slice(0, 3).join(', ') + (Object.keys(x.cells).length > 3 ? ' …' : ''), x.days.size, telN(x.n), telPeak(x.hours)])));
+  }
+  function telPeak(h) { let best = 0, at = 0; for (let i = 0; i < 24; i++) { const s = h[i] + h[(i + 1) % 24] + h[(i + 2) % 24]; if (s > best) { best = s; at = i; } } return String(at).padStart(2, '0') + '–' + String((at + 3) % 24).padStart(2, '0') + ' น.'; }
+  function telTable(head, rows) {
+    const box = nsEl('div', 'ns-card tel-t'), t = nsEl('table'), h = nsEl('tr'), b = nsEl('tbody'), th = nsEl('thead');
+    head.forEach(x => { const c = nsEl('th', '', x); c.scope = 'col'; h.append(c); });
+    rows.forEach(r => { const tr = nsEl('tr'); r.forEach(v => tr.append(nsEl('td', '', v === null || v === undefined ? '' : String(v)))); b.append(tr); });
+    th.append(h); t.append(th, b); box.append(t);
+    return box;
+  }
+  function telMaps() {
+    const host = document.getElementById('telMap');
+    if (!host) return;
+    if (typeof L === 'undefined') return host.replaceChildren(nsEl('p', 'ns-empty', 'โหลดแผนที่ไม่สำเร็จ'));
+    const a = telA();
+    const map = Tel.map = L.map(host, { scrollWheelZoom: false });
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(map);
+    const sleep = Tel.tab === 'sleep';
+    const own = new Set(a.sleep.now ? a.sleep.now.siteIdx : []);
+    const list = PhoneEngine.bySite(sleep ? a.ev.filter(e => own.has(e.s)) : telFiltered(), Tel.ds.sites);
+    // เสาที่ยังใช้กลางตำบลร่วมกัน = จุดเดียว
+    const spots = {};
+    list.forEach(x => { const p = telPt(x.site); if (!p) return; const k = p[0] + ',' + p[1]; const s = spots[k] = spots[k] || { p, list: [], days: new Set(), n: 0 }; s.list.push(x); s.n += x.n; x.days.forEach(d => s.days.add(d)); });
+    const all = Object.values(spots), top = Math.max(1, ...all.map(s => s.days.size));
+    if (sleep && a.sleep.now) { const p = telPt(a.sleep.now.main); if (p) L.circle([p[0], p[1]], { radius: (p[2] === 'site' || p[2] === 'pin' ? 1 : Math.min(p[3] || 2, 6)) * 1000, color: '#0B57D0', weight: 1, fillOpacity: 0.08 }).addTo(map); }
+    all.sort((x, y) => y.days.size - x.days.size).slice(0, 400).forEach(s => {
+      const base = s.list.some(x => own.has(x.i));
+      const mk = L.circleMarker([s.p[0], s.p[1]], { radius: 6 + 16 * Math.sqrt(s.days.size / top), color: '#FFFFFF', weight: 2, fillColor: base ? '#0B57D0' : '#B4520A', fillOpacity: 0.75 }).bindPopup(telPop(s)).bindTooltip(s.list[0].site.name + (s.list.length > 1 ? ' +' + (s.list.length - 1) : '') + ' · ' + s.days.size + ' วัน').addTo(map);
+      if (Tel.focus !== undefined && s.list.some(x => x.i === Tel.focus)) { s.open = mk; }
+    });
+    if (Tel.day !== null && !sleep) { const line = PhoneEngine.path(telFiltered(), Tel.day).map(p => telPt(Tel.ds.sites[p.s])).filter(Boolean).map(p => [p[0], p[1]]); if (line.length > 1) L.polyline(line, { color: '#00264D', weight: 2, opacity: 0.7, dashArray: '5 5' }).addTo(map); }
+    const focus = all.find(s => s.open);
+    if (focus) { map.setView([focus.p[0], focus.p[1]], 14); focus.open.openPopup(); }
+    else if (all.length) map.fitBounds(all.map(s => [s.p[0], s.p[1]]), { padding: [30, 30], maxZoom: 15 });
+    else map.setView([13.75, 100.5], 6);
+    Tel.focus = undefined;
+    if (!sleep) { const lg = L.control({ position: 'bottomleft' }); lg.onAdd = () => { const d = nsEl('div', 'tel-ml'); [['#0B57D0', 'เบสนอน'], ['#B4520A', 'ที่อื่น']].forEach(([c, t]) => { const s = nsEl('span'); const i = nsEl('i'); i.style.background = c; s.append(i, t); d.append(s); }); d.append(nsEl('small', '', 'วงใหญ่ = มาหลายวัน')); return d; }; lg.addTo(map); }
+  }
+  function telPop(s) {
+    const box = nsEl('div', 'tel-pop');
+    s.list.slice(0, 6).forEach(x => {
+      const d = nsEl('div');
+      d.append(nsEl('b', '', x.site.name), nsEl('span', '', PhoneEngine.placeText(x.site)), nsEl('span', '', x.days.size + ' วัน · โทร ' + telN(x.call) + ' · เน็ต ' + telN(x.data) + ' · ' + telPeak(x.hours)), nsEl('small', '', Object.keys(x.cells).slice(0, 4).join(', ')));
+      const mv = nsEl('button', 'btn btn-link btn-sm p-0', 'แก้พิกัดเสา'); mv.type = 'button'; mv.addEventListener('click', () => telPin(x.site, s.p));
+      d.append(mv);
+      box.append(d);
+    });
+    if (s.list.length > 6) box.append(nsEl('small', '', 'และอีก ' + (s.list.length - 6) + ' เสา'));
+    box.append(nsEl('small', '', 'พิกัด: ' + TEL_LV[s.p[2]]));
+    const g = nsEl('a', '', 'เปิดใน Google Maps'); g.href = 'https://www.google.com/maps?q=' + s.p[0] + ',' + s.p[1]; g.target = '_blank'; g.rel = 'noopener noreferrer';
+    box.append(g);
+    return box;
+  }
+  function telPin(site, p) {
+    const f = ppField('พิกัด (ละติจูด, ลองจิจูด)', p[0] + ', ' + p[1], { inputmode: 'text' });
+    const sh = hrSheet('แก้พิกัดเสา', [nsEl('b', '', site.name), f, nsEl('p', 'pp-hint', 'คัดลอกจาก Google Maps มาวางได้ ใช้ร่วมกันทุกคน')], [hrMain('บันทึก', async () => {
+      const m = f.input.value.match(/(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)/);
+      if (!m) return hrWarn('ใส่พิกัด เช่น 13.7563, 100.5018');
+      if (!await ppCall('apiPhonePin', [{ name: site.name, prov: site.prov, amp: site.amp, tam: site.tam }, Number(m[1]), Number(m[2])])) return;
+      sh.close();
+      if (Tel.pts) { Tel.pts[telKey(site)] = [Number(m[1]), Number(m[2]), 'pin', 0]; telDraw(); }
+    })]);
+  }
+
+  /* ---------- คู่สนทนา / รายการ ---------- */
+  function telTalk(wrap, a) {
+    const list = PhoneEngine.contacts(a.ev);
+    if (!list.length) return wrap.append(hrEmpty('ไม่มีข้อมูลการโทร', 'เบอร์นี้มีเฉพาะข้อมูลอินเทอร์เน็ต', 'phone'));
+    wrap.append(telTable(['เบอร์', 'โทรออก', 'สายเข้า', 'SMS', 'คุยรวม', 'วัน', 'ล่าสุด'], list.slice(0, Tel.limit).map(x => [x.b, x.out, x.in, x.sms, PhoneEngine.secText(x.sec), x.days.size, telDay(PhoneEngine.dayOf(x.last))])));
+    telMore(wrap, list.length);
+  }
+  function telRows(wrap) {
+    telFilters(wrap);
+    const ev = telFiltered();
+    if (!ev.length) return wrap.append(hrEmpty('ไม่มีรายการในช่วงนี้', '', 'table'));
+    wrap.append(telTable(['วันที่', 'เวลา', 'ประเภท', 'ปลายทาง', 'นาน', 'เสา', 'พื้นที่', 'ระบบ', 'รหัสเสา'], ev.slice(0, Tel.limit).map(e => { const s = Tel.ds.sites[e.s]; return [PhoneEngine.dmy(e.t), PhoneEngine.hms(e.t), PhoneEngine.KIND[e.k], e.b, PhoneEngine.secText(e.d), s ? s.name : '', s ? PhoneEngine.placeText(s) : '', e.sys, telCell(e)]; })));
+    telMore(wrap, ev.length);
+  }
+  function telMore(wrap, n) { if (n > Tel.limit) wrap.append(hbBtn('ดูเพิ่ม (' + telN(n - Tel.limit) + ')', '', () => { Tel.limit += 300; telDraw(); })); }
+
+  /* ---------- Excel / เก็บเข้าคดี ---------- */
+  const telBook = (ds, num) => XLSX.write(PhoneEngine.workbook(XLSX, ds, num, telPt), { type: 'array', bookType: 'xlsx', compression: true });
+  const TEL_XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  async function telExcel() {
+    const nums = PhoneEngine.numbers(Tel.ds);
+    let num = nums.length > 1 ? null : nums[0];
+    if (num === null) {
+      const r = await Swal.fire({ title: 'ดาวน์โหลด Excel', input: 'select', inputOptions: Object.assign({ all: 'รวมทุกเบอร์' }, ...nums.map(n => ({ ['n' + n]: n }))), inputValue: 'n' + Tel.num, showCancelButton: true, confirmButtonText: 'ดาวน์โหลด', cancelButtonText: 'ยกเลิก' });
+      if (!r.isConfirmed) return;
+      num = r.value === 'all' ? '' : String(r.value).slice(1);
+    }
+    showLoader(true);
+    await new Promise(r => setTimeout(r, 30));
+    try { downloadBlob(new Blob([telBook(Tel.ds, num)], { type: TEL_XLSX }), (num || 'รวมทุกเบอร์') + '.xlsx'); } catch (e) { showError(e); return; }
+    showLoader(false);
+  }
+  const telB64 = bytes => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = () => no(new Error('อ่านไฟล์ไม่ได้')); r.readAsDataURL(new Blob([bytes])); });
+
+  // แยกเบอร์เข้าแต่ละคดี: เบอร์ที่เคยเก็บไว้แล้ว เสนอคดีเดิม
+  async function telSave() {
+    if (!Tel.home) await loadPhonePage();
+    const d = Tel.home;
+    if (!d) return hrWarn(Tel.error || 'โหลดรายชื่อคดีไม่สำเร็จ');
+    if (!d.cases.length) return hrWarn('คุณยังไม่อยู่ในทีมของคดีใด ให้ผู้ดูแลเพิ่มก่อน');
+    const nums = PhoneEngine.numbers(Tel.ds);
+    const was = n => (d.sets.find(x => x.numbers.indexOf(n) !== -1) || {}).caseId || '';
+    const opts = [['', '— ไม่เก็บ —']].concat(d.cases.map(c => [c.id, c.name]));
+    const name = ppField('ชื่อชุด', Tel.name, { maxlength: 100, placeholder: 'เช่น ผลตอบกลับครั้งที่ 1' });
+    const pick = {};
+    const rows = nums.map(n => { const s = pick[n] = hrSelect(opts, Tel.saved[n] ? '' : was(n)); return hrField(n + (Tel.saved[n] ? ' (เก็บแล้ว)' : was(n) ? ' · เคยอยู่คดีนี้' : ''), s); });
+    const all = hrSelect([['', 'เลือกคดี']].concat(opts.slice(1)), '');
+    all.addEventListener('change', () => { if (all.value) nums.forEach(n => { pick[n].value = all.value; }); });
+    const mixed = Tel.files.some(f => f.numbers.length > 1);
+    const raw = hrCheck('เก็บไฟล์ต้นฉบับที่มีหลายเบอร์ไว้ในทุกคดีที่เลือก', nums.length === 1);
+    const kids = [name].concat(nums.length > 1 ? [hrField('ทุกเบอร์เข้าคดี', all), nsEl('b', 'bc-h', 'หรือแยกทีละเบอร์')] : [], rows, mixed ? [raw] : [], [nsEl('p', 'pp-hint', 'เก็บลงโฟลเดอร์ของคดี: ไฟล์ต้นฉบับ + Excel แยกเบอร์ · เห็นเฉพาะทีมคดี')]);
+    const sh = hrSheet('เก็บเข้าคดี', kids, [hrMain('เก็บ', async () => {
+      const title = name.input.value.trim();
+      if (!title) return hrWarn('ใส่ชื่อชุด');
+      const groups = {};
+      nums.forEach(n => { const c = pick[n].value; if (c) (groups[c] = groups[c] || []).push(n); });
+      if (!Object.keys(groups).length) return hrWarn('เลือกคดีอย่างน้อย 1 เบอร์');
+      const ds = Tel.ds, one = Object.keys(groups).length === 1 && groups[Object.keys(groups)[0]].length === nums.length;
+      Tel.name = title;
+      const bad = [];
+      showLoader(true);
+      try {
+        for (const caseId of Object.keys(groups)) {
+          const list = groups[caseId], part = PhoneEngine.subset(ds, list), days = part.ev;
+          const res = await callApi('apiPhoneSave', { caseId, name: title, numbers: list, from: PhoneEngine.iso(PhoneEngine.dayOf(days[0].t)), to: PhoneEngine.iso(PhoneEngine.dayOf(days[days.length - 1].t)), base64: await telB64(new TextEncoder().encode(JSON.stringify(PhoneEngine.pack(part)))) });
+          if (!res || !res.success) { bad.push((d.cases.find(c => c.id === caseId) || {}).name + ': ' + ((res && res.message) || 'เก็บไม่สำเร็จ')); continue; }
+          list.forEach(n => { Tel.saved[n] = caseId; });
+          const send = async (kind, fileName, mimeType, bytes) => {
+            if (bytes.length > 10 * 1024 * 1024) return bad.push(fileName + ': ใหญ่เกิน 10 MB ให้วางใน Drive เอง');
+            const r = await callApi('apiPhoneFile', res.id, { kind, fileName, mimeType, base64: await telB64(bytes) }).catch(e => ({ message: e && e.message }));
+            if (!r || !r.success) bad.push(fileName + ': ' + ((r && r.message) || 'เก็บไม่สำเร็จ'));
+          };
+          for (const n of list) await send('excel', n + '.xlsx', TEL_XLSX, new Uint8Array(telBook(part, n)));
+          if (list.length > 1) await send('excel', 'รวมทุกเบอร์.xlsx', TEL_XLSX, new Uint8Array(telBook(part, '')));
+          for (const f of Tel.files) {
+            const mine = f.numbers.some(n => list.indexOf(n) !== -1), other = f.numbers.some(n => list.indexOf(n) === -1);
+            if (f.numbers.length ? !mine || (other && !raw.input.checked) : !one && !raw.input.checked) continue;
+            await send('raw', f.name, /\.zip$/i.test(f.name) ? 'application/zip' : 'text/csv', f.bytes);
+          }
+        }
+      } catch (e) { bad.push((e && e.message) || String(e)); }
+      showLoader(false);
+      sh.close();
+      if (Tel.ds === ds) telDraw();
+      callApi('apiPhoneHome').then(r => { if (r && r.success) Tel.home = r; }).catch(() => {});
+      if (bad.length) Swal.fire({ icon: 'warning', title: 'บางส่วนเก็บไม่สำเร็จ', html: bad.map(escapeHtml).join('<br>') });
+      else telToast('เก็บเข้าคดีแล้ว');
+    })]);
+  }
+
+  {
+    Object.assign(NsIcons, {
+      phone: NsIcons.phone || '<path d="M8 3.5h8A1.5 1.5 0 0 1 17.5 5v14a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 19V5A1.5 1.5 0 0 1 8 3.5zM10.5 17.5h3"/>',
+      moon: NsIcons.moon || '<path d="M19.5 14A8 8 0 0 1 10 4.5 8 8 0 1 0 19.5 14z"/>',
+      key: NsIcons.key || '<path d="M14.5 9.5a4 4 0 1 0-3.800 4L12 15h2v2h2v2h3v-3l-5-5"/>'
+    });
+    const st = document.createElement('style');
+    const h = 'html[data-shell="new"] ';
+    st.textContent = h + '.tel{display:flex;flex-direction:column;gap:14px;min-width:0}' + h + '.tel p{margin:0}' +
+      h + '.tel-drop{display:flex;flex-direction:column;align-items:center;gap:8px;padding:36px 18px;border:2px dashed var(--ns-line2);border-radius:18px;background:var(--ns-surface);text-align:center;cursor:pointer}' + h + '.tel-drop[data-over]{border-color:var(--ns-link);background:var(--ns-inf-bg)}' + h + '.tel-drop small{color:var(--ns-ink3)}' + h + '.tel-drop input{position:absolute;opacity:0;width:1px;height:1px}' + h + '.tel-drop:focus-within{outline:2px solid var(--ns-link)}' +
+      h + '.tel-hero{display:grid;grid-template-columns:1fr 1fr;gap:18px}' + h + '.tel-hero small,' + h + '.tel-hero span{display:block;color:var(--ns-ink3);font-size:.8125rem}' + h + '.tel-big{display:block;font-size:1.375rem;line-height:1.35;font-weight:600}' + h + '.tel-facts{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:12px 32px;border-top:1px solid var(--ns-line);padding-top:12px}' + h + '.tel-facts b{font-weight:600}' +
+      h + '.tel-map{height:320px;border-radius:18px;overflow:hidden;border:1px solid var(--ns-line);z-index:0}' + h + '.tel-map.tall{height:min(62vh,560px)}' + '.tel-pop{display:flex;flex-direction:column;gap:8px;max-height:260px;overflow:auto}.tel-pop span,.tel-pop b,.tel-pop small{display:block}.tel-ml{background:rgba(255,255,255,.94);color:#0F1B2D;padding:6px 10px;border-radius:10px;font-size:.8125rem;display:flex;gap:10px;align-items:center}.tel-ml i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}' +
+      h + '.tel-nc{display:flex;flex-direction:column;gap:8px}' + h + '.tel-nights{width:100%;height:auto;max-width:980px}' + h + '.tel-nights text{font-size:9.5px;fill:var(--ns-ink3)}' + h + '.tel-nights .gr{stroke:var(--ns-line);stroke-width:1}' + h + '.tel-nights .in{fill:var(--ns-link)}' + h + '.tel-nights .out{fill:var(--ns-ink3);opacity:.45}' + h + '.tel-nights .zz{fill:var(--ns-acc);opacity:.28}' +
+      h + '.tel-lg{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:.8125rem;color:var(--ns-ink2)}' + h + '.tel-lg i{display:inline-block;width:12px;height:10px;border-radius:2px;margin-right:6px}' + h + '.tel-lg .in{background:var(--ns-link)}' + h + '.tel-lg .out{background:var(--ns-ink3);opacity:.45}' + h + '.tel-lg .zz{background:var(--ns-acc);opacity:.5}' +
+      h + '.tel-t{padding:0;overflow:auto;max-height:70vh}' + h + '.tel-t table{width:100%;border-collapse:collapse;font-size:.875rem;font-variant-numeric:tabular-nums}' + h + '.tel-t th{position:sticky;top:0;background:var(--ns-tile);text-align:left;font-weight:600;padding:9px 12px;white-space:nowrap}' + h + '.tel-t td{padding:8px 12px;border-top:1px solid var(--ns-line);vertical-align:top}' + h + '.tel-tm{min-width:48px;font-variant-numeric:tabular-nums}' + h + '.tel input[type=date]{width:auto}' +
+      '@media (max-width:640px){' + h + '.tel-hero{grid-template-columns:1fr}' + h + '.tel-map{height:260px}}';
+    document.head.append(st);
+  }
+</script>

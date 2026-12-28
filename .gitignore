@@ -14,6 +14,7 @@
 !/frontend/*.html
 # ไฟล์ข้อมูลที่ server อ่านเท่านั้น (หน้าเว็บไม่ใช้)
 /frontend/data_branches.html
+/frontend/data_tambon.html
 
 # tools: เฉพาะสคริปต์ build
 /tools/*

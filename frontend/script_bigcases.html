@@ -1,5 +1,5 @@
 <script>
-  /* ================= รอบ 92: คดี › คดีใหญ่ =================
+  /* ================= รอบ 92: คดี › คดีสำคัญ =================
      การ์ดละ 1 คดี กดแล้วเปิดเว็บของคดีนั้นในแท็บใหม่ · ชื่อและลิงก์มาจากระบบเท่านั้น (ไม่อยู่ในโค้ด) */
   const Bc = { data: null, error: '', seq: 0, at: 0 };
   const BC_SEE = [['admin', 'เฉพาะผู้ดูแล'], ['pick', 'เลือกคน'], ['all', 'ทุกคน']];
@@ -37,7 +37,7 @@
     const d = Bc.data;
     const wrap = nsEl('div', 'pp-page hr-page bc');
     const h = nsEl('div', 'ns-ph');
-    h.append(nsEl('h1', '', 'คดีใหญ่'), nsEl('span', 'ns-grow'));
+    h.append(nsEl('h1', '', 'คดีสำคัญ'), nsEl('span', 'ns-grow'));
     if (d && d.isAdmin) h.append(hbBtn('เพิ่มลิงก์', 'plus', () => bcEdit(null), 'yl'));
     wrap.append(h);
     if (Bc.error) wrap.append(hrEmpty('เปิดไม่ได้', Bc.error, 'alert'), hbBtn('ลองใหม่', 'refresh', loadBigCasesPage));
@@ -122,7 +122,7 @@
   {
     const collect = cmdkCollect;
     cmdkCollect = function() {
-      return collect().concat((Bc.data ? Bc.data.items : []).map(x => ({ g: 'คดีใหญ่', t: x.name, s: [bcHostName(x.url), x.note].filter(Boolean).join(' · '), icon: 'fas fa-arrow-up-right-from-square', run: () => bcOpen(x.id) })));
+      return collect().concat((Bc.data ? Bc.data.items : []).map(x => ({ g: 'คดีสำคัญ', t: x.name, s: [bcHostName(x.url), x.note].filter(Boolean).join(' · '), icon: 'fas fa-arrow-up-right-from-square', run: () => bcOpen(x.id) })));
     };
     const open = openCmdK;
     openCmdK = function() {

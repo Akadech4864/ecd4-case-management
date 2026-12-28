@@ -30,6 +30,7 @@
     book: '<path d="M5 5.500A2.500 2.500 0 0 1 7.500 3H19v15H7.500A2.500 2.500 0 0 0 5 20.500zM5 20.500A2.500 2.500 0 0 0 7.500 21H19"/><path d="M9 7.500h6"/>',
     send: '<path d="M12 19V5.500M6 11l6-6 6 6"/>',
     clip: '<path d="M19 11.500l-7.300 7.300a4.500 4.500 0 0 1-6.400-6.400l7.800-7.800a3 3 0 0 1 4.300 4.300l-7.700 7.700a1.500 1.500 0 0 1-2.200-2.200l6.800-6.700"/>',
+    target: '<circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
     menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
     help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 16.8v.2"/>',
     logout: '<path d="M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3M15 8l4 4-4 4M19 12H9"/>',
@@ -44,7 +45,7 @@
     layout: '<rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M9 4v16M9 10h11.5"/>'
   };
 
-  /* เมนูหลัก 5 หมวด (ตรงกับ _plan/round78-plan.md) — go = [ชื่อฟังก์ชันเดิม, ...ค่า] · ส่วนที่ยังไม่ถึงเฟสไม่ใส่
+  /* เมนูหลัก 6 หมวด (ตรงกับ _plan/round78-plan.md) — go = [ชื่อฟังก์ชันเดิม, ...ค่า] · ส่วนที่ยังไม่ถึงเฟสไม่ใส่
      kw = คำค้นใน Ctrl K · admin: true = เห็นเฉพาะผู้ดูแล · count = หมวดคดีที่นับ (ใช้ renderSbCaseCounts ของเดิม) */
   const NsShell = {
     ready: false,
@@ -60,9 +61,11 @@
         { k: 'general', t: 'อาญาทั่วไป', kw: 'คดีอาญาทั่วไป ฉ้อโกง ร้องทุกข์', go: ['showCaseCat', 'general'], count: 'general' },
         { k: 'gambling', t: 'เว็บพนัน', kw: 'คดีเว็บพนัน พนันออนไลน์', go: ['showCaseCat', 'gambling'], count: 'gambling' },
         { k: 'nominee', t: 'นอมินี', kw: 'คดีนอมินี นิติบุคคล บริษัท ต่างด้าว', go: ['showPage', 'companies'], count: 'nominee' },
+        { k: 'big', t: 'คดีสำคัญ', kw: 'ลิงก์คดี เว็บของคดี คดีใหญ่', go: ['showPage', 'bigcases'] }
+      ] },
+      { k: 'invest', t: 'งานสืบสวน', ic: 'target', fa: 'fa-crosshairs', kw: 'สืบสวน โทรศัพท์ เบส', go: ['showPage', 'phone'], sub: [
         { k: 'phone', t: 'วิเคราะห์โทรศัพท์', kw: 'เบสโทรศัพท์ เบสนอน เสา พิกัด CDR voice data IMEI IMSI', go: ['showPage', 'phone'] },
-        { k: 'walk', t: 'เดินเบส', kw: 'เบส เสา สัญญาณ LAC CI TAC ECI GPS ฮีตแมพ เดินจับสัญญาณ', go: ['showPage', 'walk'] },
-        { k: 'big', t: 'คดีใหญ่', kw: 'ลิงก์คดี เว็บของคดี คดีสำคัญ', go: ['showPage', 'bigcases'] }
+        { k: 'walk', t: 'เดินเบส', kw: 'เบส เสา สัญญาณ LAC CI TAC ECI GPS ฮีตแมพ เดินจับสัญญาณ', go: ['showPage', 'walk'] }
       ] },
       { k: 'tasks', t: 'งาน', ic: 'tasks', fa: 'fa-list-check', kw: 'task', go: ['showPage', 'dashboard'], sub: [
         { k: 'mine', t: 'ของฉัน', kw: 'งานของฉัน งานค้าง', go: ['showPage', 'dashboard'] },
@@ -93,11 +96,11 @@
     ],
     // หน้าที่วาดโดยไฟล์อื่น: อยู่เมนูไหน · ฟังก์ชันโหลด · คำแนะนำ
     PAGES: {
-      phone: { main: 'cases', sub: 'phone', load: 'loadPhonePage', guide: { icon: 'fa-mobile-screen', title: 'วิเคราะห์โทรศัพท์', intro: 'โยนไฟล์ผลตอบกลับทุกเบอร์ แล้วแยกเข้าแต่ละคดี',
+      phone: { main: 'invest', sub: 'phone', load: 'loadPhonePage', guide: { icon: 'fa-mobile-screen', title: 'วิเคราะห์โทรศัพท์', intro: 'โยนไฟล์ผลตอบกลับทุกเบอร์ แล้วแยกเข้าแต่ละคดี',
         items: ['รับไฟล์ zip ที่มีรหัส หรือ CSV ทั้งการโทรและอินเทอร์เน็ต', 'เบสนอน = ที่ที่พบซ้ำช่วง 00:00–05:00 หลายคืน', 'แผนที่ กรองตามวันและช่วงเวลา หรือดูทีละวัน', 'เก็บเข้าคดี = ได้ไฟล์ต้นฉบับและ Excel แยกเบอร์ในโฟลเดอร์คดี', 'จุดบนแผนที่คือเสา ไม่ใช่ตำแหน่งเครื่อง'] } },
-      walk: { main: 'cases', sub: 'walk', load: 'loadWalkPage', guide: { icon: 'fa-person-walking', title: 'เดินเบส', intro: 'เดินพร้อมแผนที่ จดรหัสเสา แล้วดูฮีตแมพ',
+      walk: { main: 'invest', sub: 'walk', load: 'loadWalkPage', guide: { icon: 'fa-person-walking', title: 'เดินเบส', intro: 'เดินพร้อมแผนที่ จดรหัสเสา แล้วดูฮีตแมพ',
         items: ['กำหนดจุดเดิน = แตะแผนที่ใส่จุดที่ต้องไป จุดที่เดินผ่านแล้วขึ้นเครื่องหมายถูก', 'เริ่มเดิน = เลือกผู้เดิน แล้วเปิดหน้าจอไว้ เส้นทางบันทึกเอง', 'จดสัญญาณ = ใส่ TAC-ECI หรือ LAC-CI ตำแหน่งและเวลาใส่ให้เอง', 'ถ่ายภาพ = ถ่ายหรือเลือกภาพหน้าจอของแอพดูสัญญาณ ระบบกรอกรหัส เครือข่าย และ 4G/5G ให้ ตรวจเลขแล้วกดบันทึก', 'ไฟล์จากแอพ = เลือกไฟล์ที่ G-NetTrack กำลังบันทึก ระบบปักหมุดให้เองตามที่เดิน', 'นำเข้าไฟล์ = เดินเสร็จแล้วเลือกไฟล์จาก G-NetTrack, Network Cell Info, CellMapper, NetMonster หรือ G-MoN', 'iPhone: กดโทรออก *3001#12345# แล้วถ่ายภาพหน้าจอมาให้ระบบอ่าน', 'เน็ตหลุดเดินต่อได้ ข้อมูลอยู่ในเครื่องแล้วส่งเองเมื่อมีเน็ต'] } },
-      bigcases: { main: 'cases', sub: 'big', load: 'loadBigCasesPage', guide: { icon: 'fa-arrow-up-right-from-square', title: 'คดีใหญ่', intro: 'ทางลัดไปเว็บของคดีที่ทำแยกไว้',
+      bigcases: { main: 'cases', sub: 'big', load: 'loadBigCasesPage', guide: { icon: 'fa-arrow-up-right-from-square', title: 'คดีสำคัญ', intro: 'ทางลัดไปเว็บของคดีที่ทำแยกไว้',
         items: ['กดชื่อคดี = เปิดเว็บนั้นในแท็บใหม่', 'เห็นเฉพาะลิงก์ที่ผู้ดูแลให้คุณเห็น', 'ผู้ดูแลเพิ่ม แก้ เรียงลำดับ และเลือกคนที่เห็นได้ในหน้านี้'] } },
       staff: { main: 'hr', sub: 'staff', load: 'loadStaffPage', guide: { icon: 'fa-address-book', title: 'รายชื่อ', intro: 'เจ้าหน้าที่ของหน่วย แตะโทรได้',
         items: ['ค้นด้วยชื่อ ตำแหน่ง หรือเบอร์', 'ปุ่ม ⋯ = แก้ข้อมูล เปลี่ยนรูป ย้ายออก', 'ย้ายออกแล้วยังดูได้ที่แท็บ "ย้ายออก" และชื่อจะไม่ขึ้นให้เลือกในเอกสาร'] } },
@@ -818,7 +821,7 @@
     brand.append(logo, brandText);
     const navBox = nsEl('nav', 'ns-nav');
     navBox.id = 'nsNav';
-    navBox.setAttribute('aria-label', 'เมนู 5 หมวด');
+    navBox.setAttribute('aria-label', 'เมนูหลัก 6 หมวด');
     const foot = nsEl('div', 'ns-foot');
     foot.id = 'nsFoot';
     side.append(brand, navBox, foot);

@@ -1,0 +1,261 @@
+<script>
+  /* ================= รอบ 94: เสาสวิง · จุดเดินเบส · บทวิเคราะห์พฤติกรรม =================
+     ใช้ผลของ PhoneEngine ไม่แตะหน้าเว็บ (ทดสอบแยกได้: _tests/phonelife_test.js)
+     - สวิง = ออกจากเสาหนึ่งแล้วกลับมาเสาเดิมภายใน 20 นาที (คนเดินทางผ่านจะไม่ย้อนกลับ) → เครื่องอยู่ที่ที่รับได้ทั้งสองเสา
+     - ไม่มีข้อมูลทิศและระยะของเสา จึงใช้รัศมีเล็กที่สุดที่ทุกวงซ้อนกัน เผื่อ 30% + ความคลาดของพิกัด (ปรับเองได้)
+     - ทุกข้อเป็นการประมาณ มีหลักฐานกำกับ ไม่ใช่การระบุที่อยู่หรือตัวคน */
+  const PhoneLife = (function() {
+    const E = PhoneEngine, DAY = E.DAY, GAP = 1200;
+    const DOW = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'];
+    const dow = d => new Date(d * DAY * 1000).getUTCDay();
+    const by = (list, f) => { const m = {}; list.forEach(x => { const k = f(x); (m[k] = m[k] || []).push(x); }); return m; };
+    const place = s => [s.prov, s.amp, s.tam || s.name].join('|');
+    const KY = 110.57, kx = lat => 111.32 * Math.cos(lat * Math.PI / 180);
+    const km = (a, b) => Math.hypot((a[0] - b[0]) * KY, (a[1] - b[1]) * kx(a[0]));
+
+    /* ---------- เสาสวิง ---------- */
+    function swings(ev, sites, gap) {
+      const lim = gap || GAP, v = [], pairs = {};
+      ev.forEach(e => {
+        if (e.s < 0) return;
+        const p = v[v.length - 1], end = Math.max(e.t, Math.min(e.e, e.t + 7200));
+        if (p && p.s === e.s && e.t - p.to <= lim) p.to = Math.max(p.to, end); else v.push({ s: e.s, from: e.t, to: end });
+      });
+      let n = 0;
+      const days = new Set();
+      for (let i = 2; i < v.length; i++) {
+        let j = i - 1;
+        while (j >= 0 && v[j].s !== v[i].s && v[i].from - v[j].to <= lim) j--;
+        if (j < 0 || j === i - 1 || v[j].s !== v[i].s || v[i].from - v[j].to > lim) continue;
+        const day = E.dayOf(v[i].from);
+        n++; days.add(day);
+        new Set(v.slice(j + 1, i).map(x => x.s)).forEach(s => {
+          const a = Math.min(s, v[i].s), b = Math.max(s, v[i].s), k = a + '-' + b;
+          const p = pairs[k] = pairs[k] || { a, b, n: 0, d: new Set() };
+          p.n++; p.d.add(day);
+        });
+      }
+      return { n, days: days.size, pairs: Object.values(pairs).map(p => ({ a: p.a, b: p.b, n: p.n, days: p.d.size })).sort((x, y) => y.n - x.n) };
+    }
+    // พื้นที่ที่ควรเดินหาสัญญาณ: ที่นอน · กลางวัน · จุดอื่นที่เสาสลับกันหลายวัน
+    function clusters(ev, sites, coord, S, W) {
+      const out = [], used = new Set();
+      const make = (k, title, when, list, main, extra) => {
+        const sw = swings(list, sites), cnt = {};
+        list.forEach(e => { if (e.s >= 0) { const c = cnt[e.s] = cnt[e.s] || { n: 0, d: new Set(), cells: {} }; c.n++; c.d.add(E.dayOf(e.t)); if (e.cell) { const id = e.area + '-' + e.cell; c.cells[id] = (c.cells[id] || 0) + 1; } } });
+        if (!cnt[main]) return null;
+        const mate = {};
+        sw.pairs.forEach(p => { const o = p.a === main ? p.b : p.b === main ? p.a : -1; if (o >= 0 && p.n >= 2) mate[o] = p.n; });
+        (extra || []).forEach(i => { if (cnt[i] && !mate[i] && i !== main) mate[i] = 0; });
+        const all = [main].concat(Object.keys(mate).map(Number)).map(i => ({ i, site: sites[i], n: cnt[i].n, days: cnt[i].d.size, swing: i === main ? sw.pairs.filter(p => p.a === i || p.b === i).reduce((a, p) => a + p.n, 0) : mate[i], cells: Object.keys(cnt[i].cells).sort((a, b) => cnt[i].cells[b] - cnt[i].cells[a]).slice(0, 6), p: coord(sites[i]) || null }));
+        const m = all[0], far = [];
+        let near = all.slice(1).sort((a, b) => b.swing - a.swing || b.n - a.n);
+        // สลับกันในไม่กี่นาทีแต่พิกัดห่างเกินเสารับถึง = พิกัดเสาน่าจะผิด
+        near = near.filter(t => { if (!m.p || !t.p || km(m.p, t.p) <= Math.min(10, 5 + unc(m.p) + unc(t.p))) return true; far.push(t); return false; }).slice(0, 7);
+        const keep = new Set([main].concat(near.map(t => t.i)));
+        const pairs = sw.pairs.filter(p => keep.has(p.a) && keep.has(p.b));
+        const towers = [m].concat(near).sort((a, b) => b.n - a.n);
+        towers.forEach(t => used.add(t.i));
+        return { k, title, when, main, place: E.placeText(sites[main]), towers, far, swing: pairs.reduce((a, p) => a + p.n, 0), days: new Set(list.filter(e => keep.has(e.s)).map(e => E.dayOf(e.t))).size };
+      };
+      if (S && S.now) {
+        const nights = new Set(S.now.days), b = S.now;
+        const list = ev.filter(e => { const d = E.dayOf(e.t + 7200); return nights.has(d) && E.secOf(e.t + 7200) < 8 * 3600; });
+        const c = make('sleep', 'เบสนอน', '22:00–06:00 น.', list, b.siteIdx[0], b.sites.filter(x => x.days >= Math.max(2, b.nights * 0.1)).map(x => x.i));
+        if (c) out.push(c);
+      }
+      const w = W && W.list.find(x => !x.home && x.days >= 3);
+      if (w) {
+        const list = ev.filter(e => { const d = dow(E.dayOf(e.t)), s = E.secOf(e.t); return d > 0 && d < 6 && s >= 9 * 3600 && s < 17 * 3600; });
+        const c = make('work', 'กลางวัน จ.–ศ.', '09:00–17:00 น.', list, w.siteIdx[0]);
+        if (c) out.push(c);
+      }
+      const all = swings(ev, sites), deg = {};
+      all.pairs.forEach(p => { if (p.days < 3) return; [p.a, p.b].forEach(i => { deg[i] = (deg[i] || 0) + p.n; }); });
+      Object.keys(deg).map(Number).sort((a, b) => deg[b] - deg[a]).forEach(i => {
+        if (out.length >= 6 || used.has(i)) return;
+        const c = make('p' + i, sites[i].tam || sites[i].name, 'ทุกช่วงเวลา', ev, i);
+        const s = c && c.towers.length > 1 && c.swing >= 4 && scope(c);
+        if (s && s.radius <= 5) out.push(c);                  // กว้างกว่านี้เดินหาไม่ได้จริง
+      });
+      return out;
+    }
+    const exact = p => p[2] === 'site' || p[2] === 'pin';
+    function unc(p) { return exact(p) ? 0 : Math.min(p[3] || 2, 6); }        // ความคลาดของพิกัด (กม.)
+
+    /* ---------- จุดตัดของรัศมี ---------- */
+    function hull(pts) {
+      const p = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+      const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+      const half = l => { const h = []; l.forEach(q => { while (h.length > 1 && cr(h[h.length - 2], h[h.length - 1], q) <= 0) h.pop(); h.push(q); }); h.pop(); return h; };
+      return p.length < 3 ? p : half(p).concat(half(p.reverse()));
+    }
+    function inside(q, poly) {
+      let ok = false;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) if ((poly[i][1] > q[1]) !== (poly[j][1] > q[1]) && q[0] < (poly[j][0] - poly[i][0]) * (q[1] - poly[i][1]) / (poly[j][1] - poly[i][1]) + poly[i][0]) ok = !ok;
+      return ok;
+    }
+    // radius (กม.) ว่าง = เล็กที่สุดที่ทุกวงซ้อนกัน
+    function scope(c, radius) {
+      const T = c.towers.filter(t => t.p);
+      if (!T.length) return null;
+      const lat0 = T[0].p[0], X = kx(lat0);
+      const Q = T.map(t => [t.p[1] * X, t.p[0] * KY]), W = T.map(t => t.n), sum = W.reduce((a, b) => a + b, 0);
+      const back = q => [q[1] / KY, q[0] / X], d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+      let m = Q[0].slice();                                    // วงเล็กสุดที่ครอบทุกเสา
+      for (let i = 1; i <= 400; i++) { const f = Q.reduce((a, q) => (d(q, m) > d(a, m) ? q : a), Q[0]); m = [m[0] + (f[0] - m[0]) / (i + 1), m[1] + (f[1] - m[1]) / (i + 1)]; }
+      const reach = Math.max(...Q.map(q => d(q, m)));
+      const spots = new Set(T.map(t => t.p[0].toFixed(4) + ',' + t.p[1].toFixed(4))).size;
+      const R = radius || Math.max(0.5, Math.ceil(reach * 1.3 * 10) / 10);
+      const r = T.map(t => R + unc(t.p));
+      const mask = q => { let s = 0, k = ''; Q.forEach((c2, i) => { const on = d(q, c2) <= r[i]; k += on ? 1 : 0; if (on) s += W[i]; }); return [k, s]; };
+      const scan = (x0, x1, y0, y1, n, want) => {
+        const g = {};
+        for (let i = 0; i <= n; i++) for (let j = 0; j <= n; j++) { const q = [x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * j / n], [k, s] = mask(q); if (!s || (want && k !== want)) continue; (g[k] = g[k] || { k, s, pts: [] }).pts.push(q); }
+        return Object.values(g).sort((a, b) => b.s - a.s || b.pts.length - a.pts.length)[0];
+      };
+      const box = (P2, pad) => [Math.min(...P2.map(q => q[0])) - pad, Math.max(...P2.map(q => q[0])) + pad, Math.min(...P2.map(q => q[1])) - pad, Math.max(...P2.map(q => q[1])) + pad];
+      const top = Math.max(...r), B = box(Q, top), step = Math.max(B[1] - B[0], B[3] - B[2]) / 70;
+      let hit = scan(B[0], B[1], B[2], B[3], 70);
+      const all = mask(m);                                    // จุดร่วมเล็กมากจนตารางหยาบมองไม่เห็น
+      if (all[0].indexOf('0') === -1 && hit.k.indexOf('0') !== -1) hit = { k: all[0], s: all[1], pts: [m] };
+      const F = box(hit.pts, step);
+      hit = scan(F[0], F[1], F[2], F[3], 80, hit.k) || hit;
+      const cx = hit.pts.reduce((a, q) => [a[0] + q[0] / hit.pts.length, a[1] + q[1] / hit.pts.length], [0, 0]);
+      const on = Q.map((q, i) => hit.k[i] === '1');
+      const wsum = W.reduce((a, w, i) => a + (on[i] ? w : 0), 0) || 1;
+      const pull = Q.reduce((a, q, i) => (on[i] ? [a[0] + q[0] * W[i] / wsum, a[1] + q[1] * W[i] / wsum] : a), [0, 0]);
+      const close = q => hit.pts.reduce((a, p) => (d(p, q) < d(a, q) ? p : a), hit.pts[0]);
+      const start = close([cx[0] * 0.75 + pull[0] * 0.25, cx[1] * 0.75 + pull[1] * 0.25]);       // กลางพื้นที่ซ้อน เอนไปทางเสาที่ใช้มาก
+      // จุดเดินที่เหลือ: กระจายให้ห่างกันที่สุด ไม่ชิดขอบ แล้วเรียงวนรอบจุดเริ่ม
+      const inner = hit.pts.map(p => [start[0] + (p[0] - start[0]) * 0.7, start[1] + (p[1] - start[1]) * 0.7]), walk = [];
+      for (let i = 0; i < 4; i++) walk.push(inner.reduce((a, p) => { const m2 = Math.min(d(p, start), ...walk.map(q => d(p, q))); return m2 > a[0] ? [m2, p] : a; }, [-1, start])[1]);
+      walk.sort((a, b) => Math.atan2(b[1] - start[1], b[0] - start[0]) - Math.atan2(a[1] - start[1], a[0] - start[0]));
+      const poly = hull(hit.pts).map(back), pt = back(start);
+      const H = box(hit.pts, 0);
+      return { radius: R, auto: !radius, r, start: pt, poly, points: [pt].concat(walk.map(back)), width: Math.round(Math.max(H[1] - H[0], H[3] - H[2]) * 1000), full: hit.k.indexOf('0') === -1, cross: spots > 1, on, share: hit.s / sum, exact: T.filter(t => exact(t.p)).length, of: T.length, towers: T };
+    }
+
+    /* ---------- บทวิเคราะห์ ---------- */
+    const day2 = d => { const x = new Date(d * DAY * 1000); return x.getUTCDate() + ' ' + ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'][x.getUTCMonth()] + ' ' + (x.getUTCFullYear() + 543); };
+    const span = (a, b) => (a === b ? day2(a) : day2(a) + ' – ' + day2(b));
+    const med = (a, q) => { const x = a.slice().sort((p, r) => p - r); return x[Math.floor((x.length - 1) * (q === undefined ? 0.5 : q))]; };
+    const hh = h => String(h % 24).padStart(2, '0') + ':00';
+    const model = x => (/^\d{14,16}$/.test(x) && !/0{7}$/.test(x) ? x.slice(0, 14) : '');     // หลักท้ายต่างกันระหว่างไฟล์โทรกับเน็ต ไม่ใช่คนละเครื่อง
+    const runs = days => { const o = []; days.slice().sort((a, b) => a - b).forEach(d => { const l = o[o.length - 1]; if (l && d === l[1] + 1) l[1] = d; else o.push([d, d]); }); return o; };
+    function life(ds, number) {
+      const sites = ds.sites, ev = ds.ev.filter(e => e.n === number), out = [];
+      if (!ev.length) return out;
+      const put = (k, icon, title, text, why, sure, more) => out.push(Object.assign({ k, icon, title, text, why, sure: sure || '' }, more));
+      const S = E.sleep(ev, sites), b = S.now, T = E.sleepTime(b), W = E.work(ev, sites, S.base);
+      const total = new Set(ev.map(e => E.dayOf(e.t))).size;
+      const loc = ev.filter(e => e.s >= 0), home = new Set(b ? b.siteIdx : []);
+      const homeKeys = new Set((b ? b.siteIdx : []).map(i => place(sites[i])));
+      const atHome = e => home.has(e.s) || homeKeys.has(place(sites[e.s]));
+      if (b) {
+        put('home', 'moon', 'ที่พักน่าจะอยู่แถวนี้', b.place + (T ? ' · นอนราว ' + E.hm(T.from) + '–' + E.hm(T.to) : '') + (S.moved ? ' · เพิ่งย้ายมาช่วง 30 วันล่าสุด เดิมอยู่ ' + S.base.place : ''), 'พบช่วง 00:00–05:00 ' + b.nights + ' จาก ' + b.of + ' คืน' + (T ? ' · เวลานอนดูจาก' + T.why.join(' + ') : ' · ข้อมูลไม่พอบอกเวลานอน'), b.level, { s: b.siteIdx[0] });
+        // ชั่วโมงที่มักอยู่เบส: สัดส่วนวันที่ใช้เครื่องแล้วอยู่เบส
+        const hrs = Array.from({ length: 24 }, () => ({ on: new Set(), all: new Set() }));
+        const from = S.moved ? S.last - 30 : -Infinity;
+        loc.forEach(e => { const d = E.dayOf(e.t); if (d <= from) return; const h = hrs[Math.floor(E.secOf(e.t) / 3600)]; h.all.add(d); if (atHome(e)) h.on.add(d); });
+        const ok = hrs.map(h => (h.all.size >= 7 ? h.on.size / h.all.size : null));
+        // ชั่วโมงที่ไม่ค่อยใช้เครื่อง (เช่นตอนหลับ) ใช้ค่าต่ำสุดของชั่วโมงข้างเคียง ไม่เกิน 4 ชั่วโมงติดกัน
+        const seen = ok.slice();
+        seen.forEach((v, i) => { if (v !== null) return; let a = 1, z = 1; while (a < 24 && seen[(i + 24 - a) % 24] === null) a++; while (z < 24 && seen[(i + z) % 24] === null) z++; ok[i] = a + z - 1 <= 4 ? Math.min(seen[(i + 24 - a) % 24], seen[(i + z) % 24]) : 0; });
+        let best = null;
+        for (let i = 0; i < 24; i++) { if (ok[i] < 0.8) continue; let j = i; while (j - i < 23 && ok[(j + 1) % 24] >= 0.8) j++; if (!best || j - i > best[1] - best[0]) best = [i, j]; }
+        if (best) {
+          const r = []; for (let i = best[0]; i <= best[1]; i++) r.push(ok[i % 24]);
+          put('find', 'clock', 'ช่วงที่มีโอกาสพบที่พักมากที่สุด', best[1] - best[0] === 23 ? 'อยู่แถวที่พักแทบทั้งวัน' : hh(best[0]) + '–' + hh(best[1] + 1) + ' น.', 'วันที่ใช้เครื่องในช่วงนี้ อยู่แถวที่พักอย่างน้อย ' + Math.round(Math.min(...r) * 100) + '%', S.moved ? 'ปานกลาง' : b.level, { s: b.siteIdx[0] });
+        }
+        const late = {};
+        ev.forEach(e => { if ((e.k === 'out' || (e.k === 'in' && e.d > 0)) && E.secOf(e.t) < 4 * 3600) late[E.dayOf(e.t)] = 1; });
+        const n = Object.keys(late).length;
+        if (n >= 5 && n / total >= 0.2) put('late', 'phone', 'คุยโทรศัพท์หลังเที่ยงคืนบ่อย', n + ' จาก ' + total + ' วัน', 'นับสายที่คุยจริงช่วง 00:00–04:00', '');
+      }
+      const w = W.list[0];
+      if (w && w.days >= 3) {
+        const o = W.list.find(x => !x.home && x.days >= 3 && x.share >= 0.3);
+        const sure = x => (x.of >= 15 && x.share >= 0.5 ? 'สูง' : x.of >= 7 && x.share >= 0.3 ? 'ปานกลาง' : 'ต่ำ');
+        if (o) put('work', 'pin', 'กลางวันวันทำงาน น่าจะอยู่ที่นี่', o.place, 'จ.–ศ. 09:00–17:00 พบ ' + o.days + ' จาก ' + o.of + ' วัน', sure(o), { s: o.siteIdx[0] });
+        else if (w.home) put('work', 'pin', 'กลางวันมักอยู่แถวที่พัก', w.place + ' · อาจทำงานที่บ้าน ใกล้บ้าน หรือไม่มีที่ทำงานประจำ', 'จ.–ศ. 09:00–17:00 พบ ' + w.days + ' จาก ' + w.of + ' วัน', sure(w), { s: w.siteIdx[0] });
+      }
+      // ที่ไปประจำ: ต้องแวะอยู่ (ไม่ใช่ทางผ่าน) และซ้ำวันเดิม หรือซ้ำหลายวัน
+      const workKey = new Set(W.list.filter(x => x.days >= 3).slice(0, 1).concat(W.list.filter(x => !x.home && x.share >= 0.3)).map(x => x.key));
+      const weeks = Math.max(1, total / 7), habits = [];
+      Object.entries(by(loc.filter(e => !atHome(e)), e => place(sites[e.s]))).forEach(([key, list]) => {
+        if (workKey.has(key)) return;
+        const days = by(list, e => E.dayOf(e.t));
+        // ช่วงที่อยู่ต่อเนื่องนานสุดของวัน (หายไปเกิน 90 นาที = คนละรอบ เช่นทางผ่านเช้า-เย็น)
+        Object.keys(days).forEach(d => { let cur = [], best = []; days[d].forEach(e => { if (cur.length && e.t - cur[cur.length - 1].t > 5400) cur = []; cur.push(e); if (!best.length || cur[cur.length - 1].t - cur[0].t >= best[best.length - 1].t - best[0].t) best = cur.slice(); }); days[d] = best; });
+        const stay = Object.keys(days).filter(d => { const x = days[d]; return x[x.length - 1].t - x[0].t >= 2700; }).map(Number);
+        if (stay.length < 4) return;
+        const g = by(stay, dow), top = Object.keys(g).sort((a, c) => g[c].length - g[a].length)[0], share = g[top].length / stay.length;
+        const weekly = share >= 0.6 && g[top].length >= 4 && g[top].length / weeks >= 0.4;
+        const pick = weekly ? g[top] : stay;
+        const a = med(pick.map(d => E.secOf(days[d][0].t))), z = med(pick.map(d => E.secOf(days[d][days[d].length - 1].t)));
+        const c = by(list, e => e.s), s = Number(Object.keys(c).sort((p, q) => c[q].length - c[p].length)[0]);
+        habits.push({ n: pick.length, weekly, text: E.placeText(sites[s]) + (weekly ? ' · ทุกวัน' + DOW[top] : '') + ' ราว ' + E.hm(a) + '–' + E.hm(z), why: (weekly ? 'วัน' + DOW[top] + ' ' + g[top].length + ' ครั้ง' : 'แวะอยู่เกิน 45 นาที ' + stay.length + ' วัน') + ' จากข้อมูล ' + total + ' วัน', s });
+      });
+      habits.sort((a, c) => c.weekly - a.weekly || c.n - a.n).slice(0, 4).forEach(h => put('habit', 'refresh', h.weekly ? 'ไปเป็นประจำทุกสัปดาห์' : 'แวะบ่อย', h.text, h.why, h.weekly && h.n >= 6 ? 'สูง' : 'ปานกลาง', { s: h.s }));
+      if (b && S.groups) {
+        const prov = b.main.prov, trip = {};
+        S.groups.forEach(g => { const s = sites[g.sites[0].i]; if (s.prov && s.prov !== prov) trip[s.prov] = (trip[s.prov] || []).concat(g.days); });
+        const l = Object.entries(trip).sort((x, y) => y[1].length - x[1].length);
+        if (l.length) put('trip', 'map', 'ค้างคืนจังหวัดอื่น', l.slice(0, 4).map(([p, d]) => p + ' ' + d.length + ' คืน').join(' · '), l.slice(0, 3).map(([p, d]) => p + ': ' + runs(d).slice(0, 4).map(x => span(x[0] - 1, x[1])).join(', ')).join(' · '), '');
+      }
+      const call = ev.filter(e => (e.k === 'out' || e.k === 'in') && e.b && e.b.length >= 9);
+      if (call.length >= 5) {
+        const t = E.contacts(call)[0];
+        put('talk', 'phone', 'คุยบ่อยที่สุด', t.b + ' · ' + (t.out + t.in) + ' สาย', 'โทรออก ' + t.out + ' รับสาย ' + t.in + ' ใน ' + t.days.size + ' วัน', '');
+        const last = {};
+        call.forEach(e => { const d = E.dayOf(e.t - 4 * 3600), s = E.secOf(e.t - 4 * 3600); if (s >= 16 * 3600) last[d] = e.b; });       // 20:00–04:00
+        const c = by(Object.values(last), x => x), n = Object.keys(last).length, f = Object.keys(c).sort((p, q) => c[q].length - c[p].length)[0];
+        if (n >= 7 && c[f].length >= 5 && c[f].length / n >= 0.3) put('bed', 'moon', 'คนที่คุยก่อนนอนบ่อยที่สุด', f, 'เป็นสายสุดท้ายหลัง 20:00 ' + c[f].length + ' จาก ' + n + ' คืน', '');
+      }
+      const dev = {};
+      ev.forEach(e => { const m = model(e.imei); if (!m) return; const x = dev[m] = dev[m] || { id: m, n: 0, first: e.t, last: e.t }; x.n++; x.first = Math.min(x.first, e.t); x.last = Math.max(x.last, e.t); });
+      const list = Object.values(dev).filter(x => x.n >= 3).sort((x, y) => x.first - y.first);
+      if (list.length > 1) {
+        const swap = list.every((x, i) => !i || x.first >= list[i - 1].last - DAY);
+        put('device', 'phone', swap ? 'เปลี่ยนเครื่อง' : 'ใช้ซิมนี้กับหลายเครื่อง', list.length + ' เครื่อง' + (swap ? ' · เครื่องล่าสุดเริ่ม ' + day2(E.dayOf(list[list.length - 1].first)) : ' สลับกัน'), list.slice(0, 5).map(x => 'IMEI ' + x.id + ' (' + span(E.dayOf(x.first), E.dayOf(x.last)) + ')').join(' · '), '', { list });
+      }
+      const lim = ev.some(e => e.k === 'data') ? DAY : 3 * DAY, quiet = [];
+      let end = ev[0].t;
+      ev.forEach(e => { if (e.t - end >= lim) quiet.push([end, e.t]); end = Math.max(end, e.e, e.t); });
+      if (quiet.length) { const q = quiet.slice().sort((x, y) => (y[1] - y[0]) - (x[1] - x[0])); put('silent', 'alert', 'ช่วงที่ไม่มีการใช้เลย', quiet.length + ' ช่วง · นานสุด ' + Math.round((q[0][1] - q[0][0]) / DAY) + ' วัน', q.slice(0, 4).map(x => span(E.dayOf(x[0]), E.dayOf(x[1]))).join(', ') + ' · อาจปิดเครื่อง เปลี่ยนซิม หรือข้อมูลขาด', ''); }
+      // เทียบกับเบอร์อื่นในชุดเดียวกัน
+      E.numbers(ds).filter(n => n !== number).slice(0, 12).forEach(n => {
+        const o = ds.ev.filter(e => e.n === n), s = E.sleep(o, sites), why = [], t = [];
+        const same = Array.from(new Set(o.map(e => model(e.imei)).filter(m => m && dev[m])));
+        if (same.length) { t.push('เครื่องเดียวกัน'); why.push('IMEI ' + same[0]); }
+        if (b && s.now && s.now.nights >= 3 && (s.now.key === b.key || homeKeys.has(place(s.now.main)))) { t.push('นอนที่เดียวกัน'); why.push(s.now.nights + ' จาก ' + s.now.of + ' คืน'); }
+        const k = call.filter(e => e.b === n).length;
+        if (k) { t.push('โทรหากัน'); why.push(k + ' สาย'); }
+        if (t.length) put('with', 'users', 'เกี่ยวข้องกับอีกเบอร์ในชุดนี้', n + ' · ' + t.join(' · '), why.join(' · '), '');
+      });
+      return out;
+    }
+
+    /* ---------- Excel: เพิ่ม 2 ชีตต่อจากสรุป ---------- */
+    function workbook(X, ds, number, coord) {
+      const wb = E.workbook(X, ds, number, coord), nums = number ? [number] : E.numbers(ds), rows = [], walk = [];
+      const LV = { pin: 'ปักเอง', site: 'ค้นจากชื่อเสา', tam: 'กลางตำบล', amp: 'กลางอำเภอ', prov: 'กลางจังหวัด' }, r5 = v => Math.round(v * 1e5) / 1e5;
+      nums.forEach(n => {
+        life(ds, n).forEach(x => rows.push([n, x.title, x.text, x.why, x.sure]));
+        const ev = ds.ev.filter(e => e.n === n), S = E.sleep(ev, ds.sites);
+        clusters(ev, ds.sites, coord || (() => null), S, E.work(ev, ds.sites, S.base)).forEach(c => {
+          const s = scope(c);
+          if (!s) return;
+          s.points.forEach((p, i) => walk.push([n, c.title, i ? 'จุดเดิน ' + (i + 1) : 'จุดเริ่ม', c.place, r5(p[0]), r5(p[1]), i ? '' : (s.cross && s.full ? 'ทุกวงซ้อนกัน กว้างราว ' + s.width + ' ม.' : s.cross ? 'วงซ้อนกันบางส่วน' : 'มีเสาจุดเดียว ยังไม่มีจุดตัด'), '', '']));
+          c.towers.concat(c.far).forEach(t => walk.push([n, c.title, c.far.indexOf(t) === -1 ? 'เสา' : 'เสา (พิกัดไกลผิดปกติ ไม่ใช้คำนวณ)', t.site.name, t.p ? r5(t.p[0]) : '', t.p ? r5(t.p[1]) : '', t.p ? LV[t.p[2]] : 'ไม่มีพิกัด', t.cells.join(', '), t.swing]));
+        });
+      });
+      const put = (name, at, head, body, types, widths) => { X.utils.book_append_sheet(wb, E.sheet(X, head, body, types, widths), name); wb.SheetNames.splice(at, 0, wb.SheetNames.pop()); };
+      put('บทวิเคราะห์', 1, ['เบอร์โทรศัพท์', 'เรื่อง', 'ผลวิเคราะห์', 'ดูจาก', 'ความมั่นใจ'], rows, ['', '', '', '', ''], [14, 32, 60, 70, 12]);
+      put('จุดเดินเบส', 2, ['เบอร์โทรศัพท์', 'พื้นที่', 'จุด', 'ชื่อ/ตำบล', 'ละติจูด', 'ลองจิจูด', 'หมายเหตุ', 'รหัสเสา (LAC-CI / TAC-ECI)', 'สลับกัน (ครั้ง)'], walk, ['', '', '', '', 'n', 'n', '', '', 'n'], [14, 18, 30, 36, 11, 11, 36, 44, 13]);
+      return wb;
+    }
+    return { swings, clusters, scope, inside, life, workbook };
+  })();
+</script>

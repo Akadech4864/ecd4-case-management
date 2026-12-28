@@ -3,7 +3,7 @@
      หน้ากลาง: โยน zip/CSV ทุกเบอร์ → จัดระเบียบ (phoneengine) → ดูเบสนอน/แผนที่ → แยกเบอร์เก็บเข้าแต่ละคดี
      - ไฟล์อ่านในเครื่องผู้ใช้ ส่งขึ้นระบบเมื่อกดบันทึกเท่านั้น (ยกเว้นชื่อเสา ใช้หาพิกัด)
      - รหัส zip ไม่อยู่ในโค้ด: ผู้ดูแลตั้งไว้ในระบบ หรือพิมพ์ตอนเปิด */
-  const Tel = { seq: 0, home: null, error: '', q: '', ds: null, name: '', files: [], saved: {}, num: '', tab: 'sleep', f: { kind: '', from: null, to: null, hr: '' }, day: null, pts: null, geo: '', limit: 100, map: null, cache: null };
+  const Tel = { seq: 0, home: null, error: '', q: '', ds: null, name: '', files: [], saved: {}, num: '', tab: 'sleep', f: { kind: '', from: null, to: null, hr: '' }, day: null, pts: null, geo: '', limit: 100, map: null, cache: null, area: '', rad: 0 };
   const TEL_ZIP = { src: 'https://cdn.jsdelivr.net/npm/@zip.js/zip.js@2.7.57/dist/zip-full.min.js', sri: 'sha384-5lhPIyBaZaWVjNfaWwoygPj62A4lnwGSMuH2rR06C6vXyoB9vzB33Z1Exe3+OulH' };
   const TEL_HR = [['', 'ทั้งวัน'], ['0-5', 'ดึก 00–05'], ['5-9', 'เช้า 05–09'], ['9-17', 'กลางวัน 09–17'], ['17-24', 'เย็น–ค่ำ 17–24']];
   const TEL_LV = { pin: 'ปักเอง', site: 'ค้นจากชื่อเสา', tam: 'กลางตำบล', amp: 'กลางอำเภอ', prov: 'กลางจังหวัด' };
@@ -137,6 +137,7 @@
       if (Tel.ds !== ds) return null;
       if (!r || !r.success) throw new Error((r && r.message) || 'หาพิกัดไม่สำเร็จ');
       r.pts.forEach((p, i) => { if (p) Tel.pts[telKey(sites[i])] = p; });
+      Tel.ptsN = (Tel.ptsN || 0) + 1;
       return r;
     };
     try {
@@ -248,9 +249,9 @@
     const dates = a.ev.length ? telDay(PhoneEngine.dayOf(a.ev[0].t)) + ' – ' + telDay(PhoneEngine.dayOf(a.ev[a.ev.length - 1].t)) : '';
     sub.textContent = [Tel.num, a.who[0] && a.who[0].name, dates, telN(a.ev.length) + ' รายการ', Tel.ds.dup ? 'ตัดซ้ำทั้งชุด ' + telN(Tel.ds.dup) : ''].filter(Boolean).join(' · ');
     const geo = nsEl('small', 'bk-m', Tel.geo); geo.id = 'telGeo'; geo.setAttribute('role', 'status');
-    wrap.append(sub, hrSeg([['sleep', 'เบสนอน'], ['map', 'แผนที่'], ['talk', 'คู่สนทนา'], ['rows', 'รายการ']], Tel.tab, k => { Tel.tab = k; telDraw(); }, 'มุมมอง'), geo);
+    wrap.append(sub, hrSeg([['sleep', 'เบสนอน'], ['life', 'พฤติกรรม'], ['walk', 'จุดเดินเบส'], ['map', 'แผนที่'], ['talk', 'คู่สนทนา'], ['rows', 'รายการ']], Tel.tab, k => { Tel.tab = k; telDraw(); }, 'มุมมอง'), geo);
     if (Tel.ds.badId || Tel.ds.badTime) wrap.append(nsEl('p', 'pp-hint', [Tel.ds.badId ? 'IMSI/IMEI ไม่ครบหลัก ' + telN(Tel.ds.badId) + ' รายการ (ไฟล์เคยถูกบันทึกด้วย Excel ใช้ไฟล์ต้นฉบับจะครบ)' : '', Tel.ds.badTime ? 'อ่านเวลาไม่ได้ ' + telN(Tel.ds.badTime) + ' บรรทัด' : ''].filter(Boolean).join(' · ')));
-    ({ sleep: telSleep, map: telMapTab, talk: telTalk, rows: telRows })[Tel.tab](wrap, a);
+    ({ sleep: telSleep, life: telLife, walk: telWalk, map: telMapTab, talk: telTalk, rows: telRows })[Tel.tab](wrap, a);
   }
 
   /* ---------- เบสนอน ---------- */
@@ -382,6 +383,7 @@
     const a = telA();
     const map = Tel.map = L.map(host, { scrollWheelZoom: false });
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(map);
+    if (Tel.tab === 'walk') return telWalkMap(map);
     const sleep = Tel.tab === 'sleep';
     const own = new Set(a.sleep.now ? a.sleep.now.siteIdx : []);
     const list = PhoneEngine.bySite(sleep ? a.ev.filter(e => own.has(e.s)) : telFiltered(), Tel.ds.sites);
@@ -402,6 +404,92 @@
     else map.setView([13.75, 100.5], 6);
     Tel.focus = undefined;
     if (!sleep) { const lg = L.control({ position: 'bottomleft' }); lg.onAdd = () => { const d = nsEl('div', 'tel-ml'); [['#0B57D0', 'เบสนอน'], ['#B4520A', 'ที่อื่น']].forEach(([c, t]) => { const s = nsEl('span'); const i = nsEl('i'); i.style.background = c; s.append(i, t); d.append(s); }); d.append(nsEl('small', '', 'วงใหญ่ = มาหลายวัน')); return d; }; lg.addTo(map); }
+  }
+  /* ---------- พฤติกรรม ---------- */
+  function telLife(wrap, a) {
+    const list = a.life || (a.life = PhoneLife.life(Tel.ds, Tel.num));
+    if (!list.length) return wrap.append(hrEmpty('ข้อมูลไม่พอวิเคราะห์', '', 'alert'));
+    const box = nsEl('div', 'tel-lifes');
+    list.forEach(x => {
+      const c = nsEl('section', 'ns-card tel-life');
+      const g = nsEl('div', 'ns-g');
+      g.append(nsEl('small', '', x.title), nsEl('b', '', x.text), nsEl('small', '', x.why));
+      c.append(nsIcon(x.icon), g);
+      if (x.sure) c.append(nsEl('span', 'tel-sure', 'มั่นใจ' + x.sure));
+      if (x.s !== undefined) { const b = hbBtn('', 'pin', () => telGo(x.s)); b.setAttribute('aria-label', 'ดู ' + x.title + ' บนแผนที่'); c.append(b); }
+      box.append(c);
+    });
+    wrap.append(box, nsEl('p', 'pp-hint', 'เป็นการคาดจากเสาและเวลาที่ใช้เครื่อง ต้องตรวจกับหลักฐานอื่นก่อนสรุป'));
+  }
+
+  /* ---------- จุดเดินเบส ---------- */
+  const telAreas = a => { if (!a.areas || a.areaPts !== Tel.pts || a.areaN !== Tel.ptsN) { a.areaPts = Tel.pts; a.areaN = Tel.ptsN; a.areas = PhoneLife.clusters(a.ev, Tel.ds.sites, telPt, a.sleep, a.work); } return a.areas; };
+  const telArea = () => { const l = telAreas(telA()); return l.find(c => c.k === Tel.area) || l[0] || null; };
+  const telScope = () => { const c = telArea(); return c ? PhoneLife.scope(c, Tel.rad || null) : null; };
+  const telLL = p => p[0].toFixed(5) + ', ' + p[1].toFixed(5);
+  const telGm = p => 'https://www.google.com/maps?q=' + p[0].toFixed(5) + ',' + p[1].toFixed(5);
+  function telWalk(wrap, a) {
+    const areas = telAreas(a);
+    if (!areas.length) return wrap.append(hrEmpty('ยังไม่มีจุดให้เดิน', 'ข้อมูลไม่พอบอกพื้นที่ที่อยู่ประจำ', 'pin'));
+    const c = telArea(), s = telScope();
+    if (areas.length > 1) wrap.append(hrChips(areas.map(x => [x.k, x.title]), c.k, k => { Tel.area = k; telDraw(); }));
+    if (s) {
+      const h = nsEl('section', 'ns-card tel-hero'), l = nsEl('div'), r = nsEl('div');
+      l.append(nsEl('small', '', 'เริ่มเดินที่'), nsEl('b', 'tel-big', telLL(s.start)), nsEl('span', '', c.place + ' · ' + c.when));
+      const acts = nsEl('div', 'hr-acts');
+      const g = nsEl('a', 'ns-btn yl', 'นำทาง'); g.href = telGm(s.start); g.target = '_blank'; g.rel = 'noopener noreferrer';
+      acts.append(g, hbBtn('คัดลอกส่งชุดเดินเบส', 'copy', telWalkCopy));
+      r.append(nsEl('small', '', !s.cross ? 'มีเสาจุดเดียว ยังไม่มีจุดตัด' : s.full ? 'ทุกวงซ้อนกัน' : 'รัศมีนี้ซ้อนกันบางเสา'), nsEl('b', 'tel-big', 'กว้างราว ' + (s.width >= 1000 ? (s.width / 1000).toFixed(1) + ' กม.' : Math.round(s.width / 50) * 50 + ' ม.')), nsEl('span', '', 'เสา ' + c.towers.length + ' ต้น · สลับกัน ' + telN(c.swing) + ' ครั้ง ใน ' + c.days + ' วัน'));
+      h.append(l, r, acts);
+      wrap.append(h);
+      if (s.exact < s.of) wrap.append(nsEl('p', 'bk-new', 'พิกัดเสาแม่นแล้ว ' + s.exact + ' จาก ' + s.of + ' ต้น ที่เหลือใช้กลางตำบล จุดตัดจึงกว้าง กด "แก้พิกัด" ใส่พิกัดจริงจะแคบลง'));
+      wrap.append(hrSeg([['0', 'อัตโนมัติ'], ['0.5', '0.5 กม.'], ['1', '1 กม.'], ['2', '2 กม.'], ['3', '3 กม.'], ['5', '5 กม.']], String(Tel.rad), k => { Tel.rad = Number(k); telDraw(); }, 'รัศมีเสา'));
+      const m = nsEl('div', 'tel-map tall'); m.id = 'telMap';
+      wrap.append(m, nsEl('p', 'pp-hint', 'รัศมี' + (s.auto ? 'อัตโนมัติ ' : ' ') + s.radius + ' กม. เป็นค่าประมาณ พื้นที่สีเหลืองคือจุดเริ่มค้นหา ไม่ใช่ที่อยู่'));
+    } else wrap.append(hrEmpty('ยังไม่มีพิกัดเสา', 'กด "แก้พิกัด" ที่เสาด้านล่าง', 'pin'));
+    wrap.append(nsEl('h2', 'hr-h', 'เสาที่ต้องจับสัญญาณให้ได้'));
+    const box = nsEl('section', 'ns-card hr-list');
+    const line = (t, tag, note) => {
+      const r = nsEl('div', 'ns-li tel-tw'), g = nsEl('span', 'ns-g');
+      g.append(nsEl('b', '', t.site.name), nsEl('small', '', note || (t.swing ? 'สลับกัน ' + telN(t.swing) + ' ครั้ง · ' : '') + 'ใช้ ' + telN(t.n) + ' ครั้ง ' + t.days + ' วัน'), nsEl('small', 'tel-tm', t.cells.join('  ')));
+      r.append(nsEl('span', 'tel-no', tag), g, hbBtn('แก้พิกัด', '', () => telPin(t.site, t.p || [13.75, 100.5])));
+      box.append(r);
+    };
+    c.towers.forEach((t, i) => line(t, String(i + 1)));
+    c.far.forEach(t => line(t, '!', 'พิกัดไกลผิดปกติ ไม่นำมาคิด ตรวจพิกัดเสานี้'));
+    wrap.append(box);
+  }
+  function telWalkText() {
+    const c = telArea(), s = telScope();
+    if (!s) return '';
+    return ['จุดเดินเบส: ' + c.title + ' (' + c.when + ')', c.place, ''].concat(s.points.map((p, i) => (i ? 'จุดเดิน ' + (i + 1) : 'จุดเริ่ม') + ': ' + telLL(p) + '\n' + telGm(p)),
+      ['', 'เสาที่ต้องจับสัญญาณให้ได้ (LAC-CI / TAC-ECI)'], c.towers.map((t, i) => (i + 1) + '. ' + t.site.name + ': ' + t.cells.join(', ')), ['', 'เป็นพื้นที่เริ่มค้นหาจากสัญญาณเสา ไม่ใช่ที่อยู่']).join('\n');
+  }
+  async function telWalkCopy() {
+    try { await navigator.clipboard.writeText(telWalkText()); telToast('คัดลอกแล้ว วางในแชตได้เลย'); }
+    catch (e) { Swal.fire({ title: 'คัดลอกข้อความนี้', input: 'textarea', inputValue: telWalkText(), confirmButtonText: 'ปิด' }); }
+  }
+  function telWalkMap(map) {
+    const c = telArea(), s = telScope();
+    if (!s) return map.setView([13.75, 100.5], 6);
+    const tag = (cls, t) => L.divIcon({ className: '', html: '<span class="tel-pinn ' + cls + '">' + t + '</span>', iconSize: [28, 28], iconAnchor: [14, 14] });
+    s.towers.forEach((t, i) => L.circle([t.p[0], t.p[1]], { radius: s.r[i] * 1000, color: '#0B57D0', weight: 1.5, fillOpacity: 0.05, interactive: false }).addTo(map));
+    const area = L.polygon(s.poly, { color: '#8A6A00', weight: 2, fillColor: '#FFD403', fillOpacity: 0.45, interactive: false }).addTo(map);
+    // เสาที่ยังใช้พิกัดกลางตำบลเดียวกัน = หมุดเดียว รวมเลข
+    const spots = {};
+    s.towers.forEach(t => { const k = t.p[0] + ',' + t.p[1]; (spots[k] = spots[k] || []).push(t); });
+    Object.values(spots).forEach(l => {
+      const pop = nsEl('div', 'tel-pop');
+      l.forEach(t => { const d = nsEl('div'); d.append(nsEl('b', '', t.site.name), nsEl('span', '', 'สลับกัน ' + telN(t.swing) + ' ครั้ง · ใช้ ' + telN(t.n) + ' ครั้ง'), nsEl('small', '', t.cells.join(', '))); pop.append(d); });
+      L.marker([l[0].p[0], l[0].p[1]], { icon: tag('tw', l.map(t => c.towers.indexOf(t) + 1).join(',')), title: l.map(t => t.site.name).join(', ') }).bindPopup(pop).addTo(map);
+    });
+    s.points.forEach((p, i) => { const pop = nsEl('div', 'tel-pop'), g = nsEl('a', '', 'เปิดใน Google Maps'); g.href = telGm(p); g.target = '_blank'; g.rel = 'noopener noreferrer'; pop.append(nsEl('b', '', i ? 'จุดเดิน ' + (i + 1) : 'จุดเริ่ม'), nsEl('span', '', telLL(p)), g); L.marker([p[0], p[1]], { icon: tag(i ? 'wk' : 'wk go', 'ABCDE'[i]), zIndexOffset: 500 - i, title: i ? 'จุดเดิน ' + (i + 1) : 'จุดเริ่ม' }).bindPopup(pop).addTo(map); });
+    const lg = L.control({ position: 'bottomleft' });
+    lg.onAdd = () => { const d = nsEl('div', 'tel-ml'); [['#0B57D0', 'เสา 1–' + c.towers.length], ['#FFD403', 'จุดเดิน A–E']].forEach(([k, t]) => { const x = nsEl('span'), i = nsEl('i'); i.style.background = k; x.append(i, t); d.append(x); }); return d; };
+    lg.addTo(map);
+    const bd = area.getBounds();
+    s.towers.forEach(t => bd.extend([t.p[0], t.p[1]]));
+    map.fitBounds(bd, { padding: [40, 40], maxZoom: 16 });
   }
   function telPop(s) {
     const box = nsEl('div', 'tel-pop');
@@ -425,7 +513,7 @@
       if (!m) return hrWarn('ใส่พิกัด เช่น 13.7563, 100.5018');
       if (!await ppCall('apiPhonePin', [{ name: site.name, prov: site.prov, amp: site.amp, tam: site.tam }, Number(m[1]), Number(m[2])])) return;
       sh.close();
-      if (Tel.pts) { Tel.pts[telKey(site)] = [Number(m[1]), Number(m[2]), 'pin', 0]; telDraw(); }
+      if (Tel.pts) { Tel.pts[telKey(site)] = [Number(m[1]), Number(m[2]), 'pin', 0]; Tel.ptsN = (Tel.ptsN || 0) + 1; telDraw(); }
     })]);
   }
 
@@ -446,7 +534,7 @@
   function telMore(wrap, n) { if (n > Tel.limit) wrap.append(hbBtn('ดูเพิ่ม (' + telN(n - Tel.limit) + ')', '', () => { Tel.limit += 300; telDraw(); })); }
 
   /* ---------- Excel / เก็บเข้าคดี ---------- */
-  const telBook = (ds, num) => XLSX.write(PhoneEngine.workbook(XLSX, ds, num, telPt), { type: 'array', bookType: 'xlsx', compression: true });
+  const telBook = (ds, num) => XLSX.write(PhoneLife.workbook(XLSX, ds, num, telPt), { type: 'array', bookType: 'xlsx', compression: true });
   const TEL_XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   async function telExcel() {
     const nums = PhoneEngine.numbers(Tel.ds);
@@ -522,6 +610,7 @@
   {
     Object.assign(NsIcons, {
       phone: NsIcons.phone || '<path d="M8 3.5h8A1.5 1.5 0 0 1 17.5 5v14a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 19V5A1.5 1.5 0 0 1 8 3.5zM10.5 17.5h3"/>',
+      map: NsIcons.map || '<path d="M9 5 3.500 7.500v12L9 17l6 2.500 5.500-2.500V5L15 7.500zM9 5v12M15 7.500v12"/>',
       moon: NsIcons.moon || '<path d="M19.5 14A8 8 0 0 1 10 4.5 8 8 0 1 0 19.5 14z"/>',
       key: NsIcons.key || '<path d="M14.5 9.5a4 4 0 1 0-3.800 4L12 15h2v2h2v2h3v-3l-5-5"/>'
     });
@@ -534,7 +623,9 @@
       h + '.tel-nc{display:flex;flex-direction:column;gap:8px}' + h + '.tel-nights{width:100%;height:auto;max-width:980px}' + h + '.tel-nights text{font-size:9.5px;fill:var(--ns-ink3)}' + h + '.tel-nights .gr{stroke:var(--ns-line);stroke-width:1}' + h + '.tel-nights .in{fill:var(--ns-link)}' + h + '.tel-nights .out{fill:var(--ns-ink3);opacity:.45}' + h + '.tel-nights .zz{fill:var(--ns-acc);opacity:.28}' +
       h + '.tel-lg{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:.8125rem;color:var(--ns-ink2)}' + h + '.tel-lg i{display:inline-block;width:12px;height:10px;border-radius:2px;margin-right:6px}' + h + '.tel-lg .in{background:var(--ns-link)}' + h + '.tel-lg .out{background:var(--ns-ink3);opacity:.45}' + h + '.tel-lg .zz{background:var(--ns-acc);opacity:.5}' +
       h + '.tel-t{padding:0;overflow:auto;max-height:70vh}' + h + '.tel-t table{width:100%;border-collapse:collapse;font-size:.875rem;font-variant-numeric:tabular-nums}' + h + '.tel-t th{position:sticky;top:0;background:var(--ns-tile);text-align:left;font-weight:600;padding:9px 12px;white-space:nowrap}' + h + '.tel-t td{padding:8px 12px;border-top:1px solid var(--ns-line);vertical-align:top}' + h + '.tel-tm{min-width:48px;font-variant-numeric:tabular-nums}' + h + '.tel input[type=date]{width:auto}' +
-      '@media (max-width:640px){' + h + '.tel-hero{grid-template-columns:1fr}' + h + '.tel-map{height:260px}}';
+      h + '.tel .ns-seg{max-width:100%;overflow-x:auto;scrollbar-width:none}' + h + '.tel .ns-seg button{flex:none}' + h + '.tel-hero .hr-acts{grid-column:1/-1}' + h + '.tel-lifes{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,360px),1fr));gap:12px}' + h + '.tel-life{display:flex;align-items:flex-start;gap:12px}' + h + '.tel-life .ns-g{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;overflow-wrap:anywhere}' + h + '.tel-life b{font-weight:600}' + h + '.tel-life small{color:var(--ns-ink3)}' + h + '.tel-sure{flex:none;font-size:.75rem;color:var(--ns-ink2);background:var(--ns-tile);border-radius:99px;padding:3px 9px;white-space:nowrap}' + h + '.tel-tw{flex-wrap:wrap}' + h + '.tel-tw .ns-g{min-width:0;overflow-wrap:anywhere}' + h + '.tel-no{flex:none;display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:#0B57D0;color:#fff;font-weight:600;font-size:.8125rem}' +
+      '.tel-pinn{display:grid;place-items:center;min-width:28px;height:28px;padding:0 5px;border-radius:14px;font:600 13px/1 inherit;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.35);white-space:nowrap}.tel-pinn.tw{background:#0B57D0;color:#fff}.tel-pinn.wk{background:#FFD403;color:#00264D}.tel-pinn.go{background:#00264D;color:#FFD403}' +
+      '@media (max-width:640px){' + h + '.tel-life{flex-wrap:wrap}' + h + '.tel-life .ns-g{flex:1 0 calc(100% - 40px)}' + h + '.tel-life .tel-sure{margin-left:34px}' + h + '.tel-hero{grid-template-columns:1fr}' + h + '.tel-map{height:260px}}';
     document.head.append(st);
   }
 </script>

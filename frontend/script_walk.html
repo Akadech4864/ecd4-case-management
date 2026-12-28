@@ -1,0 +1,588 @@
+<script>
+  /* ================= รอบ 95: คดี › เดินเบส =================
+     เดินพร้อมแผนที่สด: เส้นทางที่เดินแล้ว จุดที่ต้องไป รหัสเสาที่จด (LAC-CI / TAC-ECI) และฮีตแมพแยกสีตามเสา
+     - รอบที่กำลังเดินเก็บในเครื่องทุกครั้งที่ขยับ แล้วส่งขึ้นระบบเป็นระยะ: เน็ตหลุดหรือปิดหน้าไม่หาย คนในคดีเห็นกันสด ๆ
+     - เบราว์เซอร์อ่านรหัสเสาจากเครื่องเองไม่ได้ จึงให้กรอก · คำนวณอยู่ใน walkengine */
+  const Walk = { seq: 0, home: null, staff: null, me: '', error: '', caseId: '', data: null, pick: '', zone: '', planId: '', edit: null, live: null, dirty: false, sending: false, net: '', gps: '', pos: null, watch: null, tickTimer: null, sentAt: 0, lock: null, map: null, layer: null, me1: null, view: null, show: { heat: true, track: true, plan: true }, follow: true, done: 0, lastOp: 'AIS', lastSys: '4G' };
+  const walkKey = () => 'ecd4_walk_live_' + ((currentUser && currentUser.userId) || '');      // แยกตามคน: คนถัดไปที่เครื่องนี้ไม่ทับรอบที่ยังไม่ส่ง
+  const WALK_SYNC = 45000, WALK_ROOM = 44000;
+  const WALK_OPS = [['AIS', 'AIS'], ['TRUE', 'TRUE'], ['DTAC', 'DTAC'], ['NT', 'NT'], ['', 'ไม่ระบุ']];
+  const walkId = k => k + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  const walkD = t => telDay(Math.floor((t / 1000 + 7 * 3600) / 86400));
+  const walkH = t => new Date(t + 7 * 3600000).toISOString().slice(11, 16);
+  const walkDayKey = t => new Date(t + 7 * 3600000).toISOString().slice(0, 10);
+  const walkM = m => (m >= 1000 ? (m / 1000).toFixed(2) + ' กม.' : Math.round(m) + ' ม.');
+  const walkDur = ms => { const m = Math.max(0, Math.round(ms / 60000)); return m >= 60 ? Math.floor(m / 60) + ' ชม. ' + (m % 60) + ' นาที' : m + ' นาที'; };
+  const walkOn = () => AppNav.page === 'walk';
+  const walkPerson = id => (Walk.staff || []).find(s => s.staffId === id) || null;
+
+  /* ---------- โหลด ---------- */
+  async function loadWalkPage() {
+    if (!Walk.live) walkResume();
+    walkDraw();
+    const seq = ++Walk.seq;
+    let r = null, s = null, why = '';
+    try { [r, s] = await Promise.all([callApi('apiWalkHome'), Walk.staff ? null : callApi('apiStaffDirectory')]); } catch (e) { why = (e && e.message) || String(e); }
+    if (seq !== Walk.seq) return;
+    if (s && s.success) Walk.staff = s.staff.filter(x => !x.movedAt).sort((a, b) => /สืบสวน/.test(b.team + b.position) - /สืบสวน/.test(a.team + a.position));
+    if (r && r.success) { Walk.home = r; Walk.me = r.staffId; Walk.error = ''; } else Walk.error = (r && r.message) || why || 'โหลดไม่สำเร็จ';
+    if (Walk.live) Walk.caseId = Walk.live.caseId;
+    else if (Walk.home && !Walk.home.cases.some(c => c.id === Walk.caseId)) Walk.caseId = Walk.home.cases.length === 1 ? Walk.home.cases[0].id : '';
+    if (Walk.caseId) await walkLoad(); else walkDraw();
+  }
+  // quiet = รับของคนอื่นระหว่างเดิน ไม่วาดหน้าใหม่ทั้งหน้า
+  async function walkLoad(quiet) {
+    const id = Walk.caseId;
+    if (!quiet) walkDraw();
+    let r = null, why = '';
+    try { r = await callApi('apiWalkCase', id); } catch (e) { why = (e && e.message) || String(e); }
+    if (Walk.caseId !== id) return;
+    if (r && r.success) {
+      r.walks.forEach(w => { w.path = WalkEngine.decode(w.track); });
+      Walk.data = r; Walk.error = '';
+      if (!r.plans.some(p => p.id === Walk.planId)) Walk.planId = r.plans[0] ? r.plans[0].id : '';
+    } else if (!quiet) Walk.error = (r && r.message) || why || 'โหลดไม่สำเร็จ';
+    if (quiet) { if (r && r.success) { walkLayers(); walkLists(); } } else walkDraw();
+  }
+  function walkReset() {
+    if (Walk.watch !== null && navigator.geolocation) navigator.geolocation.clearWatch(Walk.watch);
+    clearInterval(Walk.tickTimer);
+    if (Walk.lock) Walk.lock.release().catch(() => {});
+    if (Walk.map) Walk.map.remove();
+    const p = document.getElementById('walkPage');
+    if (p) p.replaceChildren();
+  }
+
+  /* ---------- รอบที่กำลังเดิน ---------- */
+  function walkKeep() {
+    try {
+      if (!Walk.live) return localStorage.removeItem(walkKey());
+      localStorage.setItem(walkKey(), JSON.stringify({ user: currentUser.userId, dirty: Walk.dirty, walk: Object.assign({}, Walk.live, { path: undefined, track: WalkEngine.encode(Walk.live.path) }) }));
+    } catch (e) { Walk.net = 'เครื่องนี้เก็บข้อมูลค้างไม่ได้ อย่าปิดหน้านี้'; }
+  }
+  function walkResume() {
+    let x = null;
+    try { x = JSON.parse(localStorage.getItem(walkKey()) || 'null'); } catch (e) { x = null; }
+    if (!x || !x.walk || !currentUser || x.user !== currentUser.userId) return;
+    Walk.live = Object.assign({}, x.walk, { path: WalkEngine.decode(x.walk.track) });
+    Walk.dirty = true;
+    Walk.caseId = Walk.live.caseId;
+    if (!Walk.live.end) walkWatch(); else walkSync(true);
+  }
+  function walkWatch() {
+    if (!navigator.geolocation) { Walk.gps = 'เครื่องนี้ไม่มีตำแหน่ง ใส่พิกัดเองได้ตอนจด'; return; }
+    if (Walk.watch !== null) navigator.geolocation.clearWatch(Walk.watch);
+    Walk.gps = 'กำลังหาตำแหน่ง…';
+    Walk.watch = navigator.geolocation.watchPosition(walkFix, walkNoFix, { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
+    clearInterval(Walk.tickTimer);
+    Walk.tickTimer = setInterval(() => { walkStrip(); if (Walk.live && Date.now() - Walk.sentAt > WALK_SYNC) walkSync(); }, 5000);
+    walkAwake();
+  }
+  function walkStop() {
+    if (Walk.watch !== null && navigator.geolocation) navigator.geolocation.clearWatch(Walk.watch);
+    clearInterval(Walk.tickTimer);
+    Walk.watch = null; Walk.gps = '';
+    if (Walk.lock) { Walk.lock.release().catch(() => {}); Walk.lock = null; }
+  }
+  // หน้าจอไม่ดับระหว่างเดิน (จอดับแล้วเบราว์เซอร์หยุดส่งตำแหน่ง)
+  async function walkAwake() {
+    if (!navigator.wakeLock || document.visibilityState !== 'visible' || !Walk.live || Walk.live.end) return;
+    try { Walk.lock = await navigator.wakeLock.request('screen'); } catch (e) { Walk.lock = null; }
+  }
+  document.addEventListener('visibilitychange', () => { if (Walk.live && !Walk.live.end) { walkAwake(); if (document.visibilityState === 'hidden') { walkKeep(); walkSync(); } } });
+  function walkFix(g) {
+    const c = g.coords;
+    Walk.pos = { lat: c.latitude, lng: c.longitude, acc: Math.round(c.accuracy), t: g.timestamp || Date.now() };
+    Walk.gps = '';
+    if (Walk.live && !Walk.live.end && WalkEngine.accept(Walk.live.path, Walk.pos)) { Walk.dirty = true; walkKeep(); }
+    walkMe();
+    walkStrip();
+    const done = walkNow().done.filter(Boolean).length;                    // ถึงจุดใหม่ → หมุดเป็นเครื่องหมายถูกทันที
+    if (done !== Walk.done) { Walk.done = done; walkLayers(); }
+  }
+  function walkNoFix(e) {
+    Walk.gps = e && e.code === 1 ? 'ยังไม่ได้อนุญาตตำแหน่ง เปิดสิทธิ์ตำแหน่งของเว็บนี้ในเบราว์เซอร์ก่อน' : 'หาตำแหน่งไม่ได้ ลองออกที่โล่ง';
+    walkStrip();
+  }
+  // ส่งทั้งรอบ (ส่งซ้ำได้ ไม่ซ้ำรายการ) แล้วรับของคนอื่นในคดี
+  async function walkSync(end) {
+    const w = Walk.live;
+    if (!w || Walk.sending) return false;
+    Walk.sending = true;
+    Walk.sentAt = Date.now();
+    const was = w.points.length + '|' + w.path.length + '|' + w.end + '|' + (w.rev || 0);
+    let ok = !Walk.dirty, r = null;
+    if (Walk.dirty) {
+      try { r = await callApi('apiWalkSave', { id: w.id, caseId: w.caseId, name: w.name, planId: w.planId, start: w.start, end: w.end, walkers: w.walkers, track: WalkEngine.encode(WalkEngine.fit(w.path, WALK_ROOM)), dist: Math.round(WalkEngine.length(w.path)), points: w.points }); } catch (e) { r = null; }
+      ok = !!(r && r.success);
+    }
+    Walk.sending = false;
+    if (Walk.live !== w) return ok;
+    Walk.net = ok ? '' : r && r.message ? r.message : 'ยังส่งไม่ได้ เก็บในเครื่องไว้แล้ว จะส่งเองเมื่อมีเน็ต';
+    if (ok && was === w.points.length + '|' + w.path.length + '|' + w.end + '|' + (w.rev || 0)) Walk.dirty = false;
+    if (ok && w.end) { Walk.live = null; walkStop(); }
+    walkKeep();
+    walkStrip();
+    if (ok && walkOn() && document.visibilityState !== 'hidden') await walkLoad(!end);
+    return ok;
+  }
+
+  /* ---------- ข้อมูลที่กำลังดู ---------- */
+  const walkPlan = () => (Walk.data ? Walk.data.plans.find(p => p.id === Walk.planId) : null) || null;
+  function walkRounds() {
+    const live = Walk.live && Walk.live.caseId === Walk.caseId ? Walk.live : null, l = (Walk.data ? Walk.data.walks : []).filter(w => !live || w.id !== live.id);
+    return live ? [Object.assign({}, live, { live: true, canEdit: true, names: live.walkers.map(id => { const p = walkPerson(id); return p ? ppFull(p) : ''; }).filter(Boolean), dist: WalkEngine.length(live.path) })].concat(l) : l;
+  }
+  function walkPoints() {
+    const live = Walk.live && Walk.live.caseId === Walk.caseId ? Walk.live : null;
+    return (Walk.data ? Walk.data.points : []).filter(p => !live || p.walk !== live.id).concat(live ? live.points.map(p => Object.assign({ walk: live.id }, p)) : []);
+  }
+  function walkNow() {
+    const all = walkRounds(), pts = walkPoints(), plan = walkPlan(), targets = plan ? plan.targets : [];
+    const rounds = all.filter(w => !Walk.pick || w.id === Walk.pick || 'd' + walkDayKey(w.start) === Walk.pick), on = new Set(rounds.map(w => w.id));
+    const every = WalkEngine.zones(pts, targets), zones = WalkEngine.filterZones(every, p => on.has(p.walk));
+    return { all, rounds, points: pts.filter(p => on.has(p.walk)), zones, plan, targets, done: plan ? WalkEngine.passed(plan.points, all.map(w => w.path)) : [] };
+  }
+
+  /* ---------- วาดหน้า ---------- */
+  function walkDraw() {
+    const page = document.getElementById('walkPage');
+    if (!page) return;
+    if (Walk.map) { Walk.view = { c: Walk.map.getCenter(), z: Walk.map.getZoom(), id: Walk.caseId }; Walk.map.remove(); Walk.map = null; }
+    const wrap = nsEl('div', 'pp-page hr-page tel walk' + (Walk.live ? ' is-live' : '')), h = nsEl('div', 'ns-ph'), ready = Walk.caseId && Walk.data;
+    h.append(nsEl('h1', '', 'เดินเบส'), nsEl('span', 'ns-grow'));
+    if (ready) h.append(hbBtn('Excel', 'table', walkExcel), hbBtn('ภาพ', 'map', walkPicture));
+    if (Walk.caseId && !Walk.live) h.append(hbBtn('เริ่มเดิน', 'pin', walkStart, 'yl'));
+    wrap.append(h);
+    if (Walk.error) wrap.append(hrEmpty('เปิดไม่ได้', Walk.error, 'alert'), hbBtn('ลองใหม่', 'refresh', loadWalkPage));
+    else if (!Walk.home) wrap.append(nsEl('p', 'ns-empty', 'กำลังโหลด…'));
+    else if (!Walk.home.cases.length) wrap.append(hrEmpty('ยังไม่มีคดี', 'เดินเบสเก็บเข้าคดี ต้องเป็นทีมของคดีก่อน', 'folder'));
+    else {
+      const bar = nsEl('div', 'walk-bar');
+      if (Walk.home.cases.length > 1) {
+        const s = hrSelect([['', 'เลือกคดี']].concat(Walk.home.cases.map(c => [c.id, c.name])), Walk.caseId);
+        s.setAttribute('aria-label', 'คดี'); s.disabled = !!Walk.live;
+        s.addEventListener('change', () => { Object.assign(Walk, { caseId: s.value, data: null, pick: '', zone: '', planId: '', view: null, edit: null }); if (Walk.caseId) walkLoad(); else walkDraw(); });
+        bar.append(s);
+      }
+      if (ready) {
+        const l = walkRounds(), days = {};
+        l.forEach(w => { const k = 'd' + walkDayKey(w.start); (days[k] = days[k] || []).push(w); });
+        const opt = [['', 'ทุกรอบ (' + l.length + ')']];
+        Object.keys(days).sort().reverse().forEach(k => { opt.push([k, walkD(days[k][0].start) + ' (' + days[k].length + ' รอบ)']); days[k].forEach(w => opt.push([w.id, '– ' + walkH(w.start) + ' ' + w.name])); });
+        const s = hrSelect(opt, Walk.pick);
+        s.setAttribute('aria-label', 'วันและรอบเดิน');
+        s.addEventListener('change', () => { Walk.pick = s.value; Walk.zone = ''; walkLayers(true); walkLists(); });
+        bar.append(s);
+      }
+      wrap.append(bar);
+      if (!Walk.caseId) wrap.append(hrEmpty('เลือกคดีก่อน', '', 'folder'));
+      else if (!Walk.data) wrap.append(nsEl('p', 'ns-empty', 'กำลังโหลด…'));
+      else walkBody(wrap);
+    }
+    nsSwap(page, [wrap]);
+    if (ready) { walkMap(); walkStrip(); walkLists(); }
+  }
+  function walkBody(wrap) {
+    const strip = nsEl('section', 'ns-card walk-live'); strip.id = 'walkLive'; strip.hidden = true;
+    const box = nsEl('div', 'walk-mapbox'), m = nsEl('div', 'tel-map tall'); m.id = 'telMapWalk';
+    box.append(m);
+    const tools = nsEl('div', 'walk-tools');
+    [['heat', 'ฮีตแมพ'], ['track', 'เส้นทาง'], ['plan', 'จุดที่ต้องไป']].forEach(([k, t]) => {
+      const b = nsBtn('pp-chip' + (Walk.show[k] ? ' is-on' : ''), () => { Walk.show[k] = !Walk.show[k]; b.classList.toggle('is-on', Walk.show[k]); b.setAttribute('aria-pressed', String(Walk.show[k])); walkLayers(); });
+      b.textContent = t; b.setAttribute('aria-pressed', String(Walk.show[k]));
+      tools.append(b);
+    });
+    tools.append(nsEl('span', 'ns-grow'), hbBtn('กำหนดจุดเดิน', 'pin', () => walkEdit(true)));
+    const edit = nsEl('div', 'walk-edit'); edit.id = 'walkEdit'; edit.hidden = true;
+    const lists = nsEl('div', 'walk-lists'); lists.id = 'walkLists';
+    wrap.append(strip, edit, box, tools, lists);
+  }
+
+  /* ---------- แถบระหว่างเดิน ---------- */
+  function walkStrip() {
+    const box = document.getElementById('walkLive'), w = Walk.live;
+    if (!box) return;
+    box.hidden = !w;
+    if (!w) return box.replaceChildren();
+    const facts = nsEl('div', 'walk-facts'), put = (k, v) => { const f = nsEl('div'); f.append(nsEl('small', '', k), nsEl('b', '', v)); facts.append(f); };
+    put('เวลา', walkDur((w.end || Date.now()) - w.start));
+    put('ระยะ', walkM(WalkEngine.length(w.path)));
+    put('จดแล้ว', w.points.length + ' จุด');
+    put('GPS', Walk.pos ? '±' + Walk.pos.acc + ' ม.' : '–');
+    const say = [], warn = [Walk.gps, Walk.net].filter(Boolean);
+    if (Walk.pos && !w.end) {
+      const at = [Walk.pos.lat, Walk.pos.lng], n = walkNow();
+      const near = WalkEngine.near(walkPoints(), at, 30), old = walkRounds().filter(x => x.id !== w.id).map(x => x.path);
+      if (near) say.push('แถวนี้จดแล้ว: ' + near.a + '-' + near.c + ' (' + walkD(near.t) + ' ' + walkH(near.t) + ')');
+      else if (WalkEngine.passed([at], old)[0]) say.push('รอบก่อนเดินทางนี้แล้ว');
+      if (n.plan) {
+        const left = n.plan.points.map((p, i) => [i, WalkEngine.dist(at, p)]).filter(x => !n.done[x[0]]).sort((a, b) => a[1] - b[1]);
+        say.push(left.length ? 'จุดต่อไป ' + (left[0][0] + 1) + ' ห่าง ' + walkM(left[0][1]) + ' · เหลือ ' + left.length + ' จุด' : 'ครบทุกจุดแล้ว');
+      }
+    }
+    const acts = nsEl('div', 'hr-acts');
+    if (w.end) acts.append(hbBtn('ส่งอีกครั้ง', 'refresh', () => walkSync(true), 'yl'));
+    else acts.append(hbBtn('จดสัญญาณ', 'plus', () => walkRecord(), 'yl walk-big'), hbBtn('จบรอบ', 'check', walkEnd));
+    const kids = [facts, acts];
+    if (say.length) kids.push(nsEl('p', 'walk-say', say.join(' · ')));
+    warn.forEach(t => kids.push(nsEl('p', 'bk-new', t)));
+    box.replaceChildren(...kids);
+  }
+
+  /* ---------- แผนที่ ---------- */
+  function walkMap() {
+    const host = document.getElementById('telMapWalk');
+    if (!host) return;
+    if (typeof L === 'undefined') return host.replaceChildren(nsEl('p', 'ns-empty', 'โหลดแผนที่ไม่สำเร็จ'));
+    const map = Walk.map = L.map(host, { scrollWheelZoom: true });
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(map);
+    Walk.layer = L.layerGroup().addTo(map);
+    Walk.heat = walkHeat().addTo(map);
+    Walk.me1 = null;
+    map.on('dragstart', () => { Walk.follow = false; });
+    map.on('click', e => { if (Walk.edit) { Walk.edit.points.push([Math.round(e.latlng.lat * 1e6) / 1e6, Math.round(e.latlng.lng * 1e6) / 1e6]); walkLayers(); walkEditBar(); } });
+    const c = L.control({ position: 'topright' });
+    c.onAdd = () => { const b = nsBtn('walk-loc', () => walkHere(), 'ไปที่ตำแหน่งของฉัน'); b.append(nsIcon('pin', 'sm')); L.DomEvent.disableClickPropagation(b); return b; };
+    c.addTo(map);
+    const v = Walk.view && Walk.view.id === Walk.caseId ? Walk.view : null;
+    if (v) map.setView(v.c, v.z); else map.setView([13.75, 100.5], 6);
+    walkLayers(!v);
+    walkMe();
+    if (Walk.edit) walkEditBar();
+  }
+  // ชั้นฮีตแมพ: ผ้าใบเดียวเท่ากรอบแผนที่ วาดใหม่เมื่อเลื่อน/ซูมเสร็จ
+  function walkHeat() {
+    const Heat = L.Layer.extend({
+      onAdd(map) { this.cv = L.DomUtil.create('canvas', 'leaflet-zoom-hide walk-heat'); map.getPanes().overlayPane.append(this.cv); map.on('moveend zoomend resize', this.draw, this); this.draw(); },
+      onRemove(map) { map.off('moveend zoomend resize', this.draw, this); this.cv.remove(); },
+      draw() {
+        const map = this._map, cv = this.cv;
+        if (!map || !cv) return;
+        const s = map.getSize(), k = Math.min(2, window.devicePixelRatio || 1);
+        cv.width = s.x * k; cv.height = s.y * k; cv.style.width = s.x + 'px'; cv.style.height = s.y + 'px';
+        L.DomUtil.setPosition(cv, map.containerPointToLayerPoint([0, 0]));
+        const g = cv.getContext('2d');
+        if (!g || !this.list || !this.list.length || !Walk.show.heat) return;
+        const mpp = 156543.034 * Math.cos(map.getCenter().lat * Math.PI / 180) / Math.pow(2, map.getZoom()) / k;
+        WalkEngine.paint(g, this.list, p => { const q = map.latLngToContainerPoint(p); return [q.x * k, q.y * k]; }, mpp, cv.width, cv.height);
+      }
+    });
+    return new Heat();
+  }
+  const walkTag = (cls, text, color) => L.divIcon({ className: '', html: '<span class="tel-pinn ' + cls + '"' + (color ? ' style="background:' + color + '"' : '') + '>' + escapeHtml(text) + '</span>', iconSize: [28, 28], iconAnchor: [14, 14] });
+  function walkLayers(fit) {
+    if (!Walk.map || typeof L === 'undefined') return;
+    const g = Walk.layer, n = walkNow(), box = [];
+    g.clearLayers();
+    const zones = Walk.zone ? n.zones.filter(z => z.key === Walk.zone) : n.zones;
+    Walk.heat.list = zones;
+    Walk.heat.draw();
+    if (Walk.show.track) n.rounds.forEach(w => WalkEngine.segments(w.path).forEach(s => { const line = s.map(p => [p[0], p[1]]); box.push(...line); L.polyline(line, { color: w.live ? '#0B57D0' : '#3C4A5C', weight: w.live ? 5 : 3, opacity: w.live ? 0.9 : 0.6, interactive: false }).addTo(g); }));
+    if (Walk.edit) Walk.edit.points.forEach((p, i) => L.marker(p, { icon: walkTag('wk', String(i + 1)), draggable: true, title: 'จุด ' + (i + 1) + ' แตะเพื่อเอาออก' }).on('click', () => { Walk.edit.points.splice(i, 1); walkLayers(); walkEditBar(); }).on('dragend', e => { const q = e.target.getLatLng(); Walk.edit.points[i] = [Math.round(q.lat * 1e6) / 1e6, Math.round(q.lng * 1e6) / 1e6]; }).addTo(g));
+    else if (Walk.show.plan && n.plan) n.plan.points.forEach((p, i) => { box.push(p); L.marker(p, { icon: walkTag(n.done[i] ? 'ok' : 'wk', n.done[i] ? '✓' : String(i + 1)), title: 'จุดเดิน ' + (i + 1) + (n.done[i] ? ' เดินแล้ว' : '') }).bindPopup(walkGo(p, 'จุดเดิน ' + (i + 1) + (n.done[i] ? ' (เดินแล้ว)' : ''))).addTo(g); });
+    zones.forEach(z => {
+      z.points.forEach(p => { box.push([p.lat, p.lng]); L.circleMarker([p.lat, p.lng], { radius: 6, color: '#FFFFFF', weight: 2, fillColor: z.color, fillOpacity: 1 }).bindPopup(() => walkPop(p, z)).addTo(g); });
+      const pop = nsEl('div', 'tel-pop'); pop.append(nsEl('b', '', WalkEngine.label(z)), nsEl('span', '', [z.op, z.n + ' จุด', z.width ? 'กว้างราว ' + walkM(z.width) : ''].filter(Boolean).join(' · ')));
+      L.marker(z.center, { icon: L.divIcon({ className: '', html: '<span class="walk-tag"><i style="background:' + z.color + '">' + z.no + '</i>' + (zones.length <= 12 ? escapeHtml(z.a + '-' + z.c) : '') + '</span>', iconSize: null, iconAnchor: [12, 34] }), zIndexOffset: 300 }).bindPopup(pop).addTo(g);
+    });
+    if (fit) { if (box.length) Walk.map.fitBounds(box, { padding: [40, 40], maxZoom: 17 }); else if (Walk.pos) Walk.map.setView([Walk.pos.lat, Walk.pos.lng], 16); }
+  }
+  function walkGo(p, title) {
+    const d = nsEl('div', 'tel-pop'), a = nsEl('a', '', 'นำทาง');
+    a.href = telGm(p); a.target = '_blank'; a.rel = 'noopener noreferrer';
+    d.append(nsEl('b', '', title), nsEl('span', '', telLL(p)), a);
+    return d;
+  }
+  function walkPop(p, z) {
+    const d = nsEl('div', 'tel-pop'), w = walkRounds().find(x => x.id === p.walk) || {};
+    d.append(nsEl('b', '', WalkEngine.label(z)), nsEl('span', '', [p.sys, p.op, p.dbm ? p.dbm + ' dBm' : ''].filter(Boolean).join(' · ')), nsEl('span', '', walkD(p.t) + ' ' + walkH(p.t) + ' · ' + telLL([p.lat, p.lng])), nsEl('small', '', [w.name, (w.names || []).join(', ')].filter(Boolean).join(' · ')));
+    if (p.note) d.append(nsEl('span', '', p.note));
+    if (w.canEdit) { const b = nsEl('button', 'btn btn-link btn-sm p-0', 'แก้หรือเอาออก'); b.type = 'button'; b.addEventListener('click', () => { Walk.map.closePopup(); walkRecord(p); }); d.append(b); }
+    return d;
+  }
+  function walkMe() {
+    if (!Walk.map || !Walk.pos || typeof L === 'undefined') return;
+    const at = [Walk.pos.lat, Walk.pos.lng];
+    if (!Walk.me1) Walk.me1 = { ring: L.circle(at, { radius: Walk.pos.acc, color: '#0B57D0', weight: 1, fillOpacity: 0.08, interactive: false }).addTo(Walk.map), dot: L.circleMarker(at, { radius: 9, color: '#FFFFFF', weight: 3, fillColor: '#0B57D0', fillOpacity: 1, interactive: false }).addTo(Walk.map), line: L.polyline([], { color: '#0B57D0', weight: 5, opacity: 0.9, interactive: false }).addTo(Walk.map) };
+    Walk.me1.ring.setLatLng(at).setRadius(Walk.pos.acc);
+    Walk.me1.dot.setLatLng(at);
+    if (Walk.live) Walk.me1.line.setLatLngs(WalkEngine.segments(Walk.live.path).map(s => s.map(p => [p[0], p[1]])));
+    if (Walk.live && Walk.follow && !Walk.edit) Walk.map.setView(at, Math.max(16, Walk.map.getZoom()), { animate: false });
+  }
+  function walkHere() {
+    Walk.follow = true;
+    if (Walk.pos) { walkMe(); if (Walk.map) Walk.map.setView([Walk.pos.lat, Walk.pos.lng], 17); return; }
+    if (!navigator.geolocation) return hrWarn('เครื่องนี้ไม่มีตำแหน่ง');
+    navigator.geolocation.getCurrentPosition(g => { walkFix(g); if (Walk.map) Walk.map.setView([Walk.pos.lat, Walk.pos.lng], 17); }, e => { walkNoFix(e); hrWarn(Walk.gps); }, { enableHighAccuracy: true, timeout: 20000 });
+  }
+
+  /* ---------- รายการใต้แผนที่ ---------- */
+  function walkLists() {
+    const host = document.getElementById('walkLists');
+    if (!host) return;
+    const n = walkNow(), out = [];
+    out.push(nsEl('h2', 'hr-h', 'เขตสัญญาณ'));
+    if (!n.zones.length) out.push(nsEl('p', 'ns-empty', 'ยังไม่มีจุดที่จด'));
+    else {
+      const c = nsEl('section', 'ns-card hr-list');
+      n.zones.forEach(z => {
+        const r = nsBtn('ns-li', () => { Walk.zone = Walk.zone === z.key ? '' : z.key; walkLayers(true); walkLists(); }), g = nsEl('span', 'ns-g'), i = nsEl('span', 'walk-no', String(z.no));
+        i.style.background = z.color;
+        r.setAttribute('aria-pressed', String(Walk.zone === z.key));
+        g.append(nsEl('b', '', WalkEngine.label(z)), nsEl('small', '', [z.op, z.sys, z.n + ' จุด', z.width ? 'กว้างราว ' + walkM(z.width) : '', z.best ? 'แรงสุด ' + z.best + ' dBm' : ''].filter(Boolean).join(' · ')));
+        const e = WalkEngine.enb(z.sys, z.c);
+        if (e) g.append(nsEl('small', '', e));
+        r.append(i, g);
+        if (z.target) r.append(nsEl('span', 'tel-sure', 'ตรงเป้าหมาย: ' + z.target));
+        c.append(r);
+      });
+      out.push(c, nsEl('p', 'pp-hint', 'สีแสดงบริเวณรอบจุดที่จดได้จริง ไม่ใช่ขอบเขตทั้งหมดของเสา'));
+    }
+    const miss = WalkEngine.missing(n.targets, walkPoints());
+    if (n.targets.length) {
+      out.push(nsEl('h2', 'hr-h', 'เสาเป้าหมาย พบแล้ว ' + (n.targets.length - miss.length) + ' จาก ' + n.targets.length));
+      if (miss.length) { const c = nsEl('section', 'ns-card hr-list'); miss.forEach(t => { const r = nsEl('div', 'ns-li'), g = nsEl('span', 'ns-g'); g.append(nsEl('b', '', t.name), nsEl('small', 'tel-tm', t.cells.join('  '))); r.append(nsIcon('alert', 'sm'), g, nsEl('span', 'tel-sure', 'ยังไม่พบ')); c.append(r); }); out.push(c); }
+    }
+    out.push(nsEl('h2', 'hr-h', 'รอบเดิน'));
+    if (!n.rounds.length) out.push(nsEl('p', 'ns-empty', 'ยังไม่มีรอบเดิน'));
+    else {
+      const c = nsEl('section', 'ns-card hr-list');
+      n.rounds.forEach(w => {
+        const p = walkPoints().filter(x => x.walk === w.id), r = nsEl('div', 'ns-li tel-tw'), g = nsEl('span', 'ns-g');
+        g.append(nsEl('b', '', w.name), nsEl('small', '', walkD(w.start) + ' · ' + walkH(w.start) + (w.end ? '–' + walkH(w.end) + ' · ' + walkDur(w.end - w.start) : ' · กำลังเดิน')), nsEl('small', '', [walkM(w.dist), p.length + ' จุด', new Set(p.map(WalkEngine.key)).size + ' เสา'].join(' · ')), nsEl('small', '', 'ผู้เดิน ' + (w.names.join(', ') || '–')));
+        r.append(nsIcon('pin', 'sm'), g);
+        if (w.canEdit && !w.live) { const b = hbBtn('', 'trash', () => walkRemove(w)); b.setAttribute('aria-label', 'ลบ ' + w.name); r.append(b); }
+        c.append(r);
+      });
+      out.push(c);
+    }
+    host.replaceChildren(...out);
+  }
+  async function walkRemove(w) {
+    const r = await Swal.fire({ icon: 'question', title: 'ลบรอบนี้?', text: w.name + ' ' + walkD(w.start) + ' รวมจุดที่จดในรอบ', showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก' });
+    if (r.isConfirmed && await ppCall('apiWalkRemove', [w.id])) { if (Walk.pick === w.id) Walk.pick = ''; walkLoad(); }
+  }
+
+  const walkForm = kids => { const f = nsEl('div', 'walk-form'); f.append(...kids); return f; };
+
+  /* ---------- เริ่ม / จบ ---------- */
+  function walkStart() {
+    if (!Walk.staff) return hrWarn('โหลดรายชื่อไม่สำเร็จ เปิดหน้านี้ใหม่อีกครั้ง');
+    const name = ppField('ชื่อรอบ', 'รอบ ' + walkD(Date.now()) + ' ' + walkH(Date.now()), { maxlength: 100 });
+    const who = hrPick(walkPerson(Walk.me) ? [Walk.me] : [], { label: 'ผู้เดินเบส', staff: Walk.staff });
+    const kids = [name, nsEl('b', '', 'ผู้เดินเบส'), who], plans = Walk.data ? Walk.data.plans : [];
+    let plan = null;
+    if (plans.length) { plan = hrSelect(plans.map(p => [p.id, p.name + ' (' + p.points.length + ' จุด)']).concat([['', 'ไม่ใช้แผน']]), Walk.planId); kids.push(hrField('แผนจุดเดิน', plan)); }
+    kids.push(nsEl('p', 'pp-hint', 'เปิดหน้าจอไว้ระหว่างเดิน เส้นทางจะบันทึกเอง'));
+    const sh = hrSheet('เริ่มเดินเบส', [walkForm(kids)], [hrMain('เริ่ม', async () => {
+      if (!who.ids.length) return hrWarn('เลือกผู้เดินเบสอย่างน้อย 1 คน');
+      if (!name.input.value.trim()) return hrWarn('ใส่ชื่อรอบ');
+      if (plan) Walk.planId = plan.value;
+      Walk.live = { id: walkId('w'), caseId: Walk.caseId, name: name.input.value.trim(), planId: Walk.planId, start: Date.now(), end: 0, walkers: who.ids.slice(), path: [], points: [] };
+      Object.assign(Walk, { dirty: true, follow: true, pick: '', zone: '', net: '', edit: null });
+      sh.close();
+      walkKeep();
+      walkWatch();
+      walkDraw();
+      walkSync();
+    })]);
+  }
+  async function walkEnd() {
+    const r = await Swal.fire({ icon: 'question', title: 'จบรอบนี้?', text: 'จดแล้ว ' + Walk.live.points.length + ' จุด · ' + walkM(WalkEngine.length(Walk.live.path)), showCancelButton: true, confirmButtonText: 'จบรอบ', cancelButtonText: 'เดินต่อ' });
+    if (!r.isConfirmed || !Walk.live) return;
+    Walk.live.end = Date.now();
+    Walk.dirty = true;
+    walkStop();
+    walkKeep();
+    if (Walk.sending) { Walk.net = 'กำลังส่ง…'; while (Walk.sending) await new Promise(ok => setTimeout(ok, 200)); }
+    if (await walkSync(true)) telToast('บันทึกรอบเดินแล้ว'); else walkStrip();
+  }
+
+  /* ---------- จดสัญญาณ ---------- */
+  function walkRecord(old) {
+    const own = old && Walk.live && old.walk === Walk.live.id, pos = Walk.pos;
+    let sys = old ? old.sys : Walk.lastSys, acc = old ? old.acc : pos ? pos.acc : '';
+    const top = nsEl('div'), a = ppField('', old ? old.a : '', { inputmode: 'numeric', autocomplete: 'off', maxlength: 24 }), c = ppField('', old ? old.c : '', { inputmode: 'numeric', autocomplete: 'off', maxlength: 24 });
+    const names = () => { const n = WalkEngine.names(sys); a.querySelector('span').textContent = n[0]; c.querySelector('span').textContent = n[1]; };
+    const drawSys = () => { top.replaceChildren(hrSeg([['4G', '4G'], ['5G', '5G'], ['3G', '3G'], ['2G', '2G']], sys, k => { sys = k; drawSys(); names(); }, 'ระบบ')); };
+    drawSys(); names();
+    // วางทั้งคู่ในช่องเดียว (20111-123456789) → แยกให้
+    [a, c].forEach(f => f.input.addEventListener('input', () => { const m = WalkEngine.split(f.input.value); if (m) { a.input.value = m[0]; c.input.value = m[1]; } }));
+    const op = hrField('เครือข่าย', hrSelect(WALK_OPS, old ? old.op : Walk.lastOp));
+    const at = ppField('ตำแหน่ง (ละติจูด, ลองจิจูด)', old ? old.lat + ', ' + old.lng : pos ? pos.lat.toFixed(6) + ', ' + pos.lng.toFixed(6) : '', { inputmode: 'text', autocomplete: 'off' });
+    const note1 = nsEl('small', 'pp-hint', acc !== '' ? 'คลาดเคลื่อนราว ' + acc + ' ม.' : pos ? '' : 'ยังไม่ได้ตำแหน่ง ใส่เองได้');
+    at.input.addEventListener('input', () => { acc = ''; note1.textContent = 'ใส่เอง'; });
+    const here = hbBtn('ใช้ตำแหน่งตอนนี้', 'pin', () => { if (!Walk.pos) return hrWarn(Walk.gps || 'ยังไม่ได้ตำแหน่ง'); at.input.value = Walk.pos.lat.toFixed(6) + ', ' + Walk.pos.lng.toFixed(6); acc = Walk.pos.acc; note1.textContent = 'คลาดเคลื่อนราว ' + acc + ' ม.'; });
+    const dbm = ppField('ความแรง dBm (ไม่ใส่ก็ได้)', old ? old.dbm : '', { inputmode: 'text', placeholder: 'เช่น -95', maxlength: 4 }), note = ppField('หมายเหตุ (ไม่ใส่ก็ได้)', old ? old.note : '', { maxlength: 200 });
+    const spot = nsEl('div', 'walk-spot'); spot.append(here, note1);
+    const pair = nsEl('div', 'walk-two'), pair2 = nsEl('div', 'walk-two');
+    pair.append(a, c); pair2.append(op, dbm);
+    const done = async p => {
+      const same = (l) => { const i = l.findIndex(x => x.id === p.id); if (p.gone) { if (i !== -1) l.splice(i, 1); } else if (i === -1) l.push(p); else l[i] = p; };
+      if (!old || own) {
+        if (!Walk.live) return hrWarn('รอบนี้จบแล้ว');
+        // ลบจุดที่ส่งขึ้นไปแล้ว: ต้องบอกระบบด้วย ไม่งั้นจะกลับมา
+        if (p.gone) { while (Walk.sending) await new Promise(ok => setTimeout(ok, 200)); if (Walk.data && Walk.data.points.some(x => x.id === p.id) && !await ppCall('apiWalkPoint', [Walk.live.id, { id: p.id, gone: true }])) return; }
+        same(Walk.live.points);
+        Walk.live.rev = (Walk.live.rev || 0) + 1;
+        Walk.dirty = true;
+        walkKeep(); sh.close(); walkLayers(); walkLists(); walkStrip();
+        if (!p.gone) telToast('จดแล้ว ' + p.a + '-' + p.c);
+        walkSync();
+      } else if (await ppCall('apiWalkPoint', [old.walk, p])) { sh.close(); walkLoad(true); }
+    };
+    const save = async () => {
+      const v = [a.input.value.trim(), c.input.value.trim()], why = WalkEngine.bad(sys, v[0], v[1]), m = at.input.value.match(/(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)/), db = dbm.input.value.trim();
+      if (why) return hrWarn(why);
+      if (!m || !(m[1] > 5 && m[1] < 21 && m[2] > 97 && m[2] < 106)) return hrWarn('ใส่ตำแหน่ง เช่น 13.7563, 100.5018');
+      if (db && !/^-\d{2,3}$/.test(db)) return hrWarn('ความแรงใส่เป็นค่าติดลบ เช่น -95');
+      const p = { id: old ? old.id : walkId('p'), t: old ? old.t : Date.now(), lat: Number(m[1]), lng: Number(m[2]), acc, sys, a: v[0], c: v[1], op: op.input.value, dbm: db, note: note.input.value.trim() };
+      if (!old && WalkEngine.near(walkPoints().filter(x => WalkEngine.key(x) === WalkEngine.key(p)), [p.lat, p.lng], 15)) {
+        const r = await Swal.fire({ icon: 'question', title: 'จุดนี้จดเสานี้แล้ว', text: 'จดซ้ำอีกหรือไม่', showCancelButton: true, confirmButtonText: 'จดซ้ำ', cancelButtonText: 'ไม่จด' });
+        if (!r.isConfirmed) return;
+      }
+      Walk.lastSys = sys; Walk.lastOp = p.op;
+      await done(p);
+    };
+    const foot = [old ? hrSide('เอาออก', async () => { const r = await Swal.fire({ icon: 'question', title: 'เอาจุดนี้ออก?', showCancelButton: true, confirmButtonText: 'เอาออก', cancelButtonText: 'ยกเลิก' }); if (r.isConfirmed) await done({ id: old.id, gone: true }); }) : null, hrMain('บันทึก', save)];
+    const sh = hrSheet(old ? 'แก้จุดที่จด' : 'จดสัญญาณ', [walkForm([top, pair, pair2, at, spot, note])], foot);
+    if (!old) a.input.focus();
+  }
+
+  /* ---------- กำหนดจุดเดิน ---------- */
+  function walkEdit(on) {
+    const p = walkPlan();
+    Walk.edit = on ? { id: p ? p.id : '', name: p ? p.name : 'จุดเดิน ' + walkD(Date.now()), points: p ? p.points.map(x => x.slice()) : [], targets: p ? p.targets : [] } : null;
+    walkLayers();
+    walkEditBar();
+  }
+  function walkEditBar() {
+    const box = document.getElementById('walkEdit'), e = Walk.edit;
+    if (!box) return;
+    box.hidden = !e;
+    if (!e) return box.replaceChildren();
+    box.replaceChildren(nsEl('b', '', 'แตะแผนที่เพื่อเพิ่มจุด · แตะหมุดเพื่อเอาออก'), nsEl('span', '', e.points.length + ' จุด'), nsEl('span', 'ns-grow'), hbBtn('แผนใหม่', 'plus', () => { Object.assign(e, { id: '', name: 'จุดเดิน ' + walkD(Date.now()), points: [], targets: [] }); walkLayers(); walkEditBar(); }), hbBtn('ยกเลิก', '', () => walkEdit(false)), hbBtn('บันทึก', 'check', async () => {
+      if (!e.points.length) return hrWarn('แตะแผนที่เพื่อใส่จุดก่อน');
+      const r = await ppCall('apiWalkPlan', [{ id: e.id, caseId: Walk.caseId, name: e.name, points: e.points, targets: e.targets }]);
+      if (!r) return;
+      Walk.edit = null; Walk.planId = r.id;
+      if (Walk.live) { Walk.live.planId = r.id; Walk.dirty = true; walkKeep(); }
+      await walkLoad(true); walkEditBar(); walkStrip();
+    }, 'yl'));
+  }
+
+  // จากหน้าวิเคราะห์โทรศัพท์ › จุดเดินเบส: ส่งจุด A–E และเสาเป้าหมายมาเป็นแผน
+  async function walkFromPhone(name, points, towers, caseId) {
+    const cases = (Tel.home && Tel.home.cases) || [];
+    if (!cases.length) return hrWarn('ยังไม่มีคดีที่เก็บได้');
+    let id = cases.some(c => c.id === caseId) ? caseId : cases.length === 1 ? cases[0].id : '';
+    if (!id) {
+      const r = await Swal.fire({ title: 'เก็บแผนเดินเบสในคดีไหน', input: 'select', inputOptions: cases.reduce((o, c) => { o[c.id] = c.name; return o; }, {}), showCancelButton: true, confirmButtonText: 'ตกลง', cancelButtonText: 'ยกเลิก' });
+      if (!r.isConfirmed || !r.value) return;
+      id = r.value;
+    }
+    const r = await ppCall('apiWalkPlan', [{ caseId: id, name: name.slice(0, 100), points: points.map(p => [p[0], p[1]]), targets: towers.map(t => ({ name: t.site.name, cells: t.cells })) }]);
+    if (!r) return;
+    if (!Walk.live) Object.assign(Walk, { caseId: id, data: null, pick: '', zone: '', view: null });
+    Walk.planId = r.id;
+    nsRun(['showPage', 'walk']);
+  }
+
+  /* ---------- ภาพ / Excel ---------- */
+  const walkTitle = n => { const c = Walk.home.cases.find(x => x.id === Walk.caseId); return { caseName: c ? c.name : '', part: !Walk.pick ? (n.rounds.length ? walkD(Math.min(...n.rounds.map(w => w.start))) + ' – ' + walkD(Math.max(...n.rounds.map(w => w.start))) : '') : n.rounds.length === 1 ? n.rounds[0].name + ' · ' + walkD(n.rounds[0].start) + ' ' + walkH(n.rounds[0].start) : walkD(n.rounds[0] ? n.rounds[0].start : Date.now()), who: Array.from(new Set([].concat(...n.rounds.map(w => w.names)))) }; };
+  function walkTile(t) {
+    return new Promise(ok => { const i = new Image(); i.crossOrigin = 'anonymous'; const end = v => { clearTimeout(k); ok(v); }, k = setTimeout(() => ok(null), 12000); i.onload = () => end(i); i.onerror = () => end(null); i.src = 'https://' + 'abc'[(t.x + t.y) % 3] + '.tile.openstreetmap.org/' + t.z + '/' + t.x + '/' + t.y + '.png'; });
+  }
+  // ภาพ PNG: หัวเรื่อง + แผนที่ + ฮีตแมพแยกสี + รหัสเสากำกับ + ตารางรหัสด้านล่าง
+  async function walkImage() {
+    const n = walkNow(), zones = Walk.zone ? n.zones.filter(z => z.key === Walk.zone) : n.zones, T = walkTitle(n);
+    if (!zones.length) throw new Error('ยังไม่มีจุดที่จด จึงยังไม่มีฮีตแมพ');
+    const W = 1600, H = 1000, HEAD = 108, ROW = 38, cols = zones.length > 8 ? 2 : 1, rows = Math.ceil(zones.length / cols), FOOT = 64 + rows * ROW + 44;
+    const pts = [].concat(...zones.map(z => z.points.map(p => [p.lat, p.lng]))), v = WalkEngine.view(pts, W, H);
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = HEAD + H + FOOT;
+    const g = cv.getContext('2d'), ff = getComputedStyle(document.body).fontFamily || 'sans-serif', font = (px, b) => { g.font = (b ? '600 ' : '') + px + 'px ' + ff; };
+    const cut = (t, w) => { let s = t; while (s && g.measureText(s).width > w) s = s.slice(0, -1); return s === t ? t : s.slice(0, -1) + '…'; };
+    g.fillStyle = '#FFFFFF'; g.fillRect(0, 0, cv.width, cv.height);
+    const tiles = await Promise.all(v.tiles.map(walkTile));
+    g.save(); g.beginPath(); g.rect(0, HEAD, W, H); g.clip(); g.translate(0, HEAD);
+    g.fillStyle = '#E9ECEF'; g.fillRect(0, 0, W, H);
+    tiles.forEach((im, i) => { if (im) g.drawImage(im, Math.round(v.tiles[i].left), Math.round(v.tiles[i].top)); });
+    g.fillStyle = 'rgba(255,255,255,.28)'; g.fillRect(0, 0, W, H);                       // แผนที่จางลง สีของเขตเด่นขึ้น
+    WalkEngine.paint(g, zones, v.xy, v.mpp, W, H);
+    g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = 'rgba(38,50,66,.7)'; g.lineWidth = 3;
+    if (Walk.show.track) n.rounds.forEach(w => WalkEngine.segments(w.path).forEach(s => { g.beginPath(); s.forEach((p, i) => { const q = v.xy(p); if (i) g.lineTo(q[0], q[1]); else g.moveTo(q[0], q[1]); }); g.stroke(); }));
+    zones.forEach(z => z.points.forEach(p => { const q = v.xy([p.lat, p.lng]); g.beginPath(); g.arc(q[0], q[1], 7, 0, 7); g.fillStyle = z.color; g.fill(); g.lineWidth = 2; g.strokeStyle = '#FFFFFF'; g.stroke(); }));
+    // ป้ายรหัส: เลื่อนหลบกัน
+    const used = [], hit = r => used.some(u => r[0] < u[2] && r[2] > u[0] && r[1] < u[3] && r[3] > u[1]);
+    zones.forEach(z => {
+      font(22, true);
+      const t = z.a + '-' + z.c, w = g.measureText(t).width + 58, q = v.xy(z.center);
+      let box = null;
+      for (let i = 0; i < 24 && !box; i++) { const dy = (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 42 - 34, x = Math.min(W - w - 8, Math.max(8, q[0] - w / 2)), y = Math.min(H - 46, Math.max(8, q[1] + dy)), r = [x, y, x + w, y + 38]; if (!hit(r)) box = r; }
+      if (!box) return;
+      used.push(box);
+      g.strokeStyle = z.color; g.lineWidth = 2; g.beginPath(); g.moveTo(q[0], q[1]); g.lineTo((box[0] + box[2]) / 2, (box[1] + box[3]) / 2); g.stroke();
+      g.fillStyle = '#FFFFFF'; g.fillRect(box[0], box[1], w, 38); g.strokeRect(box[0], box[1], w, 38);
+      g.fillStyle = z.color; g.fillRect(box[0], box[1], 38, 38);
+      g.fillStyle = z.color === '#f2a600' ? '#0b0b0b' : '#FFFFFF'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(z.no), box[0] + 19, box[1] + 20);
+      g.fillStyle = '#0F1B2D'; g.textAlign = 'left'; g.fillText(t, box[0] + 48, box[1] + 20);
+    });
+    // มาตราส่วน
+    const m = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000].filter(x => x / v.mpp <= 260).pop() || 20, px = m / v.mpp;
+    g.fillStyle = 'rgba(255,255,255,.92)'; g.fillRect(16, H - 60, px + 32, 44); g.fillStyle = '#0F1B2D'; g.fillRect(32, H - 28, px, 4); font(18); g.textAlign = 'left'; g.textBaseline = 'alphabetic'; g.fillText(m >= 1000 ? m / 1000 + ' กม.' : m + ' ม.', 32, H - 36);
+    font(16); const cr = '© OpenStreetMap contributors', cw = g.measureText(cr).width; g.fillStyle = 'rgba(255,255,255,.92)'; g.fillRect(W - cw - 20, H - 28, cw + 20, 28); g.fillStyle = '#4B5868'; g.fillText(cr, W - cw - 10, H - 9);
+    g.restore();
+    g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+    g.fillStyle = '#00264D'; font(34, true); g.fillText(cut('แผนที่เขตสัญญาณ (TAC-ECI / LAC-CI) · ' + T.caseName, W - 64), 32, 48);
+    g.fillStyle = '#4B5868'; font(22); g.fillText(cut([T.part, 'จดแล้ว ' + pts.length + ' จุด ' + zones.length + ' เสา', T.who.length ? 'ผู้เดิน ' + T.who.join(', ') : ''].filter(Boolean).join(' · '), W - 64), 32, 84);
+    const y0 = HEAD + H + 44, cw1 = (W - 64) / cols;
+    g.fillStyle = '#00264D'; font(24, true); g.fillText('รหัสเสา', 32, y0);
+    zones.forEach((z, i) => {
+      const x = 32 + Math.floor(i / rows) * cw1, y = y0 + 34 + (i % rows) * ROW;
+      g.fillStyle = z.color; g.fillRect(x, y - 21, 30, 28);
+      g.fillStyle = z.color === '#f2a600' ? '#0b0b0b' : '#FFFFFF'; g.textAlign = 'center'; font(19, true); g.fillText(String(z.no), x + 15, y); g.textAlign = 'left';
+      g.fillStyle = '#0F1B2D'; font(21, true); const t = WalkEngine.label(z); g.fillText(t, x + 44, y);
+      const tw = g.measureText(t).width; g.fillStyle = '#4B5868'; font(20);
+      g.fillText(cut([z.op, z.sys, z.n + ' จุด', z.width ? 'กว้างราว ' + walkM(z.width) : '', z.target ? 'เป้าหมาย: ' + z.target : ''].filter(Boolean).join(' · '), cw1 - tw - 84), x + 60 + tw, y);
+    });
+    g.fillStyle = '#4B5868'; font(18); g.fillText('สีแสดงบริเวณรอบจุดที่จดได้จริง ไม่ใช่ขอบเขตทั้งหมดของเสา' + (tiles.some(x => !x) ? ' · ภาพแผนที่บางส่วนโหลดไม่ได้' : ''), 32, cv.height - 20);
+    const blob = await new Promise(ok => cv.toBlob(ok, 'image/png'));
+    if (!blob) throw new Error('สร้างภาพไม่สำเร็จ');
+    return { blob, w: cv.width, h: cv.height };
+  }
+  const walkFile = ext => ('เดินเบส ' + walkTitle(walkNow()).caseName + ' ' + walkDayKey(Date.now())).replace(/[\\/:*?"<>|]+/g, ' ').trim() + ext;
+  async function walkPicture() {
+    showLoader(true);
+    let im = null;
+    try { im = await walkImage(); } catch (e) { showLoader(false); return hrWarn((e && e.message) || String(e)); }
+    showLoader(false);
+    const url = URL.createObjectURL(im.blob), pic = Object.assign(nsEl('img', 'walk-pic'), { src: url, alt: 'แผนที่เขตสัญญาณ' }), name = walkFile('.png'), file = typeof File === 'function' ? new File([im.blob], name, { type: 'image/png' }) : null;
+    const can = file && navigator.canShare && navigator.canShare({ files: [file] });
+    hrSheet('ภาพฮีตแมพ', [pic], [can ? hrSide('แชร์', () => navigator.share({ files: [file] }).catch(() => {})) : null, hrMain('ดาวน์โหลดภาพ', () => downloadBlob(im.blob, name))], true);
+  }
+  async function walkExcel() {
+    const n = walkNow();
+    if (!n.rounds.length) return hrWarn('ยังไม่มีรอบเดิน');
+    showLoader(true);
+    await new Promise(r => setTimeout(r, 30));
+    try {
+      const wb = WalkEngine.workbook(XLSX, { zones: n.zones, points: n.points, targets: n.targets, walks: n.rounds.map(w => ({ id: w.id, name: w.name, start: w.start, end: w.end, walkers: w.names, track: w.path, dist: w.dist })) });
+      let bytes = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx', compression: true }));
+      if (n.points.length) { let im = null; try { im = await walkImage(); } catch (e) { im = null; } if (im) bytes = WalkEngine.addPicture(XLSX, bytes, new Uint8Array(await im.blob.arrayBuffer()), im.w, im.h); }
+      await downloadBlob(new Blob([bytes], { type: TEL_XLSX }), walkFile('.xlsx'));
+    } catch (e) { showError(e); return; }
+    showLoader(false);
+  }
+
+  {
+    const st = document.createElement('style'), h = 'html[data-shell="new"] ';
+    st.textContent = h + '.walk-bar{display:flex;flex-wrap:wrap;gap:10px}' + h + '.walk-bar select{flex:1 1 220px;max-width:420px;min-height:44px}' +
+      h + '.walk-live{display:flex;flex-wrap:wrap;align-items:center;gap:12px 24px;border-left:4px solid var(--ns-acc)}' + h + '.walk-live[hidden],' + h + '.walk-edit[hidden]{display:none}' + h + '.walk-facts{display:flex;flex-wrap:wrap;gap:8px 28px;flex:1 1 280px}' + h + '.walk-facts small{display:block;color:var(--ns-ink3);font-size:.8125rem}' + h + '.walk-facts b{font-size:1.125rem;font-weight:600;font-variant-numeric:tabular-nums}' + h + '.walk-live .ns-btn{min-height:44px}' + h + '.walk-live p{flex:1 0 100%}' + h + '.walk-say{color:var(--ns-ink2)}' +
+      h + '.walk-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}' + h + '.walk-edit{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 14px;border-radius:14px;background:var(--ns-inf-bg)}' + h + '.walk-lists{display:flex;flex-direction:column;gap:14px}' + h + '.walk-lists .ns-li[aria-pressed="true"]{background:var(--ns-inf-bg)}' +
+      h + '.walk-no{flex:none;display:grid;place-items:center;min-width:28px;height:28px;border-radius:8px;color:#fff;font-weight:600;font-size:.875rem;text-shadow:0 0 3px rgba(0,0,0,.55)}' + h + '.walk .ns-li .ns-g{overflow-wrap:anywhere}' + h + '.walk-form{display:flex;flex-direction:column;gap:14px}' + h + '.walk-form p,' + h + '.walk-form .pp-f{margin:0}' + h + '.walk-form .ns-seg button{flex:1;text-align:center;justify-content:center}' + h + '.walk-spot{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:-4px}' + h + '.walk-two{display:grid;grid-template-columns:1fr 1fr;gap:12px}' + h + '.walk-pic{width:100%;height:auto;border-radius:12px;border:1px solid var(--ns-line)}' +
+      '.tel-pinn.ok{background:#1B7F3B;color:#fff}.walk-heat{pointer-events:none}.walk-tag{display:inline-flex;align-items:center;gap:5px;padding:2px 7px 2px 2px;border-radius:8px;background:rgba(255,255,255,.95);color:#0F1B2D;font:600 12px/1.2 inherit;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.35)}.walk-tag i{display:grid;place-items:center;min-width:20px;height:20px;border-radius:6px;color:#fff;font-style:normal;text-shadow:0 0 3px rgba(0,0,0,.55)}' + h + 'button.walk-loc{width:44px;height:44px;border:0;border-radius:12px;background:#fff;color:#00264D;box-shadow:0 1px 5px rgba(0,0,0,.35);display:grid;place-items:center}' +
+      '@media (max-width:640px){' + h + '.walk.is-live>.ns-ph,' + h + '.walk.is-live>.walk-bar{display:none}' + h + '.walk-live{position:sticky;top:8px;z-index:5}' + h + '.walk .ns-ph .ns-btn.yl{flex:1 0 100%;justify-content:center}' + h + '.walk-facts{gap:6px 18px}' + h + '.walk .tel-map.tall{height:52vh}' + h + '.walk-live .hr-acts{flex:1 0 100%}' + h + '.walk-big{flex:1;justify-content:center}}';
+    document.head.append(st);
+  }
+</script>

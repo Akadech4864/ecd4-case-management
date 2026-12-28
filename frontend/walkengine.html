@@ -1,0 +1,188 @@
+<script>
+  /* ================= รอบ 95: เดินเบส — คำนวณล้วน (ทดสอบ: _tests/walk_engine_test.js) =================
+     เส้นทาง = [[lat, lng, เวลา ms]] · จุดที่จด = { id, t, lat, lng, acc, sys, a (LAC/TAC), c (CI/ECI/NCI), op, dbm, note }
+     เขตสัญญาณ = จุดที่จดได้เสาเดียวกันในเครือข่ายเดียวกัน (ช่วงที่จดได้จริง ไม่ใช่ขอบเขตทั้งหมดของเสา) */
+  const WalkEngine = (function() {
+    const COLORS = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'], REST = '#5F6B7A';      // เกิน 8 เสา: สีเทา แยกด้วยเลขกำกับ
+    const LIMIT = { '2G': [65535, 65535], '3G': [65535, 268435455], '4G': [65535, 268435455], '5G': [16777215, 68719476735] };
+    const SPREAD = 85;                                                                                                              // รัศมีสีรอบจุดที่จด (เมตร)
+    const rad = Math.PI / 180;
+    const dist = (p, q) => { const x = (q[1] - p[1]) * rad * Math.cos((p[0] + q[0]) / 2 * rad), y = (q[0] - p[0]) * rad; return Math.sqrt(x * x + y * y) * 6371008; };
+
+    /* ---------- เส้นทาง ---------- */
+    // รับตำแหน่งใหม่เมื่อขยับจริง: แม่นพอ ไม่กระโดด (เกิน 50 ม./วินาที)
+    function accept(track, f) {
+      if (!(f.acc <= 60)) return false;
+      const last = track[track.length - 1], p = [f.lat, f.lng, f.t];
+      if (last) {
+        const d = dist(last, p), s = Math.max(1, (f.t - last[2]) / 1000);
+        if (d < Math.max(8, f.acc / 2) || d / s > 50) return false;
+      }
+      track.push(p);
+      return true;
+    }
+    const broken = (a, b) => b[2] - a[2] > 90000 && dist(a, b) > 150;      // หน้าจอดับหรือสัญญาณหาย: ไม่ลากเส้นตรงข้ามช่วงที่ไม่รู้
+    function segments(track) {
+      const out = [];
+      track.forEach((p, i) => { if (!i || broken(track[i - 1], p)) out.push([]); out[out.length - 1].push(p); });
+      return out;
+    }
+    const length = track => segments(track).reduce((n, s) => n + s.reduce((m, p, i) => m + (i ? dist(s[i - 1], p) : 0), 0), 0);
+    // เก็บเป็นข้อความสั้น: ผลต่างของ [ละติจูด ลองจิจูด วินาที]
+    function encode(track) {
+      let was = [0, 0, 0], out = '';
+      track.forEach(p => {
+        const now = [Math.round(p[0] * 1e5), Math.round(p[1] * 1e5), Math.round(p[2] / 1000)];
+        now.forEach((v, i) => { let d = v - was[i]; d = d < 0 ? -d * 2 - 1 : d * 2; while (d >= 32) { out += String.fromCharCode(d % 32 + 95); d = Math.floor(d / 32); } out += String.fromCharCode(d + 63); });
+        was = now;
+      });
+      return out;
+    }
+    function decode(text) {
+      const nums = [], s = String(text || '');
+      let v = 0, k = 1;
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if (c >= 95) { v += (c - 95) * k; k *= 32; } else { v += (c - 63) * k; nums.push(v % 2 ? -(v + 1) / 2 : v / 2); v = 0; k = 1; }
+      }
+      const out = [], was = [0, 0, 0];
+      for (let i = 0; i + 2 < nums.length; i += 3) { [0, 1, 2].forEach(j => { was[j] += nums[i + j]; }); out.push([was[0] / 1e5, was[1] / 1e5, was[2] * 1000]); }
+      return out;
+    }
+    function fit(track, max) {
+      let t = track;
+      while (encode(t).length > max && t.length > 2) t = t.filter((p, i) => i === t.length - 1 || i % 2 === 0);
+      return t;
+    }
+
+    /* ---------- รหัสเสา ---------- */
+    const names = sys => (sys === '4G' ? ['TAC', 'ECI'] : sys === '5G' ? ['TAC', 'NCI'] : ['LAC', 'CI']);
+    function bad(sys, a, c) {
+      const n = names(sys), lim = LIMIT[sys] || LIMIT['4G'];
+      return [a, c].map((v, i) => (!/^\d{1,11}$/.test(String(v)) ? 'ใส่ ' + n[i] + ' เป็นตัวเลข' : Number(v) > lim[i] ? n[i] + ' ของ ' + sys + ' ไม่เกิน ' + lim[i].toLocaleString('en-US') : '')).filter(Boolean)[0] || '';
+    }
+    function split(text) { const m = String(text || '').match(/^\D*(\d{1,8})\s*[-\/, ]\s*(\d{1,11})\s*$/); return m ? [m[1], m[2]] : null; }
+    const enb = (sys, c) => (sys === '4G' && Number(c) > 255 ? 'eNB ' + Math.floor(Number(c) / 256) + ' · เซกเตอร์ ' + Number(c) % 256 : '');
+    const key = p => (p.op || '') + '|' + p.a + '-' + p.c;
+    const label = z => { const n = names(z.sys); return n[0] + ' ' + z.a + ' · ' + n[1] + ' ' + z.c; };
+
+    /* ---------- เขตสัญญาณ ---------- */
+    function measure(z) {
+      const p = z.points, lat = p.reduce((n, x) => n + x.lat, 0) / p.length, lng = p.reduce((n, x) => n + x.lng, 0) / p.length;
+      let w = 0;
+      for (let i = 0; i < p.length; i++) for (let j = i + 1; j < p.length; j++) w = Math.max(w, dist([p[i].lat, p[i].lng], [p[j].lat, p[j].lng]));
+      const db = p.map(x => Number(x.dbm)).filter(x => x < 0);
+      return Object.assign({}, z, { n: p.length, center: [lat, lng], width: Math.round(w), best: db.length ? Math.max(...db) : '', first: Math.min(...p.map(x => x.t)), last: Math.max(...p.map(x => x.t)) });
+    }
+    function zones(points, targets) {
+      const m = {}, list = [];
+      points.slice().sort((a, b) => a.t - b.t).forEach(p => {
+        const k = key(p);
+        if (!m[k]) { const no = list.length + 1; list.push(m[k] = { key: k, no, color: COLORS[no - 1] || REST, sys: p.sys, op: p.op || '', a: p.a, c: p.c, points: [], target: ((targets || []).find(t => t.cells.indexOf(p.a + '-' + p.c) !== -1) || {}).name || '' }); }
+        m[k].points.push(p);
+      });
+      return list.map(measure);
+    }
+    // เลือกเฉพาะรอบ/วัน: สีและเลขของเสาไม่เปลี่ยน
+    const filterZones = (list, keep) => list.map(z => Object.assign({}, z, { points: z.points.filter(keep) })).filter(z => z.points.length).map(measure);
+    const missing = (targets, points) => { const got = new Set(points.map(p => p.a + '-' + p.c)); return (targets || []).filter(t => !t.cells.some(c => got.has(c))); };
+
+    /* ---------- กันเดินซ้ำ ---------- */
+    function near(points, at, m) {
+      let best = null, d = m;
+      points.forEach(p => { const x = dist([p.lat, p.lng], at); if (x <= d) { d = x; best = p; } });
+      return best;
+    }
+    function toLine(p, a, b) {
+      const k = Math.cos(p[0] * rad), ax = (a[1] - p[1]) * k, ay = a[0] - p[0], dx = (b[1] - a[1]) * k, dy = b[0] - a[0], l = dx * dx + dy * dy;
+      const t = l ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l)) : 0;
+      return dist(p, [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    }
+    const passed = (plan, tracks) => plan.map(p => tracks.some(t => segments(t).some(s => s.some((q, i) => toLine(p, i ? s[i - 1] : q, q) <= 40))));
+
+    /* ---------- วาดฮีตแมพ (ใช้ทั้งบนแผนที่และในไฟล์ภาพ) ----------
+       แต่ละเสาวาดแยกชั้นแล้วย้อมสีเดียว จุดชิดกันจึงเข้มขึ้นโดยสีไม่เพี้ยน */
+    function paint(ctx, list, xy, mpp, w, h) {
+      const r = Math.max(16, SPREAD / mpp), layer = document.createElement('canvas');
+      layer.width = w; layer.height = h;
+      const g = layer.getContext('2d');
+      list.forEach(z => {
+        g.globalCompositeOperation = 'source-over';
+        g.clearRect(0, 0, w, h);
+        let any = false;
+        z.points.forEach(p => {
+          const q = xy([p.lat, p.lng]);
+          if (q[0] < -r || q[1] < -r || q[0] > w + r || q[1] > h + r) return;
+          any = true;
+          const f = g.createRadialGradient(q[0], q[1], 0, q[0], q[1], r);
+          f.addColorStop(0, 'rgba(0,0,0,.6)'); f.addColorStop(.5, 'rgba(0,0,0,.38)'); f.addColorStop(1, 'rgba(0,0,0,0)');
+          g.fillStyle = f;
+          g.fillRect(q[0] - r, q[1] - r, r * 2, r * 2);
+        });
+        if (!any) return;
+        g.globalCompositeOperation = 'source-in';
+        g.fillStyle = z.color;
+        g.fillRect(0, 0, w, h);
+        ctx.drawImage(layer, 0, 0, w, h);
+      });
+    }
+
+    /* ---------- กรอบแผนที่สำหรับไฟล์ภาพ ---------- */
+    const merc = (p, z) => { const n = 256 * Math.pow(2, z), s = Math.sin(p[0] * rad); return [(p[1] + 180) / 360 * n, (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n]; };
+    function view(points, w, h) {
+      const la = points.map(p => p[0]), lo = points.map(p => p[1]), box = [[Math.max(...la), Math.min(...lo)], [Math.min(...la), Math.max(...lo)]], pad = 90;
+      let z = 18, a, b;
+      for (; z > 3; z--) { a = merc(box[0], z); b = merc(box[1], z); if (b[0] - a[0] <= w - pad * 2 && b[1] - a[1] <= h - pad * 2) break; }
+      a = merc(box[0], z); b = merc(box[1], z);
+      const x0 = (a[0] + b[0]) / 2 - w / 2, y0 = (a[1] + b[1]) / 2 - h / 2, max = Math.pow(2, z), tiles = [];
+      for (let x = Math.floor(x0 / 256); x * 256 < x0 + w; x++) for (let y = Math.floor(y0 / 256); y * 256 < y0 + h; y++) if (x >= 0 && y >= 0 && x < max && y < max) tiles.push({ x, y, z, left: x * 256 - x0, top: y * 256 - y0 });
+      return { z, tiles, xy: p => { const q = merc(p, z); return [q[0] - x0, q[1] - y0]; }, mpp: 156543.034 * Math.cos((box[0][0] + box[1][0]) / 2 * rad) / max };
+    }
+
+    /* ---------- Excel ---------- */
+    const wall = t => Math.round(t / 1000) + 7 * 3600;      // เวลาไทย
+    const r6 = v => Math.round(v * 1e6) / 1e6;
+    function workbook(X, d) {
+      const wb = X.utils.book_new(), by = {}, no = {};
+      d.walks.forEach(w => { by[w.id] = w; });
+      d.zones.forEach(z => { no[z.key] = z; });
+      const add = (name, head, rows, types, widths) => X.utils.book_append_sheet(wb, PhoneEngine.sheet(X, head, rows, types, widths), name);
+      add('จุดที่จด', ['ลำดับ', 'วันที่', 'เวลา', 'รอบเดิน', 'ผู้เดิน', 'ระบบ', 'เครือข่าย', 'LAC / TAC', 'CI / ECI', 'เขตที่', 'เสาเป้าหมาย', 'ละติจูด', 'ลองจิจูด', 'คลาดเคลื่อน (ม.)', 'ความแรง (dBm)', 'หมายเหตุ', 'Google Maps'],
+        d.points.slice().sort((a, b) => a.t - b.t).map((p, i) => { const w = by[p.walk] || {}, z = no[key(p)] || {}; return [i + 1, wall(p.t), wall(p.t), w.name, (w.walkers || []).join(', '), p.sys, p.op, p.a, p.c, z.no, z.target, r6(p.lat), r6(p.lng), p.acc === '' || p.acc === null || p.acc === undefined ? '' : Math.round(p.acc), p.dbm, p.note, 'https://www.google.com/maps?q=' + r6(p.lat) + ',' + r6(p.lng)]; }),
+        ['n', 'date', 'time', '', '', '', '', '', '', 'n', '', 'n', 'n', 'n', 'n', '', ''], [7, 12, 10, 22, 34, 7, 10, 11, 14, 7, 24, 12, 12, 14, 14, 30, 46]);
+      add('เขตสัญญาณ', ['เขตที่', 'ระบบ', 'เครือข่าย', 'LAC / TAC', 'CI / ECI', 'eNB / เซกเตอร์', 'เสาเป้าหมาย', 'จำนวนจุด', 'กว้างราว (ม.)', 'กลางเขต ละติจูด', 'กลางเขต ลองจิจูด', 'แรงสุด (dBm)', 'จดครั้งแรก', 'เวลา', 'จดล่าสุด', 'เวลา'],
+        d.zones.map(z => [z.no, z.sys, z.op, z.a, z.c, enb(z.sys, z.c), z.target, z.n, z.width, r6(z.center[0]), r6(z.center[1]), z.best, wall(z.first), wall(z.first), wall(z.last), wall(z.last)])
+          .concat(missing(d.targets, d.points).map(t => ['', '', '', '', t.cells.join(', '), '', t.name, 0])),
+        ['n', '', '', '', '', '', '', 'n', 'n', 'n', 'n', 'n', 'date', 'time', 'date', 'time'], [7, 7, 10, 11, 14, 24, 24, 10, 13, 15, 15, 12, 12, 10, 12, 10]);
+      add('รอบเดิน', ['วันที่', 'เริ่ม', 'จบ', 'ใช้เวลา', 'รอบเดิน', 'ผู้เดิน', 'ระยะ (ม.)', 'จุดที่จด', 'เสาที่พบ'],
+        d.walks.map(w => { const p = d.points.filter(x => x.walk === w.id); return [wall(w.start), wall(w.start), w.end ? wall(w.end) : '', w.end ? Math.round((w.end - w.start) / 1000) : '', w.name, w.walkers.join(', '), Math.round(w.dist), p.length, new Set(p.map(key)).size]; }),
+        ['date', 'time', 'time', 'dur', '', '', 'n', 'n', 'n'], [12, 10, 10, 11, 24, 40, 11, 10, 10]);
+      const path = [];
+      d.walks.forEach(w => w.track.forEach(p => path.push([wall(p[2]), wall(p[2]), w.name, r6(p[0]), r6(p[1])])));
+      add('เส้นทาง', ['วันที่', 'เวลา', 'รอบเดิน', 'ละติจูด', 'ลองจิจูด'], path, ['date', 'time', '', 'n', 'n'], [12, 10, 24, 12, 12]);
+      return wb;
+    }
+    // ใส่ภาพแผนที่เป็นชีตแรก (SheetJS รุ่นที่ใช้ใส่ภาพเองไม่ได้ → เพิ่มส่วนของภาพเข้าไฟล์ xlsx โดยตรง)
+    function addPicture(X, bytes, png, w, h) {
+      const wb = X.read(bytes, { type: 'array', cellNF: true, cellStyles: true });
+      const ws = X.utils.aoa_to_sheet([['แผนที่เขตสัญญาณ']]);
+      X.utils.book_append_sheet(wb, ws, 'ภาพแผนที่');
+      wb.SheetNames.unshift(wb.SheetNames.pop());
+      const C = X.CFB, zip = C.read(new Uint8Array(X.write(wb, { type: 'array', bookType: 'xlsx' })), { type: 'array' });
+      const at = p => { const i = zip.FullPaths.findIndex(x => x.replace(/^Root Entry\//, '') === p); return i === -1 ? null : zip.FileIndex[i]; };
+      const get = p => new TextDecoder().decode(Uint8Array.from(at(p).content)), put = (p, v) => { const b = typeof v === 'string' ? new TextEncoder().encode(v) : v, f = at(p); if (f) { f.content = b; f.size = b.length; } else C.utils.cfb_add(zip, '/' + p, b); };
+      const NS = 'http://schemas.openxmlformats.org/', R = NS + 'officeDocument/2006/relationships', cx = Math.round(Math.min(w, 1400) * 9525), cy = Math.round(cx * h / w);
+      put('xl/media/map.png', png);
+      put('xl/drawings/drawing1.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><xdr:wsDr xmlns:xdr="' + NS + 'drawingml/2006/spreadsheetDrawing" xmlns:a="' + NS + 'drawingml/2006/main"><xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="' + cx + '" cy="' + cy + '"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="map" descr="แผนที่เขตสัญญาณ"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip xmlns:r="' + R + '" r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>');
+      const rels = (type, target) => '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="' + NS + 'package/2006/relationships"><Relationship Id="rId1" Type="' + R + '/' + type + '" Target="' + target + '"/></Relationships>';
+      put('xl/drawings/_rels/drawing1.xml.rels', rels('image', '../media/map.png'));
+      put('xl/worksheets/_rels/sheet1.xml.rels', rels('drawing', '../drawings/drawing1.xml'));
+      const s = get('xl/worksheets/sheet1.xml');
+      put('xl/worksheets/sheet1.xml', s.replace('</worksheet>', '<drawing xmlns:r="' + R + '" r:id="rId1"/></worksheet>'));
+      const t = get('[Content_Types].xml');
+      put('[Content_Types].xml', (/Extension="png"/.test(t) ? t : t.replace(/(<Types[^>]*>)/, '$1<Default Extension="png" ContentType="image/png"/>')).replace('</Types>', '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>'));
+      return new Uint8Array(C.write(zip, { fileType: 'zip', type: 'array', compression: true }));
+    }
+    return { COLORS, SPREAD, dist, accept, segments, length, encode, decode, fit, names, bad, split, enb, key, label, zones, filterZones, missing, near, passed, paint, view, workbook, addPicture };
+  })();
+</script>

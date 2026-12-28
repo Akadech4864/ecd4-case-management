@@ -67,7 +67,7 @@
   // ค่าเริ่มต้นของตัวแปรประจำหน้าเก็บไว้ตอนเปิดเว็บ แล้วคืนค่าเดิมทั้งชุด (หน้าที่มีตัวล้างของตัวเองอยู่แล้วไม่อยู่ในรายการ)
   const UserState = {
     first: null,
-    all: () => ({ Bait, Bc, Tel, BoxMap, Bk, NsAuto, MoneyChart, CmdK, Co, Conv, PH, Edo, ER, Field, FieldMapView, HubSel, FieldOps, Fig, Flow, StmtImport, Dest, FlowEdit, FormEd,
+    all: () => ({ Bait, Bc, Tel, Walk, BoxMap, Bk, NsAuto, MoneyChart, CmdK, Co, Conv, PH, Edo, ER, Field, FieldMapView, HubSel, FieldOps, Fig, Flow, StmtImport, Dest, FlowEdit, FormEd,
       Intake, IpReg, Iv, IvDoc, IvLive, IvScript, Net, NsHome, OD, PhotoThumbs, Register, Report, ExportState, ReportSamples, StepView, UD, Units, UserAdmin }),
     copy(v) {
       if (Array.isArray(v)) return v.map(UserState.copy);
@@ -105,11 +105,13 @@
     if (FormEd.doc && FormEd.dirty) out.push('แบบ ส.56');
     if (convUnsaved()) out.push('หนังสือที่กำลังร่าง');
     if (Edo.pending) out.push('การเกษียนหนังสือ');
+    if (Walk.live) out.push('รอบเดินเบส');
     return out;
   }
   let lastUserId = '';
   function clearUserState() {
     lastUserId = '';
+    walkReset();
     try { sessionStorage.removeItem('ccib1_bait_draft'); } catch (e) {}
     UserState.restore();
     Object.assign(DB, { queue: [], ask: null, asked: 0, total: 0, pending: '', busy: false });
@@ -295,6 +297,7 @@
   function logoutNow() {
     const token = AppSession.token();
     AppSession.clear();
+    try { localStorage.removeItem(walkKey()); } catch (e) {}
     currentUser = null;
     pendingCurrentPassword = '';
     clearUserState();

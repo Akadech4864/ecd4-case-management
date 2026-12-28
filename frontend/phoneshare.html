@@ -1,0 +1,62 @@
+<script>
+  /* ================= รอบ 95: ผลวิเคราะห์โทรศัพท์ → เว็บของคดีใหญ่ =================
+     build() คืนข้อมูลที่ปิดเบอร์แล้ว (เหลือ 4 ตัวท้าย) ไม่มี IMEI/IMSI เลขบัตร ชื่อผู้จดทะเบียน
+     leaks() ตรวจทั้งก้อนอีกครั้ง: พบเลขเต็มแม้ที่เดียว = ไม่ยอมให้บันทึก (ทดสอบ: _tests/phoneshare_test.js) */
+  const PhoneShare = (function() {
+    const E = PhoneEngine, L = PhoneLife;
+    const LONG = /\d(?:[ .\-]?\d){12,15}/g, PHONE = /(?<!\d)(?:\+?66[ .\-]?|0)[1-9]\d?(?:[ .\-]?\d){7}(?!\d)/g, RUN = /\d{8,}/g;
+    const mask = no => { const d = String(no).replace(/\D/g, ''); return d.length >= 8 ? 'xxx-xxx-' + d.slice(-4) : d.length ? d : String(no); };
+    const clean = s => String(s === undefined || s === null ? '' : s).replace(LONG, m => 'ลงท้าย ' + m.replace(/\D/g, '').slice(-4)).replace(PHONE, mask).replace(RUN, mask);
+    const r5 = v => Math.round(v * 1e5) / 1e5;
+    const pt = p => (p ? [r5(p[0]), r5(p[1])] : null);
+
+    function leaks(o) {
+      const out = [], bad = (s, cell) => { if (cell && /^\d{1,6}-\d{1,10}$/.test(s)) return; if ([LONG, PHONE, RUN].some(x => s.search(x) !== -1)) out.push(s); };
+      const walk = (x, key) => {
+        if (typeof x === 'string') bad(x, key === 'cells' || key === 'c');
+        else if (Array.isArray(x)) x.forEach(y => walk(y, key));
+        else if (x && typeof x === 'object') Object.keys(x).forEach(k => { bad(k); walk(x[k], k); });
+      };
+      walk(o, '');
+      return out;
+    }
+
+    function one(ds, pick, coord) {
+      const ev = ds.ev.filter(e => e.n === pick.n), at = {}, sites = [], use = {};
+      E.bySite(ev, ds.sites).forEach(x => { use[x.i] = x; });
+      const site = i => {
+        if (i < 0) return -1;
+        if (at[i] === undefined) {
+          const s = ds.sites[i], p = coord(s), c = use[i] ? use[i].cells : {};
+          at[i] = sites.length;
+          sites.push({ n: clean(s.name), place: clean(E.placeText(s)), p: p ? pt(p).concat(p[2]) : null, cells: Object.keys(c).sort((a, b) => c[b] - c[a]).slice(0, 6).map(k => k.split(' ').pop()) });
+        }
+        return at[i];
+      };
+      let last = 0;
+      const rows = ev.map(e => { const r = [e.t - last, e.k, site(e.s)]; last = e.t; return r; });
+      const S = E.sleep(ev, ds.sites), b = S.now, T = b ? E.sleepTime(b) : null, W = E.work(ev, ds.sites, S.base);
+      return {
+        m: mask(pick.n), own: clean((pick.own || '').trim()).slice(0, 80), n: ev.length, sites, ev: rows,
+        sleep: b ? { place: clean(b.place), s: site(b.siteIdx[0]), nights: b.nights, of: b.of || S.nights, from: T ? E.hm(T.from) : '', to: T ? E.hm(T.to) : '', moved: S.moved ? clean(S.base.place) : '', bases: S.bases.map(x => ({ place: clean(x.place), nights: x.nights, s: site(x.siteIdx[0]) })) } : null,
+        life: L.life(ds, pick.n).map(x => ({ k: x.k, title: clean(x.title), text: clean(x.text), why: clean(x.why), sure: x.sure, s: x.s === undefined ? -1 : site(x.s) })),
+        walk: L.clusters(ev, ds.sites, coord, S, W).map(c => {
+          const s = L.scope(c);
+          if (!s) return null;
+          return { title: clean(c.title), when: c.when, place: clean(c.place), radius: s.radius, width: s.width, full: s.full, cross: s.cross, exact: s.exact, of: s.of, poly: s.poly.map(pt), points: s.points.map(pt),
+            towers: s.towers.map((t, i) => ({ s: site(t.i), n: t.n, days: t.days, swing: t.swing, r: Math.round(s.r[i] * 100) / 100 })), far: c.far.map(t => site(t.i)) };
+        }).filter(Boolean),
+        talk: E.contacts(ev).slice(0, 200).map(x => ({ m: mask(x.b), out: x.out, in: x.in, sms: x.sms, sec: x.sec, days: x.days.size, first: x.first, last: x.last }))
+      };
+    }
+
+    // picks = [{ n: เบอร์, own: ผู้ใช้ตามที่เจ้าหน้าที่ระบุ }] · coord(site) → [lat, lng, ระดับ] หรือ null
+    function build(ds, picks, o) {
+      const out = { v: 1, kind: 'phone-share', name: clean(o.name).slice(0, 100), made: o.made || '', phones: picks.map(p => one(ds, p, o.coord)) };
+      const bad = leaks(out);
+      if (bad.length) throw new Error('ยังพบเลขเต็ม ' + bad.length + ' จุด จึงไม่สร้างไฟล์');
+      return out;
+    }
+    return { build, leaks, mask, clean };
+  })();
+</script>

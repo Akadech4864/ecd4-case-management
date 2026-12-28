@@ -242,6 +242,7 @@
     h.append(back, nsEl('h1', '', Tel.name || 'ชุดใหม่'), nsEl('span', 'ns-grow'));
     if (!Tel.setId) h.append(hbBtn('เพิ่มไฟล์', 'plus', () => { const i = Object.assign(document.createElement('input'), { type: 'file', multiple: true, accept: '.zip,.csv,.txt' }); i.addEventListener('change', () => telAdd(i.files)); i.click(); }));
     h.append(hbBtn('Excel', 'table', telExcel));
+    h.append(hbBtn('ส่งไปเว็บคดี', 'link', telShare));
     if (!Tel.setId) h.append(hbBtn('เก็บเข้าคดี', 'folder', telSave, 'yl'));
     wrap.append(h);
     if (nums.length > 1) wrap.append(hrChips(nums.map(n => [n, n + (Tel.saved[n] ? ' ✓' : '')]), Tel.num, k => { Tel.num = k; Tel.limit = 100; Tel.day = null; telDraw(); }));
@@ -438,7 +439,7 @@
       l.append(nsEl('small', '', 'เริ่มเดินที่'), nsEl('b', 'tel-big', telLL(s.start)), nsEl('span', '', c.place + ' · ' + c.when));
       const acts = nsEl('div', 'hr-acts');
       const g = nsEl('a', 'ns-btn yl', 'นำทาง'); g.href = telGm(s.start); g.target = '_blank'; g.rel = 'noopener noreferrer';
-      acts.append(g, hbBtn('คัดลอกส่งชุดเดินเบส', 'copy', telWalkCopy));
+      acts.append(g, hbBtn('คัดลอกส่งชุดเดินเบส', 'copy', telWalkCopy), hbBtn('เปิดในหน้าเดินเบส', 'pin', () => walkFromPhone(c.title + ' ' + Tel.num.slice(-4), s.points, c.towers, ((Tel.home && Tel.home.sets.find(x => x.id === Tel.setId)) || {}).caseId || Tel.saved[Tel.num])));
       r.append(nsEl('small', '', !s.cross ? 'มีเสาจุดเดียว ยังไม่มีจุดตัด' : s.full ? 'ทุกวงซ้อนกัน' : 'รัศมีนี้ซ้อนกันบางเสา'), nsEl('b', 'tel-big', 'กว้างราว ' + (s.width >= 1000 ? (s.width / 1000).toFixed(1) + ' กม.' : Math.round(s.width / 50) * 50 + ' ม.')), nsEl('span', '', 'เสา ' + c.towers.length + ' ต้น · สลับกัน ' + telN(c.swing) + ' ครั้ง ใน ' + c.days + ' วัน'));
       h.append(l, r, acts);
       wrap.append(h);
@@ -550,6 +551,34 @@
     showLoader(false);
   }
   const telB64 = bytes => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = () => no(new Error('อ่านไฟล์ไม่ได้')); r.readAsDataURL(new Blob([bytes])); });
+
+  // ไฟล์สำหรับเว็บของคดีใหญ่ (เว็บแยก สร้างจากโฟลเดอร์คดีในเครื่อง): ปิดเบอร์ก่อนออกจากระบบเสมอ
+  function telShare() {
+    if (/^กำลังหา/.test(Tel.geo)) return hrWarn('รอหาพิกัดเสาให้เสร็จก่อน แล้วกดอีกครั้ง');
+    const nums = PhoneEngine.numbers(Tel.ds), ds = Tel.ds;
+    const pick = nums.map(n => { const c = hrCheck(n, true), own = ppField('ผู้ใช้เบอร์ ' + n.slice(-4), '', { maxlength: 80, placeholder: 'ไม่ใส่ก็ได้' }); return { n, c, own }; });
+    const kids = [nsEl('p', 'pp-hint', 'ปิดเบอร์เหลือ 4 ตัวท้าย · ไม่มี IMEI / IMSI เลขบัตร และชื่อผู้จดทะเบียน')].concat(...pick.map(p => [p.c, p.own]));
+    const sh = hrSheet('ส่งไปเว็บคดี', kids, [hrMain('บันทึกไฟล์', async () => {
+      const on = pick.filter(p => p.c.input.checked).map(p => ({ n: p.n, own: p.own.input.value }));
+      if (!on.length) return hrWarn('เลือกอย่างน้อย 1 เบอร์');
+      const name = PhoneShare.clean(Tel.name || 'ชุดใหม่').replace(/[\\/:*?"<>|]+/g, ' ').trim(), file = 'โทรศัพท์ ' + name + '.json';
+      let to = null;
+      if (window.showSaveFilePicker) {                         // จำโฟลเดอร์ครั้งก่อนให้ · เปิดในกรอบของ Google ไม่ได้ จึงดาวน์โหลดแทน
+        try { to = await window.showSaveFilePicker({ id: 'telShare', suggestedName: file, types: [{ description: 'ผลวิเคราะห์โทรศัพท์', accept: { 'application/json': ['.json'] } }] }); } catch (e) { if (e && e.name === 'AbortError') return; }
+      }
+      showLoader(true);
+      await new Promise(r => setTimeout(r, 30));
+      try {
+        const d = new Date(), z = x => String(x).padStart(2, '0');
+        const out = PhoneShare.build(ds, on, { name, coord: telPt, made: d.getFullYear() + '-' + z(d.getMonth() + 1) + '-' + z(d.getDate()) + ' ' + z(d.getHours()) + ':' + z(d.getMinutes()) });
+        const blob = new Blob([JSON.stringify(out)], { type: 'application/json' });
+        if (to) { const w = await to.createWritable(); await w.write(blob); await w.close(); } else await downloadBlob(blob, file);
+      } catch (e) { showError(e); return; }
+      showLoader(false);
+      sh.close();
+      Swal.fire({ icon: 'success', title: 'บันทึกไฟล์แล้ว', text: 'เก็บไฟล์ไว้ในโฟลเดอร์คดี › 0_ค่าตั้งและบันทึกงาน › ผลวิเคราะห์โทรศัพท์ แล้วเว็บคดีจะแสดงในรอบอัปเดตถัดไป' });
+    })]);
+  }
 
   // แยกเบอร์เข้าแต่ละคดี: เบอร์ที่เคยเก็บไว้แล้ว เสนอคดีเดิม
   async function telSave() {

@@ -444,10 +444,13 @@
     list.hidden = true;
     box.ids = (ids || []).filter(Boolean);
     const flat = t => String(t || '').replace(/[\s.]+/g, '').toLowerCase();
+    // o.staff = รายชื่อจากหน้าอื่นที่ไม่ได้โหลดตารางกำลังพล
+    const staff = o.staff || Hr.data.staff, who = id => (o.staff || []).find(s => s.staffId === id);
+    const short = id => { const p = who(id); return p ? (p.rank || '') + (p.first || p.last) : hrShort(id); }, full = id => { const p = who(id); return p ? ppFull(p) : hrName(id); };
     const drawChips = () => {
       chips.replaceChildren(...box.ids.map(id => {
-        const c = nsEl('span', 'hr-pc' + (id === hrMe() ? ' is-me' : ''), hrShort(id));
-        const x = nsBtn('', () => { box.ids = box.ids.filter(k => k !== id); drawChips(); if (o.onChange) o.onChange(); input.focus(); }, 'เอา ' + hrName(id) + ' ออก');
+        const c = nsEl('span', 'hr-pc' + (id === hrMe() ? ' is-me' : ''), short(id));
+        const x = nsBtn('', () => { box.ids = box.ids.filter(k => k !== id); drawChips(); if (o.onChange) o.onChange(); input.focus(); }, 'เอา ' + full(id) + ' ออก');
         x.textContent = '×';
         c.append(x);
         return c;
@@ -465,7 +468,7 @@
     };
     const search = () => {
       const q = flat(input.value);
-      const free = Hr.data.staff.filter(s => box.ids.indexOf(s.staffId) === -1 && (o.skip || []).indexOf(s.staffId) === -1);
+      const free = staff.filter(s => box.ids.indexOf(s.staffId) === -1 && (o.skip || []).indexOf(s.staffId) === -1);
       const hit = free.filter(s => !q || flat([s.rank, s.first, s.last].join('')).indexOf(q) !== -1 || flat(s.team).indexOf(q) !== -1 || flat(s.position).indexOf(q) !== -1);
       const rows = [];
       if (!o.one && q) {

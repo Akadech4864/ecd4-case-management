@@ -59,7 +59,8 @@
         { k: 'all', t: 'ทั้งหมด', kw: 'คดีทั้งหมด รายการคดี', go: ['showCaseCat', ''], count: '' },
         { k: 'general', t: 'อาญาทั่วไป', kw: 'คดีอาญาทั่วไป ฉ้อโกง ร้องทุกข์', go: ['showCaseCat', 'general'], count: 'general' },
         { k: 'gambling', t: 'เว็บพนัน', kw: 'คดีเว็บพนัน พนันออนไลน์', go: ['showCaseCat', 'gambling'], count: 'gambling' },
-        { k: 'nominee', t: 'นอมินี', kw: 'คดีนอมินี นิติบุคคล บริษัท ต่างด้าว', go: ['showPage', 'companies'], count: 'nominee' }
+        { k: 'nominee', t: 'นอมินี', kw: 'คดีนอมินี นิติบุคคล บริษัท ต่างด้าว', go: ['showPage', 'companies'], count: 'nominee' },
+        { k: 'big', t: 'คดีใหญ่', kw: 'ลิงก์คดี เว็บของคดี คดีสำคัญ', go: ['showPage', 'bigcases'] }
       ] },
       { k: 'tasks', t: 'งาน', ic: 'tasks', fa: 'fa-list-check', kw: 'task', go: ['showPage', 'dashboard'], sub: [
         { k: 'mine', t: 'ของฉัน', kw: 'งานของฉัน งานค้าง', go: ['showPage', 'dashboard'] },
@@ -90,6 +91,8 @@
     ],
     // หน้าที่วาดโดยไฟล์อื่น: อยู่เมนูไหน · ฟังก์ชันโหลด · คำแนะนำ
     PAGES: {
+      bigcases: { main: 'cases', sub: 'big', load: 'loadBigCasesPage', guide: { icon: 'fa-arrow-up-right-from-square', title: 'คดีใหญ่', intro: 'ทางลัดไปเว็บของคดีที่ทำแยกไว้',
+        items: ['กดชื่อคดี = เปิดเว็บนั้นในแท็บใหม่', 'เห็นเฉพาะลิงก์ที่ผู้ดูแลให้คุณเห็น', 'ผู้ดูแลเพิ่ม แก้ เรียงลำดับ และเลือกคนที่เห็นได้ในหน้านี้'] } },
       staff: { main: 'hr', sub: 'staff', load: 'loadStaffPage', guide: { icon: 'fa-address-book', title: 'รายชื่อ', intro: 'เจ้าหน้าที่ของหน่วย แตะโทรได้',
         items: ['ค้นด้วยชื่อ ตำแหน่ง หรือเบอร์', 'ปุ่ม ⋯ = แก้ข้อมูล เปลี่ยนรูป ย้ายออก', 'ย้ายออกแล้วยังดูได้ที่แท็บ "ย้ายออก" และชื่อจะไม่ขึ้นให้เลือกในเอกสาร'] } },
       myfiles: { main: 'docs', sub: 'files', load: 'loadMyFilesPage', guide: { icon: 'fa-folder', title: 'ไฟล์ของฉัน', intro: 'ทุกอย่างที่คุณสร้างหรืออัปโหลด รวมไว้ที่เดียว',

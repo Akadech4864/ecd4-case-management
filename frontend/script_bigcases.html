@@ -1,0 +1,137 @@
+<script>
+  /* ================= รอบ 92: คดี › คดีใหญ่ =================
+     การ์ดละ 1 คดี กดแล้วเปิดเว็บของคดีนั้นในแท็บใหม่ · ชื่อและลิงก์มาจากระบบเท่านั้น (ไม่อยู่ในโค้ด) */
+  const Bc = { data: null, error: '', seq: 0, at: 0 };
+  const BC_SEE = [['admin', 'เฉพาะผู้ดูแล'], ['pick', 'เลือกคน'], ['all', 'ทุกคน']];
+  Object.assign(NsIcons, { out: '<path d="M13.5 4.5h6v6M19.5 4.5l-8.5 8.5M17 13.5V18a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 18V8.5A1.5 1.5 0 0 1 6 7h4.5"/>' });
+
+  async function bcLoad() {
+    const seq = ++Bc.seq;
+    let res = null, why = '';
+    try { res = await callApi('apiBigCases'); } catch (e) { why = (e && e.message) || String(e); }
+    if (seq !== Bc.seq) return false;
+    if (res && res.success) { Bc.data = res; Bc.at = Date.now(); Bc.error = ''; return true; }
+    Bc.error = (res && res.message) || why || 'โหลดไม่สำเร็จ';
+    return false;
+  }
+  async function loadBigCasesPage() { bcDraw(); await bcLoad(); bcDraw(); }
+
+  // เปิดจากการกดของผู้ใช้เท่านั้น · เว็บปลายทางไม่รู้ว่ามาจากระบบไหน
+  function bcOpen(id) {
+    const x = Bc.data && Bc.data.items.find(i => i.id === id);
+    if (!x || !/^https?:\/\//i.test(x.url)) return nsRun(['showPage', 'bigcases']);
+    window.open(x.url, '_blank', 'noopener,noreferrer');
+  }
+  // จากผู้ช่วย: ยังไม่เคยโหลดรายการ → โหลดก่อน · เบราว์เซอร์กันหน้าต่างใหม่ = พาไปหน้าคดีใหญ่แทน
+  async function bcOpenLate(id) {
+    if (Bc.data && Bc.data.items.some(i => i.id === id)) return bcOpen(id);
+    nsRun(['showPage', 'bigcases']);
+  }
+  function bcHostName(url) {
+    try { return new URL(url).hostname.replace(/^www\./, ''); } catch (e) { return ''; }
+  }
+
+  function bcDraw() {
+    const page = document.getElementById('bigcasesPage');
+    if (!page) return;
+    const d = Bc.data;
+    const wrap = nsEl('div', 'pp-page hr-page bc');
+    const h = nsEl('div', 'ns-ph');
+    h.append(nsEl('h1', '', 'คดีใหญ่'), nsEl('span', 'ns-grow'));
+    if (d && d.isAdmin) h.append(hbBtn('เพิ่มลิงก์', 'plus', () => bcEdit(null), 'yl'));
+    wrap.append(h);
+    if (Bc.error) wrap.append(hrEmpty('เปิดไม่ได้', Bc.error, 'alert'), hbBtn('ลองใหม่', 'refresh', loadBigCasesPage));
+    else if (!d) wrap.append(nsEl('p', 'ns-empty', 'กำลังโหลด…'));
+    else if (!d.items.length) wrap.append(hrEmpty('ยังไม่มีลิงก์', d.isAdmin ? 'กด "เพิ่มลิงก์" แล้ววางลิงก์เว็บของคดี' : 'ผู้ดูแลเป็นคนเพิ่มและเลือกว่าใครเห็น', 'link'));
+    else {
+      const grid = nsEl('div', 'bk-grid');
+      d.items.forEach((x, i) => grid.append(bcCard(x, i, d)));
+      wrap.append(grid);
+    }
+    nsSwap(page, [wrap]);
+  }
+  function bcCard(x, i, d) {
+    const c = nsEl('section', 'ns-card bk-card');
+    const a = nsEl('a', 'bc-a');
+    a.href = /^https?:\/\//i.test(x.url) ? x.url : '#';
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    const g = nsEl('span', 'ns-g');
+    g.append(nsEl('b', '', x.name), nsEl('small', '', bcHostName(x.url)));
+    a.append(nsIcon('folder'), g, nsIcon('out', 'sm'));
+    c.append(a);
+    if (x.note) c.append(nsEl('p', 'bk-m', x.note));
+    if (d.isAdmin) {
+      const f = nsEl('div', 'hr-acts');
+      const move = (to, icon, label) => { const b = hbBtn('', icon, () => bcMove(i, to)); b.setAttribute('aria-label', label + ' ' + x.name); b.title = label; b.disabled = to < 0 || to >= d.items.length; return b; };
+      f.append(hrBadge(x.see === 'pick' ? 'เห็น ' + x.viewers.length + ' คน' : (BC_SEE.find(s => s[0] === x.see) || BC_SEE[0])[1]), nsEl('span', 'ns-grow'),
+        move(i - 1, 'back', 'เลื่อนขึ้นก่อน'), move(i + 1, 'chevr', 'เลื่อนไปหลัง'), hbBtn('แก้', '', () => bcEdit(x)));
+      c.append(f);
+    }
+    return c;
+  }
+  async function bcMove(from, to) {
+    const list = Bc.data.items;
+    list.splice(to, 0, list.splice(from, 1)[0]);
+    bcDraw();
+    if (!await ppCall('apiBigCaseOrder', [list.map(x => x.id)])) { await bcLoad(); bcDraw(); }
+  }
+
+  function bcEdit(x) {
+    const f = { see: x ? x.see : 'admin', viewers: new Set(x ? x.viewers : []) };
+    const name = ppField('ชื่อคดี', x ? x.name : '', { maxlength: 120 });
+    const url = ppField('ลิงก์', x ? x.url : '', { type: 'url', inputmode: 'url', placeholder: 'https://', maxlength: 1000 });
+    const note = ppField('หมายเหตุ', x ? x.note : '', { maxlength: 200 });
+    const see = nsEl('div');
+    const people = nsEl('div', 'bc-people');
+    const find = Object.assign(nsEl('input', 'form-control'), { type: 'search', placeholder: 'ค้นชื่อ' });
+    find.setAttribute('aria-label', 'ค้นชื่อ');
+    const list = nsEl('div', 'bc-list');
+    const drawList = () => {
+      const q = find.value.trim();
+      list.replaceChildren(...Bc.data.people.filter(p => !q || p.name.indexOf(q) !== -1).map(p => {
+        const l = hrCheck(p.name, f.viewers.has(p.id));
+        l.querySelector('input').addEventListener('change', e => { if (e.target.checked) f.viewers.add(p.id); else f.viewers.delete(p.id); });
+        return l;
+      }));
+    };
+    find.addEventListener('input', drawList);
+    people.append(find, list);
+    const drawSee = () => { people.hidden = f.see !== 'pick'; see.replaceChildren(hrSeg(BC_SEE, f.see, k => { f.see = k; drawSee(); }, 'ใครเห็น')); };
+    drawSee();
+    drawList();
+    const del = x ? hbBtn('เอาออก', 'trash', async () => {
+      const r = await Swal.fire({ icon: 'question', title: 'เอาลิงก์นี้ออก?', text: x.name, showCancelButton: true, confirmButtonText: 'เอาออก', cancelButtonText: 'ยกเลิก' });
+      if (!r.isConfirmed || !await ppCall('apiBigCaseRemove', [x.id])) return;
+      sh.close();
+      loadBigCasesPage();
+    }) : null;
+    const sh = hrSheet(x ? 'แก้ลิงก์' : 'เพิ่มลิงก์', [name, url, note, nsEl('b', 'bc-h', 'ใครเห็น'), see, people,
+      nsEl('p', 'pp-hint', 'เป็นทางลัดเท่านั้น เว็บที่ไม่มีการเข้าสู่ระบบ ใครได้ลิงก์ไปก็เปิดได้')], [del, hrMain('บันทึก', async () => {
+      const form = { name: name.input.value.trim(), url: url.input.value.trim(), note: note.input.value.trim(), see: f.see, viewers: Array.from(f.viewers) };
+      if (!form.name) return hrWarn('ใส่ชื่อคดี');
+      if (!/^https?:\/\/\S+$/i.test(form.url)) return hrWarn('ลิงก์ต้องขึ้นต้นด้วย https://');
+      if (f.see === 'pick' && !form.viewers.length) return hrWarn('เลือกคนที่เห็นอย่างน้อย 1 คน');
+      if (!await ppCall('apiBigCaseSave', [x ? x.id : '', form])) return;
+      sh.close();
+      loadBigCasesPage();
+    })]);
+  }
+
+  // ช่องค้นหา (Ctrl+K): โหลดครั้งแรกที่เปิด แล้ววาดผลใหม่
+  {
+    const collect = cmdkCollect;
+    cmdkCollect = function() {
+      return collect().concat((Bc.data ? Bc.data.items : []).map(x => ({ g: 'คดีใหญ่', t: x.name, s: [bcHostName(x.url), x.note].filter(Boolean).join(' · '), icon: 'fas fa-arrow-up-right-from-square', run: () => bcOpen(x.id) })));
+    };
+    const open = openCmdK;
+    openCmdK = function() {
+      open();
+      if (!nsOn() || Date.now() - Bc.at < 300000) return;
+      bcLoad().then(ok => { const box = document.getElementById('cmdk'); if (ok && box && !box.hidden) { CmdK.items = cmdkCollect(); cmdkRender(); } });
+    };
+    const st = document.createElement('style');
+    st.textContent = 'html[data-shell="new"] .bc-a{display:flex;align-items:center;gap:10px;color:inherit;text-decoration:none;min-height:44px}html[data-shell="new"] .bc-a b,html[data-shell="new"] .bc-a small{display:block}html[data-shell="new"] .bc-a small{color:var(--ns-ink3)}html[data-shell="new"] .bc-a:hover b{text-decoration:underline}.bc-list{max-height:220px;overflow:auto;margin-top:8px}.bc-list label{display:flex;gap:8px;padding:6px 2px}.bc-h{font-size:.875rem}';
+    document.head.append(st);
+  }
+</script>

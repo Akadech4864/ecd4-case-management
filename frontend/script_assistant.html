@@ -447,6 +447,7 @@
       else if (own || ['home', 'dashboard', 'companies', 'convert', 'endorse', 'forms', 'interview', 'unit', 'settings'].indexOf(p[1]) !== -1) go = ['showPage', p[1]];
     } else if (p[0] === 'case' && Object.keys(AS_VIEW).indexOf(p[2]) !== -1) go = ['asOpenCase', p[1], p[2]];
     else if (p[0] === 'company' && p[1]) go = ['openCompany', p[1]];
+    else if (p[0] === 'big' && p[1]) go = ['bcOpenLate', p[1]];
     else if (p[0] === 'tpl' && p[1]) go = ['asOpenTpl', p[1]];
     else if (p[0] === 'duty') go = ['hrOpen', 'duty', p[1]];
     else if (p[0] === 'hr' && p[1] === 'inbox') go = ['hrOpen', 'inbox', p[2]];
